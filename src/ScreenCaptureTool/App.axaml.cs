@@ -889,7 +889,8 @@ public partial class App : Application
             gesture?.Cancel();
             return;
         }
-        RunScript(ActionStepCatalog.ExecutionScript(action), gesture);
+        RunScript(ActionStepCatalog.ExecutionScript(action), gesture,
+            allowSelectedTextGrab: action.Id == "builtin.pin");
     }
 
     private void UnregisterActionHotkeys()
@@ -973,7 +974,8 @@ public partial class App : Application
         }
         if (action == null || !action.Enabled) return;
         AppLogger.Info("App: 动作热键触发「" + action.Name + "」");
-        RunScript(ActionStepCatalog.ExecutionScript(action));
+        RunScript(ActionStepCatalog.ExecutionScript(action),
+            allowSelectedTextGrab: action.Id == "builtin.pin");
     }
 
     /// <summary>
@@ -1013,6 +1015,7 @@ public partial class App : Application
         }
 
         AppLogger.Info("App.RunAction: 执行动作「" + action.Name + "」");
+        // 外部 -a / IPC action: 调用不启用选中文本抓词，避免向前台窗口注入 Ctrl+C。
         RunScript(ActionStepCatalog.ExecutionScript(action));
     }
 
@@ -1144,7 +1147,7 @@ public partial class App : Application
     /// 前台权限更高 → 只提示，不偷偷贴一份旧剪贴板内容；
     /// 其余（没复制成功 / 复制的不是文本）→ 原样落到 <see cref="PinFromClipboardContent"/>，行为与开关无关。
     /// </summary>
-    private async Task GrabSelectedTextThenPinAsync()
+    private async Task<Platform.SelectedTextGrabStatus> GrabSelectedTextThenPinAsync()
     {
         _grabbingSelectedText = true;
         Platform.SelectedTextGrabResult grab;
@@ -1179,17 +1182,17 @@ public partial class App : Application
                     AppLogger.Info("App.HandleQuickSticker: 选区文本 → 贴图，长度=" + text.Length);
                     ShowStickerFromClipboardText(text, html);
                 });
-                return;
+                return grab.Status;
 
             case Platform.SelectedTextGrabStatus.BlockedElevation:
                 Dispatcher.UIThread.Post(() =>
                     Windows.StickerToastWindow.Show(grab.UserHint ?? "目标窗口权限更高，无法读取其选区"));
-                return;
+                return grab.Status;
 
             default:
                 // NothingChanged / ChangedNotText / BlockedForeground / Failed：与开关关闭时完全一致
                 Dispatcher.UIThread.Post(PinFromClipboardContent);
-                return;
+                return grab.Status;
         }
     }
 
@@ -2125,12 +2128,12 @@ public partial class App : Application
         AppLogger.Shutdown("App.OnDesktopExit");
     }
 
-    public async void RunScript(string script, MouseActionGesture? mouseGesture = null)
+    public async void RunScript(string script, MouseActionGesture? mouseGesture = null, bool allowSelectedTextGrab = false)
     {
-        await RunScriptAsync(script, mouseGesture);
+        await RunScriptAsync(script, mouseGesture, allowSelectedTextGrab);
     }
 
-    public async Task<bool> RunScriptAsync(string script, MouseActionGesture? mouseGesture = null)
+    public async Task<bool> RunScriptAsync(string script, MouseActionGesture? mouseGesture = null, bool allowSelectedTextGrab = false)
     {
         System.Threading.Interlocked.Increment(ref _runningScripts);
         try
@@ -2138,7 +2141,8 @@ public partial class App : Application
             AppLogger.Info("App.RunScript: 开始执行脚本");
             if (!ScriptExecutor.TryParse(script, out var calls, out string error)) throw new ArgumentException(error);
             using var env = new AppScriptEnv(mouseGesture, calls.Count(call => !call.IsWait) > 1,
-                allowCaptureRecordingControl: calls.Count == 1);
+                allowCaptureRecordingControl: calls.Count == 1,
+                allowSelectedTextGrab: allowSelectedTextGrab);
             return await ScriptExecutor.ExecuteAsync(script, env);
         }
         catch (Exception ex)
@@ -2200,13 +2204,15 @@ public partial class App : Application
         private readonly MouseActionGesture? _mouseGesture;
         private readonly bool _clipboardOnly;
         private readonly bool _allowCaptureRecordingControl;
+        private readonly bool _allowSelectedTextGrab;
         private ActionWorkflowContext? _workflow;
         public AppScriptEnv(MouseActionGesture? mouseGesture = null, bool clipboardOnly = false,
-            bool allowCaptureRecordingControl = false)
+            bool allowCaptureRecordingControl = false, bool allowSelectedTextGrab = false)
         {
             _mouseGesture = mouseGesture;
             _clipboardOnly = clipboardOnly;
             _allowCaptureRecordingControl = allowCaptureRecordingControl;
+            _allowSelectedTextGrab = allowSelectedTextGrab;
         }
         private Task<bool> _pendingOperation = Task.FromResult(true);
         private uint? _expectedClipboard;
@@ -2357,12 +2363,14 @@ public partial class App : Application
                 }
                 var desktop = app.ApplicationLifetime as IClassicDesktopStyleApplicationLifetime;
                 int before = desktop?.Windows.OfType<StickerWindow>().Count() ?? 0;
-                if (!_clipboardOnly && AppSettings.Current.StickerGrabSelectedText)
+                if (!_clipboardOnly && _allowSelectedTextGrab && AppSettings.Current.StickerGrabSelectedText)
                 {
                     if (app._grabbingSelectedText) return false;
-                    await app.GrabSelectedTextThenPinAsync();
-                    // 抓词方法把贴图派发回 UI；等它完成提交后再报告本步结果。
+                    var grabStatus = await app.GrabSelectedTextThenPinAsync();
+                    // 抓词方法把贴图或权限提示派发回 UI；等它完成提交后再报告本步结果。
                     await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
+                    if (grabStatus == Platform.SelectedTextGrabStatus.BlockedElevation)
+                        return false;
                 }
                 else app.PinFromClipboardContent();
                 if (desktop == null || desktop.Windows.OfType<StickerWindow>().Count() <= before)
