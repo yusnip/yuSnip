@@ -57,7 +57,7 @@ namespace ScreenCaptureTool.Core.Capture
 
         /// <summary>
         /// 描边内沿相对内容边界往<b>里</b>多盖的物理像素数。0 = 严格不内缩。
-        /// 沿革：成品端已改为实心底衬方案（<see cref="DrawStrokeUnderlay"/>），交界处由内容覆盖单次栅格化，
+        /// 沿革：成品端已改由精确超椭圆有符号距离场在单遍合成中画描边底衬并裁出内容，
         /// 严禁把成品端改回内缩或外环；本常量仅供预览端（<c>SelectionLayer</c>）保持环构造并传递 0 偏移。
         /// </summary>
         public const int StrokeInnerBleedPx = 0;
@@ -69,9 +69,12 @@ namespace ScreenCaptureTool.Core.Capture
         /// </summary>
         public const int DefaultStrokeArgb = unchecked((int)0xFF4219F2);
 
+        /// <summary>小尺寸截图自适应阴影的最小扩散半径（物理像素）。</summary>
+        public const int MinShadowBlurPx = 10;
+
         /// <summary>
-        /// 阴影扩散半径（物理像素）。<b>四周等量、无偏移</b>——带纵向偏移时底边比另外三边厚一截，
-        /// 用户要的是一张四周对称的柔和投影。
+        /// 阴影扩散半径上限（物理像素）。<b>四周等量、无偏移</b>——带纵向偏移时底边比另外三边厚一截，
+        /// 用户要的是一张四周对称的柔和投影。实际生效值由 <see cref="EffectiveShadowBlurPx"/> 按短边自适应收敛。
         /// </summary>
         public const int ShadowBlurPx = 36;
 
@@ -107,13 +110,28 @@ namespace ScreenCaptureTool.Core.Capture
         /// 成品逐像素写 alpha、遮罩预览逐圈描边<b>都走这一条曲线</b>，两边看到的必须是同一个阴影；
         /// 任何"把数值抄一份到绘制端"的写法都会在缩放屏下出现预览与成品不一致。
         /// </summary>
-        public static float ShadowFalloff(float distancePx)
+        public static float ShadowFalloff(float distancePx, int blurPx = ShadowBlurPx)
         {
             if (distancePx <= 0f) return 1f;
-            if (distancePx >= ShadowBlurPx) return 0f;
-            float t = distancePx / ShadowBlurPx;
+            if (blurPx <= 0 || distancePx >= blurPx) return 0f;
+            float t = distancePx / blurPx;
             return MathF.Exp(-GaussianK * t * t);
         }
+
+        /// <summary>
+        /// 按内容短边自适应阴影扩散半径（物理像素）：短边 ≥ 144px 时保持满档 <see cref="ShadowBlurPx"/>（36px），
+        /// 更小选区按短边 0.25 倍平滑收敛并保底 <see cref="MinShadowBlurPx"/>（10px），避免小图被过宽透明晕淹没。
+        /// </summary>
+        public static int EffectiveShadowBlurPx(int contentWidth, int contentHeight)
+        {
+            int minSide = Math.Min(contentWidth, contentHeight);
+            if (minSide <= 0) return ShadowBlurPx;
+            return Math.Clamp((int)Math.Round(minSide * 0.25), MinShadowBlurPx, ShadowBlurPx);
+        }
+
+        /// <summary>按内容尺寸自适应的阴影画布边距（物理像素，等于有效扩散半径 + 1）。</summary>
+        public static int EffectiveShadowMarginPx(int contentWidth, int contentHeight)
+            => EffectiveShadowBlurPx(contentWidth, contentHeight) + 1;
 
         /// <summary>把任意输入半径钳到合法区间（旧配置/手改 INI 的兜底）。</summary>
         public static int NormalizeRadius(int radiusPx) => Math.Clamp(radiusPx, 0, MaxRadiusPx);
@@ -139,6 +157,12 @@ namespace ScreenCaptureTool.Core.Capture
         /// 边距 = 描边边距 + 阴影边距，成品尺寸 = 选区尺寸 + 2 × 该值。
         /// </summary>
         public static int MarginOf(bool shadow, int strokePx) => (shadow ? ShadowMarginPx : 0) + StrokeMarginOf(strokePx);
+
+        /// <summary>
+        /// 按内容尺寸计算自适应阴影与描边带来的画布边距（四周等量）。
+        /// </summary>
+        public static int MarginOf(bool shadow, int strokePx, int contentWidth, int contentHeight)
+            => (shadow ? EffectiveShadowMarginPx(contentWidth, contentHeight) : 0) + StrokeMarginOf(strokePx);
 
         /// <summary>
         /// 贴图窗体阴影画光晕所需的<b>卡片几何</b>（全部位图物理像素）：内容轮廓圆角 + 描边宽度。
@@ -175,9 +199,7 @@ namespace ScreenCaptureTool.Core.Capture
         {
             int stroke = ParamToStrokePx(strokePx);
             float r = EffectiveRadius(radiusPx, contentWidth, contentHeight);
-            // pad 规则与 Create 一致：描边底衬已吸收交界抗锯齿，只有不描边时才外扩 0.5px 防白边。
-            float contentRadius = r > 0.5f ? r + (stroke > 0 ? 0f : 0.5f) : r;
-            return new CardGeometry { ContentRadiusPx = contentRadius, StrokeWidthPx = stroke };
+            return new CardGeometry { ContentRadiusPx = r, StrokeWidthPx = stroke };
         }
 
         /// <summary>
@@ -482,73 +504,260 @@ namespace ScreenCaptureTool.Core.Capture
             int contentH = source.Height;
             if (contentW <= 0 || contentH <= 0) return null;
 
-            int margin = MarginOf(shadow, stroke);
+            int shadowBlur = shadow ? EffectiveShadowBlurPx(contentW, contentH) : 0;
+            int shadowMargin = shadow ? shadowBlur + 1 : 0;
+            int margin = shadowMargin + StrokeMarginOf(stroke);
             var result = new Bitmap(contentW + margin * 2, contentH + margin * 2, PixelFormat.Format32bppArgb);
 
-            // GDI+ 按"像素中心 ± 0.5"算覆盖率：边界正好压在整数坐标上时，最外一圈像素只被
-            // 覆盖一半，成品四周会莫名多出一圈半透明（深色背景上看就是整张图发了白）。
-            // 描边开启时：交界过渡由实心描边底衬吸收（alpha 恒 1），不再需要外扩，裁切边界严格对齐选区框；
-            // 描边关闭时：保留四周外扩 0.5px 技巧，防仅圆角/仅阴影时最外一圈半透明发白。
-            float pad = stroke > 0 ? 0f : 0.5f;
-            var content = new RectangleF(margin - pad, margin - pad, contentW + pad * 2, contentH + pad * 2);
+            // 内容轮廓严格对齐 [margin, margin+contentW) × [margin, margin+contentH)（像素中心在 x+0.5, y+0.5），
+            // 与 WriteShadow 使用完全同一套超椭圆坐标基准。不再依赖 GDI+ 默认 PixelOffsetMode（-0.5px 偏移会导致
+            // 小图描边左窄右宽、右侧外鼓、关闭与开启描边时内外轮廓差半像素）及其不对称子像素栅格。
+            var content = new RectangleF(margin, margin, contentW, contentH);
             float r = EffectiveRadius(radius, contentW, contentH);
-            float pathRadius = r > 0.5f ? r + pad : r;
-
-            // 阴影从**卡片外沿**往外投：整张卡片一起投影。若仍以内容轮廓为基准，内侧那几十像素
-            // 会被不透明的描边盖掉，露出来的半截浓度曲线看着就是一条硬边带。
-            // 这条外沿是内容轮廓沿各自外法线外扩描边宽的**真等距线**（描边色带画的就是它），实现上
-            // 等价于"到内容轮廓的距离减描边宽"。⚠ 不要改回"矩形与半径同步外扩描边宽"的同族缩放：
-            // 那在 45° 方向比真等距线多出 0.2312×描边宽，角部会切出一片纯透明楔形（阴影与卡片断开）、
-            // 楔形外侧又突然从峰值浓度起跳，实测 20px 描边在角部留 3px 缝（2026-09-06 用户回报）。
             float grow = stroke;
 
-            // 新建的位图缓冲区是未初始化的，先整幅清成真透明（此后只往里画，不再 Clear）
+            // 新建的位图缓冲区是未初始化的，先整幅清成真透明（此后只写有效像素）
             using (var clear = Graphics.FromImage(result)) clear.Clear(Color.Transparent);
 
             if (shadow)
             {
                 // 投影要逐像素写 alpha，必须趁还没有 Graphics 的时候做（两者不能同时持有位图）
-                // 基准 = 内容轮廓（content / pathRadius）再往外挪 grow：贴图窗口的窗体阴影按
+                // 基准 = 内容轮廓（content / r）再往外挪 grow：贴图窗口的窗体阴影按
                 // CardGeometryOf 算的是同样这两个数，两端必须是同一条线。
-                WriteShadow(result, content, pathRadius, grow);
+                WriteShadow(result, content, r, grow, shadowBlur, shadowMargin);
             }
 
-            Graphics g = Graphics.FromImage(result);
+            CompositeRoundedCard(result, source, margin, contentW, contentH, content, r, stroke, strokeArgb);
+
+            return result;
+        }
+
+        /// <summary>
+        /// 用与 <see cref="WriteShadow"/> 同一口径的精确超椭圆有符号距离场，在 8×8 对称子像素覆盖率下
+        /// 将描边底衬（<paramref name="stroke"/>）与裁剪后的内容图合成进 <paramref name="target"/>。
+        /// 左右与上下四角严格镜像对称，彻底消除 GDI+ FillPath 带来的 0.5px 偏移与不对称外鼓，
+        /// 同时使内圆角与等距外描边严格贴合。
+        /// </summary>
+        private static void CompositeRoundedCard(Bitmap target, Bitmap source, int margin, int contentW, int contentH,
+            RectangleF content, float r, int stroke, int strokeArgb)
+        {
+            const int Sub = 8;
+            const float InvSub = 1f / Sub;
+            const float InvSubArea = 1f / (Sub * Sub);
+
+            int dstW = target.Width, dstH = target.Height;
+            int minX = Math.Max(0, margin - stroke - 1);
+            int minY = Math.Max(0, margin - stroke - 1);
+            int maxX = Math.Min(dstW, margin + contentW + stroke + 1);
+            int maxY = Math.Min(dstH, margin + contentH + stroke + 1);
+            if (minX >= maxX || minY >= maxY) return;
+
+            byte strokeA = (byte)((strokeArgb >> 24) & 0xFF);
+            byte strokeR = (byte)((strokeArgb >> 16) & 0xFF);
+            byte strokeG = (byte)((strokeArgb >> 8) & 0xFF);
+            byte strokeB = (byte)(strokeArgb & 0xFF);
+            float stA0 = strokeA / 255f;
+            float stR0 = strokeR / 255f;
+            float stG0 = strokeG / 255f;
+            float stB0 = strokeB / 255f;
+
+            bool hasRadius = r > 0.5f;
+            float coreL = content.X + r, coreT = content.Y + r;
+            float coreR = content.Right - r, coreB = content.Bottom - r;
+
+            BitmapData dstData = target.LockBits(new Rectangle(0, 0, dstW, dstH), ImageLockMode.ReadWrite, PixelFormat.Format32bppArgb);
+            BitmapData srcData = source.LockBits(new Rectangle(0, 0, contentW, contentH), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
             try
             {
-                g.SmoothingMode = SmoothingMode.AntiAlias;
-                g.CompositingQuality = CompositingQuality.HighQuality;
-                g.CompositingMode = CompositingMode.SourceOver;
+                int dstStride = dstData.Stride;
+                int srcStride = srcData.Stride;
+                var dstRow = new byte[dstW * 4];
+                var srcRow = new byte[contentW * 4];
 
-                // 描边底衬：必须在内容之前画！
-                // 实心填满外轮廓，内容随后画在它之上。交界处只有内容单次 AA 混合（内容色→描边色），
-                // alpha 恒为 1，彻底解决"两次独立栅格化再叠合"导致的半透明谷与偏色。
-                if (stroke > 0)
+                for (int y = minY; y < maxY; y++)
                 {
-                    DrawStrokeUnderlay(g, content, pathRadius, stroke, strokeArgb);
-                }
+                    IntPtr dstPtr = IntPtr.Add(dstData.Scan0, y * dstStride);
+                    Marshal.Copy(dstPtr, dstRow, 0, dstRow.Length);
 
-                if (pathRadius > 0.5f)
-                {
-                    // 用 TextureBrush 填圆角路径而不是 SetClip：GDI+ 的裁剪区不做反走样，
-                    // 直接裁出来的四角是锯齿；FillPath 走的是画刷覆盖率，边缘平滑。
-                    using var path = new GraphicsPath();
-                    AddRoundedRect(path, content, pathRadius);
-                    using var brush = new TextureBrush(source, WrapMode.Clamp);
-                    brush.TranslateTransform(margin, margin);
-                    g.FillPath(brush, path);
-                }
-                else
-                {
-                    g.DrawImageUnscaled(source, margin, margin);
+                    int srcY = y - margin;
+                    bool inContentY = srcY >= 0 && srcY < contentH;
+                    if (inContentY)
+                        Marshal.Copy(IntPtr.Add(srcData.Scan0, srcY * srcStride), srcRow, 0, srcRow.Length);
+
+                    float py = y + 0.5f;
+                    float oy = hasRadius ? Math.Max(Math.Max(coreT - py, py - coreB), 0f) : 0f;
+
+                    for (int x = minX; x < maxX; x++)
+                    {
+                        int srcX = x - margin;
+                        bool inContent = inContentY && srcX >= 0 && srcX < contentW;
+
+                        float covContent;
+                        float covOuter;
+
+                        if (!hasRadius)
+                        {
+                            covContent = inContent ? 1f : 0f;
+                            covOuter = stroke > 0 && x >= margin - stroke && x < margin + contentW + stroke
+                                && y >= margin - stroke && y < margin + contentH + stroke ? 1f : 0f;
+                        }
+                        else
+                        {
+                            float px = x + 0.5f;
+                            float ox = Math.Max(Math.Max(coreL - px, px - coreR), 0f);
+                            float dCenter = (ox > 0f && oy > 0f)
+                                ? DistanceToSuperellipseArc(ox, oy, r)
+                                : Math.Max(ox, oy) - r;
+
+                            // 远离边界：直接走整像素快路径
+                            if (dCenter <= -1.5f)
+                            {
+                                covContent = 1f;
+                                covOuter = 1f;
+                            }
+                            else if (stroke == 0 && dCenter >= 1.5f)
+                            {
+                                continue;
+                            }
+                            else if (stroke > 0 && dCenter >= stroke + 1.5f)
+                            {
+                                continue;
+                            }
+                            else if (stroke > 0 && dCenter >= 1.5f && dCenter <= stroke - 1.5f)
+                            {
+                                covContent = 0f;
+                                covOuter = 1f;
+                            }
+                            else
+                            {
+                                // 边界像素：8×8 对称子像素采样，严格保形且四边/四角完全对称
+                                bool needContentSub = inContent && dCenter > -1.5f && dCenter < 1.5f;
+                                bool needOuterSub = stroke > 0 && dCenter > stroke - 1.5f && dCenter < stroke + 1.5f;
+                                covContent = dCenter <= -1.5f ? 1f : 0f;
+                                covOuter = stroke > 0 && dCenter <= stroke - 1.5f ? 1f : 0f;
+
+                                if (needContentSub || needOuterSub)
+                                {
+                                    int hitContent = 0;
+                                    int hitOuter = 0;
+                                    for (int sj = 0; sj < Sub; sj++)
+                                    {
+                                        float spy = y + (sj + 0.5f) * InvSub;
+                                        float soy = Math.Max(Math.Max(coreT - spy, spy - coreB), 0f);
+                                        for (int si = 0; si < Sub; si++)
+                                        {
+                                            float spx = x + (si + 0.5f) * InvSub;
+                                            float sox = Math.Max(Math.Max(coreL - spx, spx - coreR), 0f);
+                                            bool corner = sox > 0f && soy > 0f;
+
+                                            if (needContentSub)
+                                            {
+                                                if (!corner)
+                                                {
+                                                    if (Math.Max(sox, soy) <= r) hitContent++;
+                                                }
+                                                else
+                                                {
+                                                    float ax = sox / r, ay = soy / r;
+                                                    float ax2 = ax * ax, ay2 = ay * ay;
+                                                    if (ax2 * ax2 * ax + ay2 * ay2 * ay <= 1f) hitContent++;
+                                                }
+                                            }
+
+                                            if (needOuterSub)
+                                            {
+                                                float sd = corner
+                                                    ? DistanceToSuperellipseArc(sox, soy, r)
+                                                    : Math.Max(sox, soy) - r;
+                                                if (sd <= stroke) hitOuter++;
+                                            }
+                                        }
+                                    }
+
+                                    if (needContentSub) covContent = hitContent * InvSubArea;
+                                    if (needOuterSub) covOuter = hitOuter * InvSubArea;
+                                }
+                            }
+                        }
+
+                        if (!inContent) covContent = 0f;
+                        if (covContent <= 0f && covOuter <= 0f) continue;
+
+                        int dOff = x * 4;
+
+                        // 全不透明内容直接拷贝
+                        if (covContent >= 1f && srcRow[srcX * 4 + 3] == 255)
+                        {
+                            int sOff = srcX * 4;
+                            dstRow[dOff] = srcRow[sOff];
+                            dstRow[dOff + 1] = srcRow[sOff + 1];
+                            dstRow[dOff + 2] = srcRow[sOff + 2];
+                            dstRow[dOff + 3] = 255;
+                            continue;
+                        }
+
+                        // 全不透明描边直接写
+                        if (stroke > 0 && covContent <= 0f && covOuter >= 1f && strokeA == 255)
+                        {
+                            dstRow[dOff] = strokeB;
+                            dstRow[dOff + 1] = strokeG;
+                            dstRow[dOff + 2] = strokeR;
+                            dstRow[dOff + 3] = 255;
+                            continue;
+                        }
+
+                        // 预乘浮点 SourceOver：底层(阴影/透明) ← 描边底衬 ← 内容像素
+                        float outA = dstRow[dOff + 3] / 255f;
+                        float outB = (dstRow[dOff] / 255f) * outA;
+                        float outG = (dstRow[dOff + 1] / 255f) * outA;
+                        float outR = (dstRow[dOff + 2] / 255f) * outA;
+
+                        if (stroke > 0 && covOuter > 0f && stA0 > 0f)
+                        {
+                            float sa = stA0 * covOuter;
+                            float inv = 1f - sa;
+                            outB = stB0 * sa + outB * inv;
+                            outG = stG0 * sa + outG * inv;
+                            outR = stR0 * sa + outR * inv;
+                            outA = sa + outA * inv;
+                        }
+
+                        if (covContent > 0f)
+                        {
+                            int sOff = srcX * 4;
+                            float srcA = (srcRow[sOff + 3] / 255f) * covContent;
+                            if (srcA > 0f)
+                            {
+                                float inv = 1f - srcA;
+                                outB = (srcRow[sOff] / 255f) * srcA + outB * inv;
+                                outG = (srcRow[sOff + 1] / 255f) * srcA + outG * inv;
+                                outR = (srcRow[sOff + 2] / 255f) * srcA + outR * inv;
+                                outA = srcA + outA * inv;
+                            }
+                        }
+
+                        if (outA <= 1e-5f)
+                        {
+                            dstRow[dOff] = dstRow[dOff + 1] = dstRow[dOff + 2] = dstRow[dOff + 3] = 0;
+                        }
+                        else
+                        {
+                            float invOutA = 1f / outA;
+                            dstRow[dOff] = (byte)Math.Clamp((int)MathF.Round(outB * invOutA * 255f), 0, 255);
+                            dstRow[dOff + 1] = (byte)Math.Clamp((int)MathF.Round(outG * invOutA * 255f), 0, 255);
+                            dstRow[dOff + 2] = (byte)Math.Clamp((int)MathF.Round(outR * invOutA * 255f), 0, 255);
+                            dstRow[dOff + 3] = (byte)Math.Clamp((int)MathF.Round(outA * 255f), 0, 255);
+                        }
+                    }
+
+                    Marshal.Copy(dstRow, 0, dstPtr, dstRow.Length);
                 }
             }
             finally
             {
-                g.Dispose();
+                target.UnlockBits(dstData);
+                source.UnlockBits(srcData);
             }
-
-            return result;
         }
 
         /// <summary>
@@ -556,11 +765,12 @@ namespace ScreenCaptureTool.Core.Capture
         /// 成品逐像素（<see cref="WriteShadow"/>）与遮罩预览的距离场位图<b>共用同一张表</b>，
         /// 两端对同一段距离曲线的量化分档才不会各算各的。
         /// </summary>
-        public static byte[] BuildShadowAlphaLut()
+        public static byte[] BuildShadowAlphaLut(int blurPx = ShadowBlurPx)
         {
-            var lut = new byte[ShadowBlurPx * 4 + 1];
+            int clamped = Math.Clamp(blurPx, 1, ShadowBlurPx);
+            var lut = new byte[clamped * 4 + 1];
             for (int i = 0; i < lut.Length; i++)
-                lut[i] = (byte)Math.Round(ShadowPeakAlpha * ShadowFalloff(i / 4f));
+                lut[i] = (byte)Math.Round(ShadowPeakAlpha * ShadowFalloff(i / 4f, clamped));
             return lut;
         }
 
@@ -575,15 +785,16 @@ namespace ScreenCaptureTool.Core.Capture
         /// <param name="radius">内容轮廓圆角半径。</param>
         /// <param name="grow">描边宽 = 卡片外沿相对内容轮廓的外扩量。凸集的等距线就是"到原边界的距离
         /// 减一个常量"，故距离场只需按内容轮廓算一次、末端统一减 grow，不必另造一条轮廓。</param>
-        private static void WriteShadow(Bitmap target, RectangleF content, float radius, float grow)
+        private static void WriteShadow(Bitmap target, RectangleF content, float radius, float grow,
+            int shadowBlurPx, int shadowMarginPx)
         {
             // 核心矩形 = 四段圆弧的圆心所在矩形：点到它的"外部距离"再减半径，就是到内容轮廓的精确距离
             float coreL = content.X + radius, coreT = content.Y + radius;
             float coreR = content.Right - radius, coreB = content.Bottom - radius;
 
-            var lut = BuildShadowAlphaLut();
+            var lut = BuildShadowAlphaLut(shadowBlurPx);
 
-            int margin = ShadowMarginPx;
+            int margin = shadowMarginPx;
             int w = target.Width, h = target.Height;
             // 左右两条带的宽度要盖到"角弧与顶/底直边的切点"（x = 画布边距 + 半径 + 描边宽）：
             // 上下两条带只管到 y = margin，切点以下那一片非零阴影只有左右带能算到。
@@ -677,29 +888,7 @@ namespace ScreenCaptureTool.Core.Capture
             }
         }
 
-        /// <summary>
-        /// 描边底衬：用描边色实心填充「内容轮廓外扩 <paramref name="strokePx"/>」的外轮廓多边形，
-        /// 内容随后画在它之上——交界处只有内容边缘这一条 AA 混合（内容→描边色），
-        /// alpha 恒为 1，彻底消除"两次独立栅格化再 SourceOver"在交界留下的半透明谷。
-        /// ⚠ 防重走警告：严禁改回"先画内容后画描边环"——那正是连续三轮修不掉谷和偏色的根源。
-        /// </summary>
-        private static void DrawStrokeUnderlay(Graphics g, RectangleF content, float pathRadius, int strokePx, int strokeArgb)
-        {
-            BuildStrokeRing(content, pathRadius, 0f, strokePx, out PointF[] outer, out _);
-            if (outer.Length < 3) return;
-
-            using var path = new GraphicsPath();
-            path.AddPolygon(outer);
-            using var brush = new SolidBrush(Color.FromArgb(strokeArgb));
-            g.FillPath(brush, path);
-        }
-
-        /// <summary>
-        /// 构造描边色带的内外两条边界（同一顺时针遍历）：外沿 = 内容填充用的<b>那条</b>超椭圆轮廓
-        /// 向外扩 <paramref name="outerExpand"/>，内沿 = 同一条轮廓向内缩 <paramref name="innerShrink"/>。
-        /// 描边宽度就是 <paramref name="outerExpand"/>；<paramref name="innerShrink"/> 现恒为
-        /// <see cref="StrokeInnerBleedPx"/> = 0（严格不内缩）。用色不在这里，由调用方各自取同一份设置值。
-        /// ⚠ 成品端只用本方法取<b>外轮廓</b>做实心底衬（见 <see cref="DrawStrokeUnderlay"/>），
+        /// ⚠ 成品端已改由精确距离场合成描边底衬与内容（见 <see cref="CompositeRoundedCard"/>），
         /// 不再画内外双串的环——"先画内容后画描边环"会因两次独立栅格化在交界留出半透明谷，已禁止；
         /// 环形构造如今只服务遮罩预览端（<c>SelectionLayer</c>，那里的活体内容无法重画）。
         ///
@@ -840,20 +1029,27 @@ namespace ScreenCaptureTool.Core.Capture
         {
             if (radius <= 0.5f) return Array.Empty<PointF>();
             if (stepsPerCorner <= 0)
-                stepsPerCorner = Math.Max(8, (int)Math.Ceiling(radius / 2f));
+                stepsPerCorner = Math.Clamp((int)Math.Ceiling(radius), 12, 48);
 
-            float n = CurvatureExponent;
-            float twoOverN = 2f / n;
-            var pts = new PointF[stepsPerCorner + 1];
-            for (int i = 0; i <= stepsPerCorner; i++)
+            // 按 45° 对称拆分并用坐标 v ∈ [0, 2^(-1/n)] 均匀参数化：u(v) = (1 - v^n)^(1/n)，
+            // 全程导数 |du/dv| ∈ [0, 1]，无切点奇异性、相邻弦长均匀、45° 两侧逐位镜像对称。
+            int half = Math.Max(4, (stepsPerCorner + 1) / 2);
+            float invN = 1f / CurvatureExponent;
+            float d45 = MathF.Pow(0.5f, invN);
+            var pts = new PointF[half * 2 + 1];
+            pts[0] = new PointF(radius, 0f);
+            pts[half] = new PointF(radius * d45, radius * d45);
+            pts[half * 2] = new PointF(0f, radius);
+            for (int i = 1; i < half; i++)
             {
-                float t = (float)(Math.PI / 2 * i / stepsPerCorner);
-                // ⚠ 端点处 cos/sin 会因浮点误差出现极小负值，而 pow(负, 分数) = NaN，
-                // 会一路污染轮廓点与阴影距离场（(int)NaN 又恰好折成 0 → 取到峰值档）。先钳非负。
-                float c = MathF.Max(0f, MathF.Cos(t)), s = MathF.Max(0f, MathF.Sin(t));
-                pts[i] = new PointF(
-                    radius * MathF.Pow(c, twoOverN),
-                    radius * MathF.Pow(s, twoOverN));
+                float v = d45 * i / half;
+                float v2 = v * v;
+                float v5 = v2 * v2 * v;
+                float u = MathF.Pow(MathF.Max(0f, 1f - v5), invN);
+                float x = radius * u;
+                float y = radius * v;
+                pts[i] = new PointF(x, y);
+                pts[half * 2 - i] = new PointF(y, x);
             }
             return pts;
         }
@@ -1016,37 +1212,37 @@ namespace ScreenCaptureTool.Core.Capture
         }
 
         /// <summary>
-        /// 第一象限点 (qx, qy) 到超椭圆弧 (r·cos^(2/n)t, r·sin^(2/n)t), t∈[0, π/2] 的有符号距离。
-        /// 弧外为正、弧内为负。
+        /// 第一象限点 (qx, qy) 到超椭圆弧 (x/r)^5 + (y/r)^5 = 1 的有符号距离（弧外为正、弧内为负）。
         ///
-        /// 几何性质：在第一象限，点到超椭圆弧的距离平方 D²(t) 是严格单峰函数（只有一个全局极小点）。
-        /// 采用黄金分割极值搜索（Golden Section Search）：
-        /// 1) 无需对隐函数/导数做符号二分（旧版导数判定误设 tCrit=0 导致角落全部算成到端点的大距离，进而丢失角落阴影）；
-        /// 2) 包含两端点 (r,0) 与 (0,r) 候选，与水平/垂直直边的阴影距离严格 C⁰/C¹ 连续无缝拼接；
-        /// 3) 迭代次数按<b>距离</b>精度定，不是按弧长精度：极小值附近 D² 对 t 是二阶小量，10 次迭代后
-        ///    参数区间剩 0.618¹⁰·(π/2) ≈ 0.013 rad，即便 r=200 对应弧上位置偏差 ~1.6px，落到距离上
-        ///    也只剩 (1.6px)²/(2ρ) ≈ 0.03px（ρ 为局部曲率半径）——遮罩预览逐档重栅格化时这里每档要
-        ///    调用上千次，每次 18 个评估 × 2 个 MathF.Pow（无硬件加速），是重建成本的大头，能省则省。
+        /// 几何性质：利用 45° 对称性令 px ≥ py，则最近点必落在半弧 v = y/r ∈ [0, 2^(-1/5)] 上，
+        /// 显式坐标 u(v) = (1 - v^5)^(1/5) 全程导数 |du/dv| ∈ [0, 1]（无旧版角度参数 t→0 处
+        /// sin^(2/5)(t) 导数趋于无穷、导致大半径薄描边在切点附近漏像素断裂的奇异性）。
+        /// 18 轮黄金分割搜索即可在 r=200 下将弧上位置误差压到 ≤0.03px、距离误差 ≤10⁻⁴px，且每次仅需一次 Pow。
         /// </summary>
         private static float DistanceToSuperellipseArc(float qx, float qy, float radius)
         {
             float r = radius;
-            const float HalfPi = 1.5707963268f;
             const float InvPhi = 0.6180339887f; // (sqrt(5) - 1) / 2
+            const float InvN = 1f / CurvatureExponent;
+            const float DiagCoord = 0.87055056f; // 2^(-1/5)
 
-            // 两端点候选：t=0 处切水平边 (r, 0)，t=π/2 处切垂直边 (0, r)
-            float d0 = (qx - r) * (qx - r) + qy * qy;
-            float d1 = qx * qx + (qy - r) * (qy - r);
+            // 折叠到 px >= py 半区，最近点必落在 v ∈ [0, DiagCoord]
+            float px = qx >= qy ? qx : qy;
+            float py = qx >= qy ? qy : qx;
 
-            // 黄金分割搜索弧内极小距离
-            float a = 0f, b = HalfPi;
+            // 两端点候选：切点 (r, 0) 与 45° 顶点 (r·DiagCoord, r·DiagCoord)
+            float d0 = (px - r) * (px - r) + py * py;
+            float diag = r * DiagCoord;
+            float d1 = (px - diag) * (px - diag) + (py - diag) * (py - diag);
+
+            float a = 0f, b = DiagCoord;
             float c = b - InvPhi * (b - a);
             float d = a + InvPhi * (b - a);
 
-            float fc = EvalSuperellipseD2(c, qx, qy, r);
-            float fd = EvalSuperellipseD2(d, qx, qy, r);
+            float fc = EvalSuperellipseD2(c, px, py, r, InvN);
+            float fd = EvalSuperellipseD2(d, px, py, r, InvN);
 
-            for (int i = 0; i < 10; i++)
+            for (int i = 0; i < 18; i++)
             {
                 if (fc < fd)
                 {
@@ -1054,7 +1250,7 @@ namespace ScreenCaptureTool.Core.Capture
                     d = c;
                     fd = fc;
                     c = b - InvPhi * (b - a);
-                    fc = EvalSuperellipseD2(c, qx, qy, r);
+                    fc = EvalSuperellipseD2(c, px, py, r, InvN);
                 }
                 else
                 {
@@ -1062,31 +1258,28 @@ namespace ScreenCaptureTool.Core.Capture
                     c = d;
                     fc = fd;
                     d = a + InvPhi * (b - a);
-                    fd = EvalSuperellipseD2(d, qx, qy, r);
+                    fd = EvalSuperellipseD2(d, px, py, r, InvN);
                 }
             }
 
             float minD2 = MathF.Min(MathF.Min(d0, d1), MathF.Min(fc, fd));
             float dist = MathF.Sqrt(minD2);
 
-            // 有符号：超椭圆弧内（(qx/r)^n + (qy/r)^n < 1）为负，弧外为正。
-            // n=5 的整数次幂用乘法链而不是 MathF.Pow——这里每次调用都要算，Pow 无硬件加速。
-            float ax = qx / r, ay = qy / r;
+            // 有符号：超椭圆弧内（(qx/r)^5 + (qy/r)^5 < 1）为负，弧外为正。
+            float ax = px / r, ay = py / r;
             float ax2 = ax * ax, ay2 = ay * ay;
             float f = ax2 * ax2 * ax + ay2 * ay2 * ay;
             float sign = f < 1f ? -1f : 1f;
             return sign * dist;
         }
 
-        private static float EvalSuperellipseD2(float t, float qx, float qy, float r)
+        private static float EvalSuperellipseD2(float v, float px, float py, float r, float invN)
         {
-            float cos = MathF.Max(0f, MathF.Cos(t));
-            float sin = MathF.Max(0f, MathF.Sin(t));
-            float twoOverN = 2f / CurvatureExponent;
-            float x = r * MathF.Pow(cos, twoOverN);
-            float y = r * MathF.Pow(sin, twoOverN);
-            float dx = qx - x;
-            float dy = qy - y;
+            float v2 = v * v;
+            float v5 = v2 * v2 * v;
+            float u = MathF.Pow(MathF.Max(0f, 1f - v5), invN);
+            float dx = px - r * u;
+            float dy = py - r * v;
             return dx * dx + dy * dy;
         }
     }

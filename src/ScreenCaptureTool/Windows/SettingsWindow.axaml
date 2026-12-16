@@ -1571,6 +1571,36 @@
                                             </Grid>
                                         </StackPanel>
                                     </controls:ContinuousBorder>
+
+                                    <controls:ContinuousBorder Classes="card">
+                                        <StackPanel Spacing="10">
+                                            <Grid Classes="fieldRow" ColumnDefinitions="*,Auto">
+                                                <StackPanel Classes="fieldInfo" Grid.Column="0" VerticalAlignment="Center">
+                                                    <TextBlock Text="截图后自动扫码" Classes="fieldLabel" />
+                                                    <TextBlock Text="框选完成选区后在后台自动识别二维码并标出高亮框；不影响截图与框选速度。" Classes="fieldHint" />
+                                                </StackPanel>
+                                                <controls:ContinuousBorder Grid.Column="1" Classes="segmentedGroup">
+                                                    <StackPanel Orientation="Horizontal">
+                                                        <RadioButton x:Name="RadQrAutoScanOff" GroupName="GrpQrAutoScan" Classes="segmented" Content="关闭" />
+                                                        <RadioButton x:Name="RadQrAutoScanOn" GroupName="GrpQrAutoScan" Classes="segmented" Content="开启" />
+                                                    </StackPanel>
+                                                </controls:ContinuousBorder>
+                                            </Grid>
+                                            <controls:ContinuousBorder Classes="softDivider" />
+                                            <Grid Classes="fieldRow" ColumnDefinitions="*,Auto">
+                                                <StackPanel Classes="fieldInfo" Grid.Column="0" VerticalAlignment="Center">
+                                                    <TextBlock Text="扫码复制或打开链接后退出截图" Classes="fieldLabel" />
+                                                    <TextBlock Text="在二维码气泡中点击「复制」或「打开链接」后立即关闭截图窗口。" Classes="fieldHint" />
+                                                </StackPanel>
+                                                <controls:ContinuousBorder Grid.Column="1" Classes="segmentedGroup">
+                                                    <StackPanel Orientation="Horizontal">
+                                                        <RadioButton x:Name="RadQrExitOnActionOff" GroupName="GrpQrExitOnAction" Classes="segmented" Content="关闭" />
+                                                        <RadioButton x:Name="RadQrExitOnActionOn" GroupName="GrpQrExitOnAction" Classes="segmented" Content="开启" />
+                                                    </StackPanel>
+                                                </controls:ContinuousBorder>
+                                            </Grid>
+                                        </StackPanel>
+                                    </controls:ContinuousBorder>
                                 </StackPanel>
 
                                 <!-- 视图 2：贴图栏 -->

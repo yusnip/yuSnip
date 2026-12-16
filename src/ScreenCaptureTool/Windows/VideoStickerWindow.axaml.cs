@@ -1043,7 +1043,7 @@ public partial class VideoStickerWindow : Window
         Topmost = true;
         WindowHelper.EnforceTopmost(_openedHwnd);
         _previewOverlay?.SetPreviewMaskVisible(true);
-        Activate();
+        WindowPresentationHelper.BringToForeground(this);
         AppLogger.Info("VideoStickerWindow: 已从任务栏回到台前");
     }
 

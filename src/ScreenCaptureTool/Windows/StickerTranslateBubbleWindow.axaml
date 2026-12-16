@@ -1,0 +1,149 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:controls="using:ScreenCaptureTool.Controls"
+        xmlns:local="using:ScreenCaptureTool.Windows"
+        x:Class="ScreenCaptureTool.Windows.StickerTranslateBubbleWindow"
+        Title="StickerTranslateBubble"
+        WindowStartupLocation="Manual"
+        SystemDecorations="None"
+        CanResize="False"
+        ShowInTaskbar="False"
+        Topmost="True"
+        ShowActivated="False"
+        SizeToContent="WidthAndHeight"
+        Background="Transparent"
+        TransparencyLevelHint="Transparent">
+    <Window.Styles>
+        <Style Selector="SelectableTextBlock.translationBarText">
+            <Setter Property="Foreground" Value="{DynamicResource SctTextPrimaryBrush}" />
+        </Style>
+        <Style Selector="SelectableTextBlock.translationBarText.translationBarError">
+            <Setter Property="Foreground" Value="{DynamicResource SctDangerBrush}" />
+        </Style>
+        <Style Selector="Ellipse.translatingDot">
+            <Style.Animations>
+                <Animation Duration="0:0:1.3" IterationCount="INFINITE" PlaybackDirection="Alternate">
+                    <KeyFrame Cue="0%">
+                        <Setter Property="Opacity" Value="0.45" />
+                    </KeyFrame>
+                    <KeyFrame Cue="100%">
+                        <Setter Property="Opacity" Value="0.9" />
+                    </KeyFrame>
+                </Animation>
+            </Style.Animations>
+        </Style>
+        <Style Selector="Button.bubbleFooterCopy">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Padding" Value="7,3" />
+            <Setter Property="MinWidth" Value="0" />
+            <Setter Property="MinHeight" Value="0" />
+            <Setter Property="CornerRadius" Value="5" />
+            <Setter Property="Foreground" Value="{DynamicResource SctAccentBrush}" />
+            <Setter Property="FontSize" Value="11" />
+            <Setter Property="FontWeight" Value="Medium" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Focusable" Value="False" />
+        </Style>
+        <Style Selector="Button.bubbleFooterCopy:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource SctButtonHoverBrush}" />
+        </Style>
+        <Style Selector="Button.bubbleFooterClose">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Width" Value="20" />
+            <Setter Property="Height" Value="20" />
+            <Setter Property="MinWidth" Value="20" />
+            <Setter Property="MinHeight" Value="20" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="CornerRadius" Value="5" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Focusable" Value="False" />
+        </Style>
+        <Style Selector="Button.bubbleFooterClose:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource SctButtonHoverBrush}" />
+        </Style>
+    </Window.Styles>
+
+    <!-- 阴影与外伸小方角预留透明外边距；外边距由 WM_NCHITTEST 选择性穿透，避免遮住紫点引发悬浮闪烁 -->
+    <Panel x:Name="BubbleHost"
+           Margin="18,14,18,22">
+        <Border x:Name="BubbleCaret"
+                Width="9" Height="9" CornerRadius="2"
+                Background="{DynamicResource SctPanelBrush}"
+                BorderBrush="{DynamicResource SctBorderBrush}"
+                BorderThickness="1,1,0,0"
+                RenderTransform="rotate(45deg)"
+                HorizontalAlignment="Left"
+                VerticalAlignment="Top"
+                IsHitTestVisible="False" />
+
+        <controls:ContinuousBorder x:Name="BubbleCard"
+                CornerRadius="{DynamicResource SctRadiusControl}"
+                Background="{DynamicResource SctPanelBrush}"
+                BorderBrush="{DynamicResource SctBorderBrush}"
+                BorderThickness="1"
+                BoxShadow="{DynamicResource SctShadowOverlay}"
+                Padding="12,10,12,8"
+                MaxWidth="340"
+                HorizontalAlignment="Left"
+                VerticalAlignment="Top"
+                PointerEntered="OnHostPointerEntered"
+                PointerExited="OnHostPointerExited">
+            <StackPanel Orientation="Vertical" Spacing="0">
+                <StackPanel x:Name="TranslateLoadingRow" Orientation="Horizontal" Spacing="8">
+                    <Ellipse Classes="translatingDot"
+                             Width="8" Height="8"
+                             VerticalAlignment="Center"
+                             Fill="{DynamicResource SctAccentBrush}" />
+                    <TextBlock x:Name="TranslateLoadingText"
+                               Text="翻译中…"
+                               FontSize="12"
+                               VerticalAlignment="Center"
+                               Foreground="{DynamicResource SctTextTertiaryBrush}" />
+                </StackPanel>
+
+                <ScrollViewer x:Name="TranslateBubbleScroll"
+                              MaxHeight="180"
+                              HorizontalScrollBarVisibility="Disabled"
+                              VerticalScrollBarVisibility="Auto"
+                              IsVisible="False">
+                    <SelectableTextBlock x:Name="TranslateBubbleText"
+                                         Classes="translationBarText"
+                                         FontSize="13"
+                                         LineHeight="20"
+                                         TextWrapping="Wrap"
+                                         MaxWidth="314" />
+                </ScrollViewer>
+
+                <StackPanel x:Name="TranslateMetaRow" Orientation="Vertical" Spacing="0" IsVisible="False">
+                    <Border Height="1" Background="{DynamicResource SctSeparatorBrush}" Margin="0,8,0,6" />
+                    <Grid ColumnDefinitions="*,Auto">
+                        <TextBlock x:Name="TranslateMetaText"
+                                   Grid.Column="0"
+                                   FontSize="11"
+                                   VerticalAlignment="Center"
+                                   Foreground="{DynamicResource SctTextTertiaryBrush}" />
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                            <Button x:Name="TranslateCopyButton"
+                                    Classes="bubbleFooterCopy"
+                                    Content="复制"
+                                    Click="OnCopyClick" />
+                            <Button x:Name="TranslateBubbleClose"
+                                    Classes="bubbleFooterClose"
+                                    Click="OnCloseClick"
+                                    ToolTip.Tip="清除这条翻译标记">
+                                <Path Data="{x:Static local:OcrIconGeometry.CloseStroke}"
+                                      Stroke="{DynamicResource SctTextTertiaryBrush}"
+                                      StrokeThickness="2"
+                                      StrokeLineCap="Round"
+                                      Width="9" Height="9"
+                                      Stretch="Uniform" />
+                            </Button>
+                        </StackPanel>
+                    </Grid>
+                </StackPanel>
+            </StackPanel>
+        </controls:ContinuousBorder>
+    </Panel>
+</Window>

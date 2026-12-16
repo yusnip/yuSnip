@@ -45,7 +45,13 @@ public partial class StickerWindow
     private static readonly Cursor CanvasResizeNwCursor = new(StandardCursorType.TopLeftCorner);
     private static readonly Cursor CanvasResizeNeCursor = new(StandardCursorType.TopRightCorner);
     private int _wordContentVersion;
-    private double WordDisplayScale => _isCanvasMode ? 1 : _scale;
+    // 滚轮缩放走冻结栅格时 StickerCanvas 仍停在 _gestureRasterScale（画面额外由 RootGrid._zoomFx 放大），
+    // 画布内部坐标必须跟布局尺寸同一档，否则重画会把缩放乘两次、停止收口前笔迹整体漂移。
+    private double WordDisplayScale => _isCanvasMode
+        ? 1
+        : (_wheelVisualOverride && !double.IsNaN(_gestureRasterScale) && _gestureRasterScale > 0
+            ? _gestureRasterScale
+            : _scale);
     private int _canvasNextPictureOrder;
     private readonly List<CanvasPicture> _canvasWordOwners = new();
 
@@ -513,12 +519,10 @@ public partial class StickerWindow
         EndCanvasPan();
     }
 
-    // 浮条、翻译圆点和气泡保留控件自己的按下/松开/悬浮路由，窗口不能截断按钮 Click。
+    // 浮条、翻译圆点保留控件自己的按下/松开/悬浮路由，窗口不能截断。
     private bool IsCanvasTextInteraction(object? source)
         => IsVisualDescendant(SelectionToolbar, source as Visual)
-           || IsVisualDescendant(TranslateDotLayer, source as Visual)
-           || IsVisualDescendant(TranslateBubble, source as Visual)
-           || IsVisualDescendant(TranslateBubbleClose, source as Visual);
+           || IsVisualDescendant(TranslateDotLayer, source as Visual);
 
     private async Task<List<OcrWordRegion>> RecognizeWordRegionsAsync()
     {

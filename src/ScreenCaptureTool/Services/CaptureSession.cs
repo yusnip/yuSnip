@@ -255,6 +255,7 @@ public sealed class CaptureSession
     private int? _liveRadiusOverride;
     private int? _liveStrokeOverride;
     private bool? _liveShadowOverride;
+    private bool? _liveCursorOverride;
     private bool ShouldPersistCaptureEffects => !(CaptureOverrides.HasAnyOverride || SuppressCaptureStroke);
 
     private bool AutoConfirmOnSelection => !string.IsNullOrEmpty(ScriptAction)
@@ -382,6 +383,7 @@ public sealed class CaptureSession
             _liveRadiusOverride = CaptureOverrides.CornerRadiusOverride;
             _liveStrokeOverride = CaptureOverrides.StrokeWidthOverride;
             _liveShadowOverride = CaptureOverrides.ShadowOverride;
+            _liveCursorOverride = null;
 
             autoDetect = new AutoDetectController();
             autoDetect.IsPaused = startsWithMouseDrag;
@@ -486,6 +488,11 @@ public sealed class CaptureSession
                 // 预先设定物理窗口位置与尺寸，消除 Show 之后 Opened 再调整产生的重排开销与闪烁
                 window.PreLayoutVirtualScreen(frame.VirtualScreenRect, frame.DpiScale);
                 window.SetFrozenScreenBitmap(preconvertedBitmap ?? Utils.BitmapConversion.ToAvaloniaCaptureBitmap(frame));
+                if (frame.HasCursor)
+                {
+                    using var cursorBmp = frame.CreateCursorPreviewBitmap();
+                    window.SetCapturedCursorPreview(cursorBmp, frame.CursorScreenPos, frame.VirtualScreenRect, frame.DpiScale);
+                }
                 window.Annotation.SourceBitmap = frame.FullScreen;
                 window.Annotation.SourceScreenRect = frame.VirtualScreenRect;
             }
@@ -711,7 +718,7 @@ public sealed class CaptureSession
                     Bitmap? image = CreateCroppedResultBitmap(frame, completion.Region, annotations, window?.TextLayers, "组合动作",
                         radiusPx, shadow, strokePx, CaptureStrokeArgb, _activeWindow?.CurrentWatermark);
                     if (image == null) return null;
-                    int padding = SelectionEffects.MarginOf(shadow, strokePx);
+                    int padding = SelectionEffects.MarginOf(shadow, strokePx, completion.Region.Width, completion.Region.Height);
                     var imageRegion = Rectangle.Inflate(completion.Region, padding, padding);
                     try { CapturedImageSink(image, imageRegion); }
                     catch { image.Dispose(); throw; }
@@ -1226,6 +1233,7 @@ public sealed class CaptureSession
 
         void BeginSelectionTransform()
         {
+            InvalidateQrOverlay();
             suppressOverlayDuringTransform = true;
             liveTransformRect = selection.Region;
             window.BeginSelectionTransform();
@@ -1294,6 +1302,97 @@ public sealed class CaptureSession
         }
 
         /// <param name="forceMode">输出模式强制覆盖："Window"=弹结果窗，"Toast"=写剪贴板+提示条；null=跟随设置。</param>
+        int qrAutoScanGen = 0;
+
+        void InvalidateQrOverlay()
+        {
+            qrAutoScanGen++;
+            window.ClearQrResults();
+        }
+
+        void TryAutoScanQrForSelection()
+        {
+            if (!_settings.QrAutoScanAfterCapture) return;
+            TriggerQrCodeForSelection(isAuto: true);
+        }
+
+        void TriggerQrCodeForSelection(bool isAuto = false)
+        {
+            if (frame == null) return;
+            Rectangle? final = ResolveFinalRect();
+            if (!final.HasValue || final.Value.Width < 20 || final.Value.Height < 20)
+            {
+                if (!isAuto) AppLogger.Warn("CaptureSession.TriggerQrCodeForSelection: 无有效选区，忽略二维码扫描请求");
+                return;
+            }
+
+            Rectangle selRect = final.Value;
+            var bmpRect = new Rectangle(
+                selRect.X - frame.VirtualScreenRect.X,
+                selRect.Y - frame.VirtualScreenRect.Y,
+                selRect.Width,
+                selRect.Height);
+            bmpRect.Intersect(new Rectangle(0, 0, frame.FullScreen.Width, frame.FullScreen.Height));
+            if (bmpRect.Width <= 0 || bmpRect.Height <= 0) return;
+
+            int scanGen = ++qrAutoScanGen;
+            Bitmap? cropped = null;
+            StickerToastWindow? pendingToast = null;
+            try
+            {
+                cropped = frame.FullScreen.Clone(bmpRect, PixelFormat.Format32bppArgb);
+                if (!isAuto) pendingToast = StickerToastWindow.ShowPendingAtTop("正在扫描二维码...");
+                Rectangle actualScreenRect = new Rectangle(
+                    frame.VirtualScreenRect.X + bmpRect.X,
+                    frame.VirtualScreenRect.Y + bmpRect.Y,
+                    bmpRect.Width,
+                    bmpRect.Height);
+
+                var bitmapForQr = cropped;
+                cropped = null;
+                _ = Task.Run(() =>
+                {
+                    IReadOnlyList<QrScanResult> results = Array.Empty<QrScanResult>();
+                    try
+                    {
+                        results = QrCodeService.DecodeAllWithBounds(bitmapForQr);
+                    }
+                    catch (Exception ex)
+                    {
+                        AppLogger.Warn("CaptureSession.TriggerQrCodeForSelection: 扫描异常：" + ex.Message);
+                    }
+                    finally
+                    {
+                        try { bitmapForQr.Dispose(); } catch { }
+                    }
+
+                    Dispatcher.UIThread.Post(() =>
+                    {
+                        try { pendingToast?.Close(); } catch { }
+                        if (scanGen != qrAutoScanGen || !window.IsVisible) return;
+                        if (results.Count > 0)
+                        {
+                            window.ShowQrScanResults(results, actualScreenRect, autoOpenBubble: !isAuto);
+                            if (!isAuto)
+                            {
+                                StickerToastWindow.Show($"已识别 {results.Count} 个二维码，悬停高亮框查看内容");
+                            }
+                        }
+                        else if (!isAuto)
+                        {
+                            StickerToastWindow.Show("未检测到二维码");
+                        }
+                    });
+                });
+            }
+            catch (Exception ex)
+            {
+                try { pendingToast?.Close(); } catch { }
+                try { cropped?.Dispose(); } catch { }
+                AppLogger.Error("CaptureSession.TriggerQrCodeForSelection: 启动扫描失败", ex);
+            }
+        }
+
         async void TriggerOcrForSelection(string? forceMode = null)
         {
             Rectangle? final = ResolveFinalRect();
@@ -2010,6 +2109,7 @@ public sealed class CaptureSession
             // 与标注工具互斥：进录屏模式收走进行中的画笔工具（参数条只露录屏参数）
             activeAnnotationTool = AnnotationTool.None;
             window.SetActiveTool("Record");
+            _settings.LastAnnotationTool = "Record";
         }
 
         /// <summary>
@@ -2275,6 +2375,18 @@ public sealed class CaptureSession
         {
             if (!_settings.ReuseLastAnnotationTool) return;
             if (!hasManualSelection || !selection.HasSelection) return;
+
+            if (string.Equals(_settings.LastAnnotationTool, "Watermark", StringComparison.Ordinal))
+            {
+                if (!window.WatermarkEnabled) window.RequestWatermark();
+                return;
+            }
+            if (string.Equals(_settings.LastAnnotationTool, "Record", StringComparison.Ordinal))
+            {
+                if (!string.Equals(window.ActiveToolKey, "Record", StringComparison.OrdinalIgnoreCase))
+                    window.RequestRecord();
+                return;
+            }
 
             AnnotationTool toolToApply = ResolveLastAnnotationTool();
             if (toolToApply != AnnotationTool.None)
@@ -5059,6 +5171,7 @@ public sealed class CaptureSession
                             UpdateSelectionVisualImmediate(selection.Region, true);
                             if (AppLogger.DetailedLoggingEnabled) AppLogger.Debug("CaptureSession.PointerReleased: 手动选区完成，Region=" + selection.Region);
                             TryApplyLastAnnotationTool();
+                            TryAutoScanQrForSelection();
                         }
                     }
                     else
@@ -5078,6 +5191,7 @@ public sealed class CaptureSession
                                 UpdateSelectionVisualImmediate(selection.Region, true);
                                 if (AppLogger.DetailedLoggingEnabled) AppLogger.Debug("CaptureSession.PointerReleased: 点击高亮元素完成选区，Region=" + selection.Region);
                                 TryApplyLastAnnotationTool();
+                                TryAutoScanQrForSelection();
                             }
                             e.Handled = true;
                         }
@@ -5384,12 +5498,41 @@ public sealed class CaptureSession
                 bool toggled = false;
                 if (spaceToggleArmed && hasManualSelection && selection.HasSelection && mode == InteractionMode.Idle)
                 {
-                    AnnotationTool lastTool = ResolveLastAnnotationTool();
-                    if (lastTool != AnnotationTool.None)
+                    if (activeAnnotationTool != AnnotationTool.None)
                     {
-                        SetAnnotationTool(lastTool); // 已是该工具时内部会切换为 None，实现"取消激活"
-                        spaceToggleArmed = false;
+                        SetAnnotationTool(activeAnnotationTool);
                         toggled = true;
+                    }
+                    else if (string.Equals(window.ActiveToolKey, "Watermark", StringComparison.OrdinalIgnoreCase))
+                    {
+                        toggled = window.RequestWatermark();
+                    }
+                    else if (string.Equals(window.ActiveToolKey, "Record", StringComparison.OrdinalIgnoreCase))
+                    {
+                        ToggleRecordTool();
+                        toggled = true;
+                    }
+                    else if (string.Equals(_settings.LastAnnotationTool, "Watermark", StringComparison.Ordinal))
+                    {
+                        toggled = window.RequestWatermark();
+                    }
+                    else if (string.Equals(_settings.LastAnnotationTool, "Record", StringComparison.Ordinal))
+                    {
+                        toggled = window.RequestRecord();
+                    }
+                    else
+                    {
+                        AnnotationTool lastTool = ResolveLastAnnotationTool();
+                        if (lastTool != AnnotationTool.None)
+                        {
+                            SetAnnotationTool(lastTool);
+                            toggled = true;
+                        }
+                    }
+
+                    if (toggled)
+                    {
+                        spaceToggleArmed = false;
                         e.Handled = true;
                     }
                 }
@@ -5480,6 +5623,9 @@ public sealed class CaptureSession
                         e.Handled = true;
                         TriggerTranslateForSelection();
                         return;
+                    case "capture.qrcode":
+                        if (window.RequestQrCode()) e.Handled = true;
+                        return;
                     case "capture.matting":
                         e.Handled = true;
                         TriggerMattingForSelection();
@@ -5504,6 +5650,10 @@ public sealed class CaptureSession
                         return;
                     case "capture.watermark":
                         if (window.RequestWatermark()) e.Handled = true;
+                        return;
+                    case "capture.cursor":
+                        e.Handled = true;
+                        window.ToggleCaptureCursor();
                         return;
                     case "capture.saveas":
                         e.Handled = true;
@@ -5736,6 +5886,7 @@ public sealed class CaptureSession
         {
             SetAnnotationTool(AnnotationTool.None);
             window.SetActiveTool(window.WatermarkEnabled ? "Watermark" : null);
+            if (window.WatermarkEnabled) _settings.LastAnnotationTool = "Watermark";
             window.ApplyWatermarkPreview();
         };
         // 五档（内容/位置/不透明度/大小/间距）改动当场回灌设置：三路成品出口读的就是这五项；
@@ -5753,6 +5904,7 @@ public sealed class CaptureSession
         window.RecordStartRequested += (_, _) => StartRecordFromCurrentSelection();
         window.OcrRequested += (_, _) => TriggerOcrForSelection();
         window.TranslateRequested += (_, _) => TriggerTranslateForSelection();
+        window.QrCodeRequested += (_, _) => TriggerQrCodeForSelection();
         window.MattingRequested += (_, _) => TriggerMattingForSelection();
         window.AiVisionRequested += (_, _) => TriggerAiVisionForSelection();
         window.StickerRequested += (_, _) => CreateStickerFromCurrentSelection();
@@ -5768,7 +5920,7 @@ public sealed class CaptureSession
         // 落盘沿用会话收尾处既有的 _settings.Save()，与标注工具参数的记忆口径完全一致。
         long bindingsCompleted = Stopwatch.GetTimestamp();
         window.SyncCaptureEffectState(CaptureCornerRadiusParam, UseCaptureShadow, CaptureStrokePx, CaptureStrokeArgb,
-            SuppressCaptureStroke && !_liveStrokeOverride.HasValue);
+            SuppressCaptureStroke && !_liveStrokeOverride.HasValue, UseCaptureCursor);
         window.CaptureEffectChanged += (_, _) =>
         {
             if (!ShouldPersistCaptureEffects)
@@ -5776,12 +5928,14 @@ public sealed class CaptureSession
                 _liveRadiusOverride = window.CaptureRadiusParam;
                 _liveStrokeOverride = window.CaptureStrokeParam;
                 _liveShadowOverride = window.CaptureShadowChecked;
+                _liveCursorOverride = window.CaptureCursorChecked;
             }
             else
             {
                 _settings.CaptureCornerRadius = window.CaptureRadiusParam;
                 window.CaptureStrokeDefaults(_settings);
                 _settings.CaptureShadow = window.CaptureShadowChecked;
+                _settings.CaptureCursor = window.CaptureCursorChecked;
             }
             ApplyCaptureEffectPreview();
         };
@@ -5905,6 +6059,7 @@ public sealed class CaptureSession
                 {
                     EndSelectionTransform();
                     TryApplyLastAnnotationTool();
+                    TryAutoScanQrForSelection();
                 }
                 UpdateGuidelines();
             }
@@ -6155,6 +6310,7 @@ public sealed class CaptureSession
         : 0;
 
     private bool UseCaptureShadow => _selectionPath == null && (_liveShadowOverride ?? _settings.CaptureShadow);
+    private bool UseCaptureCursor => _liveCursorOverride ?? _settings.CaptureCursor;
 
     /// <summary>记忆中的成品描边颜色（ARGB）。预览与三个成品出口读的都是这一份。</summary>
     private int CaptureStrokeArgb => _settings.CaptureStrokeColor;
@@ -6218,7 +6374,7 @@ public sealed class CaptureSession
             // 记住截图区域，供 F3 快速贴图还原位置（剪贴板裸图不带位置信息）。
             // 成品左上角对应的屏幕点在选区左上角的左上方一个边距处（描边外扩 + 阴影扩散各自贡献），
             // 这里回退回去，F3 还原出来的内容才正好落在原来的选区上。
-            int pad = SelectionEffects.MarginOf(shadow, CaptureStrokePx);
+            int pad = SelectionEffects.MarginOf(shadow, CaptureStrokePx, screenRect.Width, screenRect.Height);
             // 卡片几何一并记住：剪贴板裸图不带这些参数，F3 贴图时窗体阴影要靠它才贴着圆角+描边的外沿。
             var card = SelectionEffects.CardGeometryOf(
                 radiusPx, CaptureStrokePx, cropped.Width - pad * 2, cropped.Height - pad * 2);
@@ -6449,7 +6605,7 @@ public sealed class CaptureSession
                     if (clean != null)
                     {
                         CaptureHistoryStore.SaveCleanImage(historyId, clean);
-                        int annotationOffset = SelectionEffects.MarginOf(bakeShadow, CaptureStrokePx);
+                        int annotationOffset = SelectionEffects.MarginOf(bakeShadow, CaptureStrokePx, screenRect.Width, screenRect.Height);
                         var editableShapes = TranslateAnnotations(annotations, screenRect, annotationOffset, annotationOffset);
                         var editableTexts = TranslateTextSnapshots(textLayers, screenRect, frame?.DpiScale ?? 1.0, frame?.VirtualScreenRect ?? Rectangle.Empty, annotationOffset, annotationOffset);
                         int marginPx = (int)Math.Round(16.0 * (frame?.DpiScale ?? 1.0));
@@ -6544,7 +6700,7 @@ public sealed class CaptureSession
             // 智能抠图同样不盖水印：它要的是纯净主体像素，与上面三项效果把值归零是同一个道理。
             // 成品与编辑底图都盖同一份：底图将来重烘标注时水印才不会被抹掉（它在标注之下，烘一次少一次）。
             WatermarkConfig? watermark = autoMatting ? null : _activeWindow?.CurrentWatermark;
-            int stickerPad = SelectionEffects.MarginOf(bakeShadow, strokePx);
+            int stickerPad = SelectionEffects.MarginOf(bakeShadow, strokePx, screenRect.Width, screenRect.Height);
             cropped = CreateCroppedResultBitmap(frame, screenRect, annotations, textLayers, autoMatting ? "智能抠图" : "贴图",
                 cornerRadiusPx, shadow: bakeShadow, strokePx: strokePx, strokeArgb: strokeArgb, watermark);
             if (cropped == null) return null;
@@ -6774,6 +6930,10 @@ public sealed class CaptureSession
         }
 
         Bitmap cropped = frame.FullScreen.Clone(bmpRect, PixelFormat.Format32bppArgb);
+        if (UseCaptureCursor && frame.HasCursor)
+        {
+            frame.DrawCursor(cropped, screenRect);
+        }
         // 水印排在标注<b>之前</b>：拍板第 1 条要它盖在底图之上、所有标注之下（马赛克/模糊是对底图做处理，
         // 字压进码块里看着就像码没打全）。此刻位图还是"纯内容"，圆角/描边/阴影那圈边距尚未展开，
         // 故 WatermarkEffect 一律以位图自身尺寸为内容矩形。

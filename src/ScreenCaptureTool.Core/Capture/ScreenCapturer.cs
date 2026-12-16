@@ -95,6 +95,8 @@ namespace ScreenCaptureTool.Core.Capture
                             virt.X, virt.Y,
                             rop);
 
+                    CaptureCursorSnapshot(out nint cursorHandle, out Point cursorScreenPos);
+
                     if (!bltSuccess)
                     {
                         throw new InvalidOperationException("BitBlt 截屏操作失败");
@@ -123,7 +125,7 @@ namespace ScreenCaptureTool.Core.Capture
                     IntPtr ownedHBmp = hBmp;
                     hBmp = IntPtr.Zero; // 移交所有权
 
-                    return new CapturedFrame(bmp, virt, dpiScale, ownedHBmp, pBits);
+                    return new CapturedFrame(bmp, virt, dpiScale, ownedHBmp, pBits, cursorHandle, cursorScreenPos);
                 }
                 catch (Exception ex)
                 {
@@ -147,6 +149,42 @@ namespace ScreenCaptureTool.Core.Capture
 
                     AppLogger.Error("ScreenCapturer.CaptureVirtualScreen 失败", ex);
                     throw new InvalidOperationException("屏幕截图失败：" + ex.Message, ex);
+                }
+            }
+        }
+        private static void CaptureCursorSnapshot(out nint cursorHandle, out Point cursorScreenPos)
+        {
+            cursorHandle = 0;
+            cursorScreenPos = default;
+            try
+            {
+                var info = new NativeMethods.RecordingCursorInfo
+                {
+                    Size = (uint)Marshal.SizeOf<NativeMethods.RecordingCursorInfo>(),
+                };
+                if (!NativeMethods.GetCursorInfo(ref info) || (info.Flags & 1) == 0 || info.Cursor == 0) return;
+
+                int hotX = 0, hotY = 0;
+                if (NativeMethods.GetIconInfo(info.Cursor, out var iconInfo))
+                {
+                    hotX = (int)iconInfo.HotspotX;
+                    hotY = (int)iconInfo.HotspotY;
+                    if (iconInfo.Mask != 0) NativeMethods.DeleteObject(iconInfo.Mask);
+                    if (iconInfo.Color != 0) NativeMethods.DeleteObject(iconInfo.Color);
+                }
+
+                nint cloned = NativeMethods.CopyIcon(info.Cursor);
+                if (cloned == 0) return;
+
+                cursorHandle = cloned;
+                cursorScreenPos = new Point(info.X - hotX, info.Y - hotY);
+            }
+            catch
+            {
+                if (cursorHandle != 0)
+                {
+                    try { NativeMethods.DestroyIcon(cursorHandle); } catch { }
+                    cursorHandle = 0;
                 }
             }
         }

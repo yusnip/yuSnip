@@ -41,6 +41,11 @@ public static partial class NativeMethods
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool DrawIconEx(nint dc, int x, int y, nint icon, int width, int height,
         uint step, nint brush, uint flags);
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern nint CopyIcon(nint hIcon);
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool DestroyIcon(nint hIcon);
     [StructLayout(LayoutKind.Sequential)]
     public struct RecordingCursorInfo
     {

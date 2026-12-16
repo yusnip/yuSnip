@@ -42,7 +42,7 @@ public static class ContinuousCorners
 
     private static double Ratio(double length, double sum) => sum > 0 ? length / sum : 1;
 
-    private static void Corner(StreamGeometryContext context, Point start, Vector along, Vector inward, double r)
+    internal static void Corner(StreamGeometryContext context, Point start, Vector along, Vector inward, double r)
     {
         // 局部坐标从 (0,0) 转至 (R,R)：两端控制点与直边共线，中点关于角平分线对称。
         Point P(double x, double y) => start + along * (x * r) + inward * (y * r);

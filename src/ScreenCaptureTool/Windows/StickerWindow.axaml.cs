@@ -1645,6 +1645,7 @@ _sourcePixelHeight = _bitmap.Height;
 
         Opened += OnWindowOpened;
         Opened += OnUsageOpened;
+        ActualThemeVariantChanged += (_, _) => _translateBubbleWindow?.SyncTheme(ActualThemeVariant);
         Activated += (_, _) => BringStickerToFront();
         AddHandler(KeyDownEvent, OnWindowKeyDown, RoutingStrategies.Tunnel);
         InitCanvasMode();
@@ -3212,10 +3213,26 @@ _sourcePixelHeight = _bitmap.Height;
             // 文本宿主层与标注层成对：缩放后不同步，文字会按旧 DIP 尺寸坐在原位（protection 条款③ 同型）
             SyncTextHostGeometry();
 
-            // Rebuild word rectangle overlay when zoom changes
-            if (StickerCanvas != null && StickerCanvas.IsVisible && _wordRegions != null && _wordRegions.Count > 0)
+            // Rebuild word rectangle overlay & selection/translation marks synchronously when zoom changes
+            if (StickerCanvas != null)
             {
-                BuildWordOverlay();
+                if (StickerCanvas.IsVisible && _wordRegions != null && _wordRegions.Count > 0)
+                {
+                    BuildWordOverlay();
+                    if (_selectedWordIndices.Count > 0) ApplyWordSelection();
+                }
+                if (_selMarks.Count > 0 || _transMarks.Count > 0)
+                {
+                    if ((TextViewbox != null && TextViewbox.IsVisible) || UseLayeredPinMarks)
+                    {
+                        UpdateTranslateDotPositions();
+                    }
+                    else
+                    {
+                        RedrawWordMarks();
+                        RedrawTranslateMarks();
+                    }
+                }
             }
 
             if (_isThumbnailMode)
@@ -3361,6 +3378,7 @@ _sourcePixelHeight = _bitmap.Height;
         _textTransform.Y = _viewportY;
         _canvasTransform.X = _viewportX;
         _canvasTransform.Y = _viewportY;
+        UpdateTranslateDotPositions();
     }
 
     private void OnWindowPointerPressed(object? sender, PointerPressedEventArgs e)
@@ -3398,12 +3416,10 @@ _sourcePixelHeight = _bitmap.Height;
             HideSelectionToolbar();
         }
 
-        // 划词翻译的持久标记（2026-09-30 二次重设计）：紫点、气泡、气泡左上角红 ✕ 三件都吃命中，
-        // 按下的早退纪律与浮条同一条——落在它们身上＝不是"点了贴图其他处"，别去起拖动、也别改选区。
-        // 🔴 标记**不再**因为点了别处而退场：清除只有两条路（气泡红 ✕ 清一条、贴图关闭清全部）。
+        // 划词翻译的持久标记（2026-09-30 二次重设计）：紫点吃命中，
+        // 按下的早退纪律与浮条同一条——落在紫点上＝不是"点了贴图其他处"，别去起拖动、也别改选区。
+        // 🔴 标记**不再**因为点了别处而退场：清除只有两条路（气泡 ✕ 清一条、贴图关闭清全部）。
         if (IsVisualDescendant(TranslateDotLayer, e.Source as Avalonia.Visual)) return;
-        if (IsVisualDescendant(TranslateBubble, e.Source as Avalonia.Visual)) return;
-        if (IsVisualDescendant(TranslateBubbleClose, e.Source as Avalonia.Visual)) return;
 
         // 🔴 气泡收起的等价补偿。原先气泡只可能在"指针正悬在紫点或气泡上"时开着，故任何一次
         // 点别处都必然先触发紫点 PointerExited → 180ms 计时器把它收掉；「落笔即出气泡」打破了
@@ -4876,6 +4892,7 @@ _sourcePixelHeight = _bitmap.Height;
         }
         // 没选工具了＝"画完了，去干别的"：先定稿退出（成品此刻烘焙进贴图、图层收起）再缩放。
         FinalizeAnnotationForGeometryChange("滚轮缩放");
+        if (_bubbleShown) HideTranslateBubble();
         bool wheelIsImage = StickerImage != null && StickerImage.IsVisible && _bitmap != null;
         // 文本/Markdown 贴图同样走 Margin 覆写通路：文字层（TextViewbox）与图片层同构，且文字
         // 按最终变换矢量重画、放大不糊，也不丢选中态（见 HandleWheelZoomEnvelope 头注释第 5 点）。
@@ -5776,6 +5793,7 @@ _sourcePixelHeight = _bitmap.Height;
         {
             UpdateCardHighlightLayer();
         }
+        UpdateTranslateDotPositions();
         UpdateHitRegion();
     }
 
@@ -7174,6 +7192,7 @@ _sourcePixelHeight = _bitmap.Height;
             _hitRectDip = new Avalonia.Rect(0, 0, cw + ShadowMargin * 2, ch + ShadowMargin * 2);
             UpdateHitRegion();
         }
+        UpdateTranslateDotPositions();
     }
 
     // =====================================================================

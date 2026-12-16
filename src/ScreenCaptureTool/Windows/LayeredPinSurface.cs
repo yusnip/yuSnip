@@ -15,6 +15,12 @@ namespace ScreenCaptureTool.Windows;
 // 画布图片仍保留各自原始像素，只提交屏幕矩形；不在缩放时反复合成、重采样整张画布。
 internal readonly record struct PinPicture(Avalonia.Media.Imaging.Bitmap Image, double L, double T, double W, double H);
 
+internal enum PinMarkKind : byte { Highlight, Dash, Wave, TransLine, TransDot }
+
+/// <summary>图片贴图上的划词装饰与翻译标记（单位＝源图 OCR 像素），由 <see cref="LayeredPinSurface"/>
+/// 与底图在同一帧 <c>UpdateLayeredWindow</c> 原子绘制，彻底消除双窗错帧导致的缩放漂移与抖动。</summary>
+internal readonly record struct PinMarkItem(PinMarkKind Kind, float X, float Y, float W, float H);
+
 /// <summary>
 /// 贴图呈现层的一帧输入（全部为<b>屏幕物理像素</b>，由 <c>StickerWindow.TryBuildPinFrame</c> 按 Avalonia
 /// 同一套几何换算得出：窗口原点 + RootGrid 变换 + 各层 Margin/宽高）。本结构只描述"画什么、画在哪"，
@@ -55,6 +61,9 @@ internal struct PinFrame
 
     /// <summary>显示比源图小（缩小方向）→ 走 mipmap 采样，否则双线性。</summary>
     public bool Downscale;
+
+    /// <summary>当前窗口 DPI 缩放（用于与底图同帧绘制划词标注线宽/波幅/紫点直径）。</summary>
+    public float DpiScale;
 }
 
 /// <summary>
@@ -104,6 +113,9 @@ internal sealed class LayeredPinSurface : IDisposable
     private int _imageId;
     private PinPicture[] _pictures = Array.Empty<PinPicture>();
     private readonly Dictionary<Avalonia.Media.Imaging.Bitmap, SKImage> _pictureImages = new();
+    private PinMarkItem[] _marks = Array.Empty<PinMarkItem>();
+    private int _marksVersion;
+    private uint _markHlArgb, _markDangerArgb, _markAccentArgb, _markPanelArgb;
 
     // —— 阴影象限片 ——
     /// <summary>一张阴影象限片（圆角或直角）及其切片参数。</summary>
@@ -271,6 +283,30 @@ internal sealed class LayeredPinSurface : IDisposable
         _pictures = Array.Empty<PinPicture>();
     }
 
+    /// <summary>更新图片贴图的划词标注与翻译标记（源图 OCR 像素坐标 + 当前主题色）。</summary>
+    public void SetMarks(PinMarkItem[] marks, uint hlArgb, uint dangerArgb, uint accentArgb, uint panelArgb)
+    {
+        bool same = _markHlArgb == hlArgb && _markDangerArgb == dangerArgb
+            && _markAccentArgb == accentArgb && _markPanelArgb == panelArgb
+            && _marks.Length == marks.Length;
+        if (same)
+        {
+            for (int i = 0; i < marks.Length; i++)
+            {
+                if (_marks[i] != marks[i]) { same = false; break; }
+            }
+        }
+        if (same) return;
+
+        _marks = marks;
+        _markHlArgb = hlArgb;
+        _markDangerArgb = dangerArgb;
+        _markAccentArgb = accentArgb;
+        _markPanelArgb = panelArgb;
+        _marksVersion++;
+        _hasLast = false;
+    }
+
     // 普通贴图与画布共用同一份像素转换与格式退路。
     private static SKImage? ReadImage(Avalonia.Media.Imaging.Bitmap bmp)
     {
@@ -399,6 +435,10 @@ internal sealed class LayeredPinSurface : IDisposable
                     c.DrawImage(image, new SKRect(0, 0, image.Width, image.Height),
                         new SKRect((float)picture.L, (float)picture.T, (float)(picture.L + picture.W), (float)(picture.T + picture.H)), ip);
                 }
+            }
+            if (_image != null && _marks.Length > 0 && lay.Img.W > 0 && lay.Img.H > 0)
+            {
+                DrawMarks(c, lay.Img, lay.Clip, _image.Width, _image.Height, lay.DpiScale);
             }
             if (lay.CardHighlightOn && !lay.CardHighlight.Empty)
             {
@@ -721,7 +761,8 @@ internal sealed class LayeredPinSurface : IDisposable
         bool ShadowOn, IRect Card, IRect HaloClip, HaloKey Halo, int SquareMask,
         bool CheckerOn, IRect Checker, uint CheckerBg, uint CheckerTile, int CheckerCell,
         bool BackdropOn, IRect Backdrop, uint BackdropArgb, byte Alpha,
-        bool CardHighlightOn, IRect CardHighlight, float CardHighlightRadius, float CardHighlightStroke, uint CardHighlightArgb)
+        bool CardHighlightOn, IRect CardHighlight, float CardHighlightRadius, float CardHighlightStroke, uint CardHighlightArgb,
+        int MarksVersion, float DpiScale)
     {
         public Layout Shifted(int dx, int dy) => this with
         {
@@ -809,12 +850,130 @@ internal sealed class LayeredPinSurface : IDisposable
         }
 
         if (win.Empty) return default;
+        float dpiScale = f.DpiScale > 0 ? f.DpiScale : 1f;
         return new Layout(win.L, win.T, win.W, win.H,
             img, clip, _imageId, f.Downscale,
             shadowOn, card, haloClip, halo, squareMask,
             f.CheckerOn, ck, f.CheckerBgArgb, f.CheckerTileArgb, Math.Max(1, f.CheckerCellPx),
             f.BackdropOn, bd, f.BackdropArgb, f.ConstantAlpha,
-            f.CardHighlightOn, cardHighlight, cardHighlightRadius, cardHighlightStroke, f.CardHighlightArgb);
+            f.CardHighlightOn, cardHighlight, cardHighlightRadius, cardHighlightStroke, f.CardHighlightArgb,
+            _marksVersion, dpiScale);
+    }
+
+    private void DrawMarks(SKCanvas c, IRect img, IRect clip, int srcW, int srcH, float dpiScale)
+    {
+        if (srcW <= 0 || srcH <= 0) return;
+        float sx = (float)img.W / srcW;
+        float sy = (float)img.H / srcH;
+        float d = MathF.Max(0.5f, dpiScale);
+
+        using var hlPaint = new SKPaint { Color = new SKColor(_markHlArgb), Style = SKPaintStyle.Fill, IsAntialias = true };
+        using var dashEffect = SKPathEffect.CreateDash(new[] { 3f * d, 2f * d }, 0f);
+        using var dashPaint = new SKPaint
+        {
+            Color = new SKColor(_markDangerArgb),
+            Style = SKPaintStyle.Stroke,
+            StrokeWidth = 1.4f * d,
+            StrokeCap = SKStrokeCap.Round,
+            PathEffect = dashEffect,
+            IsAntialias = true
+        };
+        using var wavePaint = new SKPaint
+        {
+            Color = new SKColor(_markDangerArgb),
+            Style = SKPaintStyle.Stroke,
+            StrokeWidth = 1.2f * d,
+            StrokeCap = SKStrokeCap.Round,
+            IsAntialias = true
+        };
+        using var transPaint = new SKPaint
+        {
+            Color = new SKColor(_markAccentArgb),
+            Style = SKPaintStyle.Stroke,
+            StrokeWidth = 2.0f * d,
+            StrokeCap = SKStrokeCap.Round,
+            IsAntialias = true
+        };
+        using var dotFill = new SKPaint { Color = new SKColor(_markAccentArgb), Style = SKPaintStyle.Fill, IsAntialias = true };
+        using var dotStroke = new SKPaint { Color = new SKColor(_markPanelArgb), Style = SKPaintStyle.Stroke, StrokeWidth = 1.5f * d, IsAntialias = true };
+
+        // 第一遍：荧光/虚线/波浪线/翻译紫线
+        for (int i = 0; i < _marks.Length; i++)
+        {
+            var m = _marks[i];
+            if (m.Kind == PinMarkKind.TransDot) continue;
+            float rx = img.L + m.X * sx;
+            float ry = img.T + m.Y * sy;
+            float rw = m.W * sx;
+            float rh = m.H * sy;
+            if (rw <= 0f || rh <= 0f) continue;
+
+            switch (m.Kind)
+            {
+                case PinMarkKind.Highlight:
+                {
+                    float rCorner = 2f * d;
+                    float h = MathF.Max(1f, rh - d);
+                    c.DrawRoundRect(new SKRect(rx, ry + 0.5f * d, rx + MathF.Max(1f, rw), ry + 0.5f * d + h), rCorner, rCorner, hlPaint);
+                    break;
+                }
+                case PinMarkKind.Dash:
+                {
+                    float y = ry + rh + 1.0f * d;
+                    c.DrawLine(rx, y, rx + MathF.Max(1f, rw), y, dashPaint);
+                    break;
+                }
+                case PinMarkKind.Wave:
+                {
+                    float baseY = ry + rh + 2.0f * d;
+                    float width = MathF.Max(1f, rw);
+                    float halfWave = 3.5f * d;
+                    float amp = 1.4f * d;
+                    using var path = new SKPath();
+                    path.MoveTo(rx, baseY);
+                    float x = 0f;
+                    bool up = true;
+                    while (x < width - 0.01f)
+                    {
+                        float seg = MathF.Min(halfWave, width - x);
+                        path.QuadTo(rx + x + seg * 0.5f, baseY + (up ? -amp : amp), rx + x + seg, baseY);
+                        x += seg;
+                        up = !up;
+                    }
+                    c.DrawPath(path, wavePaint);
+                    break;
+                }
+                case PinMarkKind.TransLine:
+                {
+                    float y = ry + rh + 1.0f * d;
+                    c.DrawLine(rx, y, rx + MathF.Max(1f, rw), y, transPaint);
+                    break;
+                }
+            }
+        }
+
+        // 第二遍：翻译紫点（压在线条上方，与 PlaceTransDot 同一坐标口径）
+        float dotRadius = 4.0f * d;
+        float dotPad = 10.0f * d;
+        for (int i = 0; i < _marks.Length; i++)
+        {
+            var m = _marks[i];
+            if (m.Kind != PinMarkKind.TransDot) continue;
+            float rx = img.L + m.X * sx;
+            float ry = img.T + m.Y * sy;
+            float rw = m.W * sx;
+            float cx = rx + rw + 5.0f * d;
+            float cy = ry + 1.0f * d;
+            if (!clip.Empty)
+            {
+                float minX = clip.L + dotPad, maxX = MathF.Max(minX, clip.R - dotPad);
+                float minY = clip.T + dotPad, maxY = MathF.Max(minY, clip.B - dotPad);
+                cx = Math.Clamp(cx, minX, maxX);
+                cy = Math.Clamp(cy, minY, maxY);
+            }
+            c.DrawCircle(cx, cy, dotRadius, dotFill);
+            c.DrawCircle(cx, cy, dotRadius, dotStroke);
+        }
     }
 
     private static float Quarter(double v) => (float)(Math.Round(v * 4.0) / 4.0);

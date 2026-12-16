@@ -116,6 +116,9 @@
             <Setter Property="Background" Value="Transparent" />
             <Setter Property="Cursor" Value="SizeWestEast" />
         </Style>
+        <Style Selector="Border.pillGroup.suppressed">
+            <Setter Property="Opacity" Value="0.55" />
+        </Style>
         <!-- 组内的取色块压成正方形并去掉全局那 1px 横向外边距：全局 Button.swatch 是 20×24
              （给工具面板用的），24 会把条高顶到 32；Margin 归零才能让组内三段的间距统一为 4 -->
         <Style Selector="Border.pillGroup Button.swatch">
@@ -153,7 +156,7 @@
         <Style Selector="StackPanel.pillContent.fineDim > Border">
             <Setter Property="Opacity" Value="0.12" />
         </Style>
-        <Style Selector="StackPanel.pillContent.fineDim > CheckBox">
+        <Style Selector="StackPanel.pillContent.fineDim > Button">
             <Setter Property="Opacity" Value="0.12" />
         </Style>
         <Style Selector="StackPanel.pillContent.fineDim > Border.pillGroup.active">
@@ -163,21 +166,65 @@
              它必须排在 :pointerover 之后——微调态下指针就压在活动组上，不压掉底片会剩一个空壳。
              活动组自己的标签与数值也一并让位给浮起数字：−1/−2 档是从被按数值向左排开的，
              正好压在「圆角」两个字的位置上，不隐掉会重叠。 -->
+        <Style Selector="Border#StrokeRingIcon">
+            <Setter Property="Opacity" Value="0.72" />
+        </Style>
+        <Style Selector="Border#StrokeRingIcon.hasValue">
+            <Setter Property="Opacity" Value="1" />
+        </Style>
         <Style Selector="Border.pillGroup.active Border.pillChip">
             <Setter Property="Opacity" Value="0" />
         </Style>
-        <Style Selector="Border.pillGroup.active TextBlock.pillLabel">
+        <Style Selector="Border.pillGroup.active controls|ContinuousRadiusIcon">
             <Setter Property="Opacity" Value="0" />
         </Style>
-        <Style Selector="Border.pillGroup.active TextBlock.pillValue">
+        <Style Selector="Border.pillGroup.active Border#StrokeRingIcon">
             <Setter Property="Opacity" Value="0" />
         </Style>
-        <!-- 活动组里的取色块（描边组左端那枚）也要一并让位：它是 16×16 的品牌紫实底，
-             而浮起数字用的正是 SctAccentBrush 紫——同色系留着会跟数字抢焦点，
-             且描边微调时 +1/+2 档数字正好排过来，直接叠在一起。
-             同组内的标签与数值都已隐掉，单独留一枚紫色方块反而更像渲染错误。 -->
-        <Style Selector="Border.pillGroup.active Button.swatch">
-            <Setter Property="Opacity" Value="0" />
+        <Style Selector="Button.shadowPillBtn">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Padding" Value="5,0" />
+            <Setter Property="Height" Value="22" />
+            <Setter Property="MinWidth" Value="0" />
+            <Setter Property="MinHeight" Value="0" />
+            <Setter Property="CornerRadius" Value="7" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style Selector="Button.qrFooterCopy">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Padding" Value="7,3" />
+            <Setter Property="MinWidth" Value="0" />
+            <Setter Property="MinHeight" Value="0" />
+            <Setter Property="CornerRadius" Value="5" />
+            <Setter Property="Foreground" Value="{DynamicResource SctAccentBrush}" />
+            <Setter Property="FontSize" Value="11" />
+            <Setter Property="FontWeight" Value="Medium" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Focusable" Value="False" />
+        </Style>
+        <Style Selector="Button.qrFooterCopy:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource SctButtonHoverBrush}" />
+        </Style>
+        <Style Selector="Button.qrFooterClose">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Width" Value="20" />
+            <Setter Property="Height" Value="20" />
+            <Setter Property="MinWidth" Value="20" />
+            <Setter Property="MinHeight" Value="20" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="CornerRadius" Value="5" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Focusable" Value="False" />
+        </Style>
+        <Style Selector="Button.qrFooterClose:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource SctButtonHoverBrush}" />
+        </Style>
+        <Style Selector="Button.shadowPillBtn:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource SctSelectionToolbarHoverBrush}" />
         </Style>
 
         <!-- 浮起层五档刻度。缩放与定位由 PillValueFineController 驱动：
@@ -228,6 +275,15 @@
                Stretch="Fill"
                IsHitTestVisible="False" />
 
+        <Canvas x:Name="CapturedCursorLayer"
+                HorizontalAlignment="Stretch"
+                VerticalAlignment="Stretch"
+                IsHitTestVisible="False">
+            <Image x:Name="CapturedCursorPreview"
+                   IsVisible="False"
+                   IsHitTestVisible="False" />
+        </Canvas>
+
         <controls:SelectionLayer x:Name="SelectionLayer"
                                  HorizontalAlignment="Stretch"
                                  VerticalAlignment="Stretch"
@@ -251,85 +307,148 @@
                         Background="#321E90FF" />
             </Border>
 
-            <!-- 选区参数条：尺寸读数 + 圆角/描边/阴影三项参数。可交互（不再 IsHitTestVisible=False），
-                 遮罩的命中白名单已包含本控件，落在这里的按下不会误起新框。
-                 结构（2026-09-17 改）：三项参数**都没有滑杆**，参数值本身就是控件——按住数值 120ms 就地
-                 浮起成 5 档刻度，左右拖动微调（40px/档，拖满 700ms 转 15px/档），松手 450ms 后收回；
-                 滚轮仍是 ±1 档。状态机与浮起层定位见 Services/PillValueFineController.cs。
-                 滑杆退役后本条从 485×36 收到约 320×30（高度 = 4 内边距 ×2 + 22 内容，
-                 内容里最高的是 20 的阴影勾选框），也因此与拖动期间的形态完全重合——
-                 DragInfoPill 已合并进本条（见 ShowDragInfoPill）。
-                 信息分级：尺寸是**读数**（白 12px SemiBold，只读），圆角/描边/阴影是**设置**（走 pillGroup）。
-                 分隔只在读数与设置之间留一条竖线，组间用点。
-                 描边与阴影不在选区上常驻：鼠标悬浮到这两组控件上才预览、移开即收（成图时才按记忆值画），
-                 一是省下移动选区时的重几何渲染，二是让"色带压在内容上"这件事只在调整时才打扰眼睛。
-                 底板复用顶部模式栏的深灰半透明材质，文字位于独立深色主题作用域。
-                 圆角与描边两组各自包一层 pillGroup 宿主 Border：按住拖动与滚轮都要能在整组
-                 （标签＋数值）范围内生效，而不只是压在两位数字上；它同时是悬浮底片的载体。 -->
-            <!-- 保留 30 DIP 高度与内距；底板、曲率、边线及投影与顶部模式栏同源。 -->
-            <controls:ContinuousBorder x:Name="InfoPill" CornerRadius="{DynamicResource SctRadiusToolbar}"
+            <Canvas x:Name="QrOverlayLayer" />
+
+            <Border x:Name="QrBubbleCaret"
+                    Width="9" Height="9" CornerRadius="2"
+                    Background="{DynamicResource SctPanelBrush}"
+                    BorderBrush="{DynamicResource SctBorderBrush}"
+                    BorderThickness="1,1,0,0"
+                    RenderTransform="rotate(45deg)"
+                    IsVisible="False"
+                    IsHitTestVisible="False" />
+
+            <controls:ContinuousBorder x:Name="QrBubble"
+                    IsVisible="False"
+                    MaxWidth="340"
+                    Background="{DynamicResource SctPanelBrush}"
+                    BorderBrush="{DynamicResource SctBorderBrush}"
+                    BorderThickness="1"
+                    CornerRadius="{DynamicResource SctRadiusControl}"
+                    BoxShadow="{DynamicResource SctShadowOverlay}"
+                    Padding="12,10,12,8"
+                    PointerEntered="OnQrBubblePointerEntered"
+                    PointerExited="OnQrBubblePointerExited">
+                <StackPanel Orientation="Vertical" Spacing="0">
+                    <ScrollViewer MaxHeight="148"
+                                  HorizontalScrollBarVisibility="Disabled"
+                                  VerticalScrollBarVisibility="Auto">
+                        <SelectableTextBlock x:Name="TxtQrContent"
+                                             FontSize="13"
+                                             LineHeight="20"
+                                             Foreground="{DynamicResource SctTextPrimaryBrush}"
+                                             TextWrapping="Wrap"
+                                             MaxWidth="314" />
+                    </ScrollViewer>
+
+                    <Border Height="1" Background="{DynamicResource SctSeparatorBrush}" Margin="0,8,0,6" />
+
+                    <Grid ColumnDefinitions="*,Auto">
+                        <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                            <Path x:Name="QrStatusIcon"
+                                  Data="{x:Static core:ToolbarRegistry.QrCodeIconPath}"
+                                  Stroke="{DynamicResource SctTextTertiaryBrush}"
+                                  StrokeThickness="1.7"
+                                  StrokeLineCap="Round"
+                                  StrokeJoin="Round"
+                                  Width="12" Height="12"
+                                  Stretch="Uniform"
+                                  VerticalAlignment="Center" />
+                            <TextBlock x:Name="TxtQrStatus"
+                                       Text="二维码"
+                                       FontSize="11"
+                                       VerticalAlignment="Center"
+                                       Foreground="{DynamicResource SctTextTertiaryBrush}" />
+                        </StackPanel>
+
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                            <Button Classes="qrFooterCopy" Content="复制" Click="OnQrCopyClick" />
+                            <Button Classes="qrFooterClose" ToolTip.Tip="清除二维码高亮" Click="OnQrClearClick">
+                                <Path Data="{x:Static win:OcrIconGeometry.CloseStroke}"
+                                      Stroke="{DynamicResource SctTextTertiaryBrush}"
+                                      StrokeThickness="2"
+                                      StrokeLineCap="Round"
+                                      Width="9" Height="9"
+                                      Stretch="Uniform" />
+                            </Button>
+                        </StackPanel>
+                    </Grid>
+                </StackPanel>
+            </controls:ContinuousBorder>
+
+            <!-- 紧凑无数字选区参数条：尺寸读数 + 连续曲率圆角 / 色环合一描边 / 错位双卡阴影三枚可变图标。 -->
+            <controls:ContinuousBorder x:Name="InfoPill" CornerRadius="14"
                     Background="{DynamicResource SctSelectionToolbarGlassBrush}"
                     BorderBrush="{DynamicResource SctSelectionToolbarGlassBorderBrush}" BorderThickness="1"
                     BoxShadow="{DynamicResource SctShadowOverlay}"
                     IsVisible="False"
-                    Height="30"
-                    Padding="8,3"
+                    Height="28"
+                    Padding="10,0"
                     PointerCaptureLost="OnInfoPillCaptureLost">
                 <ThemeVariantScope RequestedThemeVariant="Dark">
                     <ThemeVariantScope.Styles>
                         <StyleInclude Source="/Themes/Toolbar.axaml" />
                     </ThemeVariantScope.Styles>
                     <StackPanel x:Name="PillContent" Classes="pillContent"
-                                Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
                         <!-- ⚠ 这枚只读读数必须显式 `Background="Transparent"`：命中测试需要非 null 的背景，
-                             否则滚轮事件根本落不到它身上、也就无从放行给窗口级的「滚轮缩放选区」。
-                             只加背景、**不放行点击**——点击仍按 `InfoPill` 整块算覆盖层（`IsOverlayVisual`），
-                             落在尺寸上不会误起新框（滚轮那条走的是独立的 `IsOverlayHitForWheel`）。 -->
-                        <TextBlock x:Name="TxtSelectionSize" Classes="pillValue" Text=""
-                                   Background="Transparent" />
-                        <Border Width="1" Height="14" Background="{DynamicResource SctSeparatorBrush}" VerticalAlignment="Center" />
+                             否则滚轮事件根本落不到它身上、也就无从放行给窗口级的「滚轮缩放选区」。 -->
+                        <TextBlock x:Name="TxtSelectionSize" Classes="pillValue" FontSize="11.5" Text=""
+                                   Background="Transparent" ToolTip.Tip="当前选区尺寸（滚轮可缩放选区）" />
+                        <Border Width="1" Height="12" Background="{DynamicResource SctSeparatorBrush}" VerticalAlignment="Center" Margin="2,0" />
 
-                        <Border x:Name="GroupRadius" Classes="pillGroup"
+                        <Border x:Name="GroupRadius" Classes="pillGroup" Height="22"
                                 PointerWheelChanged="OnCaptureRadiusWheel"
-                                ToolTip.Tip="按住数值左右拖动微调（滚轮 ±1）">
+                                ToolTip.Tip="圆角：0（按住左右拖动微调 · 滚轮 ±1）">
                             <Grid>
-                                <!-- 悬浮底片是**独立一层**（与文字平级、先声明 ⇒ 在文字之下），
-                                     淡入淡出只染它自己：既不违反"禁止对 Background 做 BrushTransition"，
-                                     也不会带着文字一起半透明。内边距做在文字层上，底片才能铺满整组的命中区。 -->
-                                <controls:ContinuousBorder Classes="pillChip" CornerRadius="{DynamicResource SctRadiusSmall}" IsHitTestVisible="False" />
-                                <StackPanel Orientation="Horizontal" Spacing="4" Margin="4,0" VerticalAlignment="Center">
-                                    <TextBlock Classes="pillLabel" Text="圆角" />
-                                    <TextBlock x:Name="TxtCaptureRadius" Classes="pillValue" Text="0" />
-                                </StackPanel>
+                                <controls:ContinuousBorder Classes="pillChip" CornerRadius="7" IsHitTestVisible="False" />
+                                <Panel Margin="5,0" VerticalAlignment="Center">
+                                    <controls:ContinuousRadiusIcon x:Name="RadiusIcon" />
+                                </Panel>
                             </Grid>
                         </Border>
 
-                        <TextBlock Classes="pillDot" Text="·" />
-
-                        <Border x:Name="GroupStroke" Classes="pillGroup"
+                        <Border x:Name="GroupStroke" Classes="pillGroup" Height="22" Cursor="Hand"
                                 PointerWheelChanged="OnCaptureStrokeWheel"
                                 PointerEntered="OnEffectGroupEntered" PointerExited="OnEffectGroupExited"
-                                ToolTip.Tip="按住数值左右拖动微调（滚轮 ±1）">
+                                ToolTip.Tip="描边：0px（点击取色 · 拖动或滚轮调粗细）">
                             <Grid>
-                                <controls:ContinuousBorder Classes="pillChip" CornerRadius="{DynamicResource SctRadiusSmall}" IsHitTestVisible="False" />
-                                <StackPanel Orientation="Horizontal" Spacing="4" Margin="4,0" VerticalAlignment="Center">
-                                    <!-- 取色入口：底色只是占位，打开参数条时由 SyncCaptureEffectState 按记忆值覆盖 -->
-                                    <Button x:Name="BtnStrokeColor" Classes="swatch" ToolTip.Tip="描边颜色（点击取色）"
-                                            Click="OnStrokeColorClick">
-                                        <Border x:Name="StrokeColorSwatch" Width="16" Height="16" CornerRadius="4"
-                                                Background="#FF4219F2" BorderBrush="#73FFFFFF" BorderThickness="1" />
-                                    </Button>
-                                    <TextBlock Classes="pillLabel" Text="描边" />
-                                    <TextBlock x:Name="TxtCaptureStroke" Classes="pillValue" Text="0" />
-                                </StackPanel>
+                                <controls:ContinuousBorder Classes="pillChip" CornerRadius="7" IsHitTestVisible="False" />
+                                <Panel Margin="5,0" Width="16" Height="16" VerticalAlignment="Center">
+                                    <Border x:Name="StrokeRingIcon" Width="14" Height="14" CornerRadius="7"
+                                            BorderThickness="1.8"
+                                            HorizontalAlignment="Center" VerticalAlignment="Center"
+                                            IsHitTestVisible="False">
+                                        <Border.Transitions>
+                                            <Transitions>
+                                                <ThicknessTransition Property="BorderThickness" Duration="0:0:0.14" Easing="CubicEaseOut" />
+                                                <DoubleTransition Property="Opacity" Duration="0:0:0.15" />
+                                            </Transitions>
+                                        </Border.Transitions>
+                                    </Border>
+                                </Panel>
                             </Grid>
                         </Border>
 
-                        <TextBlock Classes="pillDot" Text="·" />
-
-                        <CheckBox x:Name="ChkCaptureShadow" Content="阴影 关"
-                                  Classes="toolCheck overlayPill" Focusable="False"
-                                  PointerEntered="OnEffectGroupEntered" PointerExited="OnEffectGroupExited" />
+                        <Button x:Name="BtnCaptureShadow" Classes="shadowPillBtn" Focusable="False"
+                                Click="OnCaptureShadowClick"
+                                PointerEntered="OnEffectGroupEntered" PointerExited="OnEffectGroupExited"
+                                ToolTip.Tip="阴影：关（点击切换选区投影）">
+                            <Panel x:Name="ShadowIconWrap" Width="16" Height="16">
+                                <Border x:Name="ShadowBack" Width="10.5" Height="10.5" CornerRadius="2.5"
+                                        HorizontalAlignment="Left" VerticalAlignment="Top" Margin="2.5,2.5,0,0"
+                                        Background="#52FFFFFF" Opacity="0.35">
+                                    <Border.Transitions>
+                                        <Transitions>
+                                            <DoubleTransition Property="Opacity" Duration="0:0:0.16" />
+                                        </Transitions>
+                                    </Border.Transitions>
+                                </Border>
+                                <Border x:Name="ShadowFront" Width="10.5" Height="10.5" CornerRadius="2.5"
+                                        HorizontalAlignment="Left" VerticalAlignment="Top" Margin="2.5,2.5,0,0"
+                                        Background="#FF17181E" BorderBrush="#94FFFFFF" BorderThickness="1.8" />
+                            </Panel>
+                        </Button>
                     </StackPanel>
                 </ThemeVariantScope>
             </controls:ContinuousBorder>
@@ -413,6 +532,9 @@
                         </Button>
                         <Button x:Name="BtnTranslate" Classes="toolIcon" ToolTip.Tip="翻译" Click="OnTranslateClick">
                             <Path Classes="icon" Data="M 16 4 H 17 A 3 3 0 0 1 20 7 V 8 M 8 20 H 7 A 3 3 0 0 1 4 17 V 16 M 4 7 H 12 V 11 H 4 Z M 8 4 V 15 M 16 10 L 12 20 M 16 10 L 20 20 M 14 15 H 18" />
+                        </Button>
+                        <Button x:Name="BtnQrCode" Classes="toolIcon" ToolTip.Tip="扫二维码" Click="OnQrCodeClick">
+                            <Path Classes="icon" Data="{x:Static core:ToolbarRegistry.QrCodeIconPath}" />
                         </Button>
                         <Button x:Name="BtnMatting" Classes="toolIcon" ToolTip.Tip="智能抠图" Click="OnMattingClick">
                             <!-- 17.8 而非 16：Uniform 把填充几何的包围盒撑满控件盒子，而描边粗细不随拉伸缩放；

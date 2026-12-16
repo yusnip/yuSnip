@@ -467,6 +467,16 @@ public partial class SettingsWindow : Window
             RadShowLongScrollPreviewOn.IsChecked = s.ShowLongScrollPreview;
             RadShowLongScrollPreviewOff.IsChecked = !s.ShowLongScrollPreview;
         }
+        if (RadQrAutoScanOn != null)
+        {
+            RadQrAutoScanOn.IsChecked = s.QrAutoScanAfterCapture;
+            RadQrAutoScanOff.IsChecked = !s.QrAutoScanAfterCapture;
+        }
+        if (RadQrExitOnActionOn != null)
+        {
+            RadQrExitOnActionOn.IsChecked = s.QrExitCaptureOnAction;
+            RadQrExitOnActionOff.IsChecked = !s.QrExitCaptureOnAction;
+        }
         FillTriStateMode(RadGuidelineModeOff, RadGuidelineModeHoldAlt, RadGuidelineModeAlways, s.GuidelineMode);
         FillTriStateMode(RadCrosshairModeOff, RadCrosshairModeHoldAlt, RadCrosshairModeAlways, s.CrosshairMode);
         if (RadShowCaptureHintsOn != null)
@@ -761,6 +771,10 @@ public partial class SettingsWindow : Window
 
         RadShowLongScrollPreviewOff.IsCheckedChanged += (_, _) => AutoSaveSettings();
         RadShowLongScrollPreviewOn.IsCheckedChanged += (_, _) => AutoSaveSettings();
+        if (RadQrAutoScanOff != null) RadQrAutoScanOff.IsCheckedChanged += (_, _) => AutoSaveSettings();
+        if (RadQrAutoScanOn != null) RadQrAutoScanOn.IsCheckedChanged += (_, _) => AutoSaveSettings();
+        if (RadQrExitOnActionOff != null) RadQrExitOnActionOff.IsCheckedChanged += (_, _) => AutoSaveSettings();
+        if (RadQrExitOnActionOn != null) RadQrExitOnActionOn.IsCheckedChanged += (_, _) => AutoSaveSettings();
 
         if (RadGuidelineModeOff != null) RadGuidelineModeOff.IsCheckedChanged += (_, _) => AutoSaveSettings();
         if (RadGuidelineModeHoldAlt != null) RadGuidelineModeHoldAlt.IsCheckedChanged += (_, _) => AutoSaveSettings();
@@ -970,6 +984,8 @@ public partial class SettingsWindow : Window
             if (RadStickerColorPickerOn != null) _settings.StickerColorPickerEnabled = RadStickerColorPickerOn.IsChecked == true;
             if (RadStickerRestoreByCreated != null) _settings.StickerRestoreSortMode = RadStickerRestoreByCreated.IsChecked == true ? "Created" : "ClosedAt";
             if (RadShowLongScrollPreviewOn != null) _settings.ShowLongScrollPreview = RadShowLongScrollPreviewOn.IsChecked == true;
+            if (RadQrAutoScanOn != null) _settings.QrAutoScanAfterCapture = RadQrAutoScanOn.IsChecked == true;
+            if (RadQrExitOnActionOn != null) _settings.QrExitCaptureOnAction = RadQrExitOnActionOn.IsChecked == true;
             _settings.GuidelineMode = ReadTriStateMode(RadGuidelineModeOff, RadGuidelineModeHoldAlt, RadGuidelineModeAlways, _settings.GuidelineMode);
             _settings.CrosshairMode = ReadTriStateMode(RadCrosshairModeOff, RadCrosshairModeHoldAlt, RadCrosshairModeAlways, _settings.CrosshairMode);
             if (RadShowCaptureHintsOn != null) _settings.ShowCaptureHints = RadShowCaptureHintsOn.IsChecked == true;
@@ -6856,6 +6872,28 @@ public partial class SettingsWindow : Window
             Keywords = "zuoxiajiao xiaochao hint tishi 左下角提示 提示条 快捷键提示 技巧 操作指南 小抄",
             PrepareAction = () => SwitchTab(RadInteractTabCapture),
             GetTarget = () => RadShowCaptureHintsOff
+        });
+        _searchIndex.Add(new SettingSearchItem
+        {
+            Id = "interact.qrauto",
+            Page = SettingsPage.Interact,
+            Category = "交互与行为",
+            Title = "截图后自动扫码",
+            Description = "框选完成选区后在后台自动识别二维码并标出高亮框；不影响截图与框选速度。",
+            Keywords = "qrcode erweima saoma zidong 二维码 扫码 自动扫码",
+            PrepareAction = () => SwitchTab(RadInteractTabCapture),
+            GetTarget = () => RadQrAutoScanOff
+        });
+        _searchIndex.Add(new SettingSearchItem
+        {
+            Id = "interact.qrexit",
+            Page = SettingsPage.Interact,
+            Category = "交互与行为",
+            Title = "扫码复制或打开链接后退出截图",
+            Description = "在二维码气泡中点击「复制」或「打开链接」后立即关闭截图窗口。",
+            Keywords = "qrcode erweima tuichu fuzhi lianjie 二维码 复制 打开链接 退出截图",
+            PrepareAction = () => SwitchTab(RadInteractTabCapture),
+            GetTarget = () => RadQrExitOnActionOff
         });
         _searchIndex.Add(new SettingSearchItem
         {

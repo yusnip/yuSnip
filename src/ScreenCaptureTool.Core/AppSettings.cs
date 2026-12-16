@@ -53,6 +53,12 @@ namespace ScreenCaptureTool.Core
         public int CaptureCornerRadius = 0;
         /// <summary>截图成品是否带投影。开启时成品画布四周各外扩 <c>SelectionEffects.ShadowMarginPx</c> 像素（内容不缩放）。全局记忆。</summary>
         public bool CaptureShadow = false;
+        /// <summary>截图成品是否包含鼠标光标。全局记忆，改动入口在截图选区左上角参数条。</summary>
+        public bool CaptureCursor = false;
+        /// <summary>截图选区完成后是否后台自动识别二维码（默认开启，不影响框选与截图速度）。</summary>
+        public bool QrAutoScanAfterCapture = true;
+        /// <summary>在二维码气泡中点击复制或打开链接后是否立即退出截图（默认关闭）。</summary>
+        public bool QrExitCaptureOnAction = false;
         /// <summary>截图成品的选区描边宽度（物理像素 0-20，0 = 不描边）。色带整体画在内容边界<b>以外</b>（另有 1px 向内交叉防缝），故成品尺寸 = 选区尺寸 + 2 × <c>SelectionEffects.MarginOf</c>，内容本身不缩放。全局记忆，改动入口在截图遮罩右上角参数条。</summary>
         public int CaptureStrokeWidth = 0;
         /// <summary>截图成品选区描边的颜色（ARGB 整数，与标注色同一种存法）。默认取 <c>SelectionEffects.DefaultStrokeArgb</c>。全局记忆，改动入口在截图遮罩参数条上描边滑杆左侧的色块。</summary>
@@ -565,6 +571,7 @@ namespace ScreenCaptureTool.Core
         public string RecSaveDirectory = "";
         /// <summary>一次性迁移标记：工具栏布局是否已补进「录屏」格（同 WatermarkMigrated 口径）。</summary>
         public bool RecMigrated = false;
+        public bool QrCodeMigrated = false;
         /// <summary>兼容旧配置的迁移标记：工具栏布局是否已补进「清除全部标注」格。</summary>
         public bool ClearAllAnnotationsMigrated = false;
 
@@ -599,6 +606,7 @@ namespace ScreenCaptureTool.Core
         public static bool Pick(bool? last, bool def) => last ?? def;
         /// <summary>settings.ini 里是否出现过 RecMigrated 键。仅加载期使用，不参与序列化。</summary>
         private bool recMigratedInFile = false;
+        private bool qrCodeMigratedInFile = false;
         private bool clearAllAnnotationsMigratedInFile = false;
 
         // 云同步 — 通用
@@ -780,6 +788,11 @@ namespace ScreenCaptureTool.Core
 
             // 平滑迁移：同上，把新增的「录屏（record）」按键补进老布局（长截图右侧）
             if (s.MigrateRecordToolbar())
+            {
+                s.Save();
+            }
+
+            if (s.MigrateQrCodeToolbar())
             {
                 s.Save();
             }
@@ -978,6 +991,27 @@ namespace ScreenCaptureTool.Core
             return true;
         }
 
+        public bool MigrateQrCodeToolbar()
+        {
+            if (qrCodeMigratedInFile) return false;
+
+            if (string.IsNullOrWhiteSpace(ToolbarLayout))
+            {
+                ToolbarLayout = ToolbarRegistry.DefaultLayout;
+            }
+            else
+            {
+                List<string> tokens = ToolbarRegistry.Parse(ToolbarLayout);
+                if (ToolbarRegistry.InsertTokenAfter(tokens, "qrcode", "translate", "ocr", "matting"))
+                {
+                    ToolbarLayout = ToolbarRegistry.Normalize(string.Join(",", tokens));
+                    AppLogger.Info($"AppSettings: 老版本升级，已自动将「扫二维码」融入工具栏布局: {ToolbarLayout}");
+                }
+            }
+            QrCodeMigrated = true;
+            return true;
+        }
+
         /// <summary>
         /// 一次性迁移（2026-10-06 反向）：主工具栏不再放独立的「清除全部标注」按钮——全清入口收在橡皮擦参数条里，
         /// 主栏那一枚与它重复。这里把老布局里剩下的这一格摘掉（留着也不崩：未知 token 会被布局跳过，
@@ -1051,6 +1085,9 @@ namespace ScreenCaptureTool.Core
                 lines.Add("ShowCaptureHints=" + ShowCaptureHints.ToString());
                 lines.Add("CaptureCornerRadius=" + Capture.SelectionEffects.NormalizeParam(CaptureCornerRadius));
                 lines.Add("CaptureShadow=" + CaptureShadow.ToString());
+                lines.Add("CaptureCursor=" + CaptureCursor.ToString());
+                lines.Add("QrAutoScanAfterCapture=" + QrAutoScanAfterCapture.ToString());
+                lines.Add("QrExitCaptureOnAction=" + QrExitCaptureOnAction.ToString());
                 lines.Add("CaptureStrokeWidth=" + Capture.SelectionEffects.NormalizeStrokeParam(CaptureStrokeWidth));
                 lines.Add("CaptureStrokeColor=" + CaptureStrokeColor.ToString(System.Globalization.CultureInfo.InvariantCulture));
                 lines.Add("SelectionBorderStyle=" + NormalizeSelectionBorderStyle(SelectionBorderStyle));
@@ -1070,6 +1107,7 @@ namespace ScreenCaptureTool.Core
                 lines.Add("ToolbarMigrated=" + ToolbarMigrated.ToString());
                 lines.Add("WatermarkMigrated=" + WatermarkMigrated.ToString());
                 lines.Add("RecMigrated=" + RecMigrated.ToString());
+                lines.Add("QrCodeMigrated=" + QrCodeMigrated.ToString());
                 lines.Add("ClearAllAnnotationsMigrated=" + ClearAllAnnotationsMigrated.ToString());
                 lines.Add("LongScrollStickerMigrated=" + LongScrollStickerMigrated.ToString());
             lines.Add("RunOnStartup=" + RunOnStartup.ToString());
@@ -1323,6 +1361,9 @@ namespace ScreenCaptureTool.Core
             ShowCaptureHints = other.ShowCaptureHints;
             CaptureCornerRadius = Capture.SelectionEffects.NormalizeParam(other.CaptureCornerRadius);
             CaptureShadow = other.CaptureShadow;
+            CaptureCursor = other.CaptureCursor;
+            QrAutoScanAfterCapture = other.QrAutoScanAfterCapture;
+            QrExitCaptureOnAction = other.QrExitCaptureOnAction;
             CaptureStrokeWidth = Capture.SelectionEffects.NormalizeStrokeParam(other.CaptureStrokeWidth);
             CaptureStrokeColor = other.CaptureStrokeColor;
             SelectionBorderStyle = NormalizeSelectionBorderStyle(other.SelectionBorderStyle);
@@ -1581,6 +1622,21 @@ namespace ScreenCaptureTool.Core
             {
                 bool v;
                 if (bool.TryParse(value, out v)) CaptureShadow = v;
+            }
+            else if (string.Equals(key, "CaptureCursor", StringComparison.OrdinalIgnoreCase))
+            {
+                bool v;
+                if (bool.TryParse(value, out v)) CaptureCursor = v;
+            }
+            else if (string.Equals(key, "QrAutoScanAfterCapture", StringComparison.OrdinalIgnoreCase))
+            {
+                bool v;
+                if (bool.TryParse(value, out v)) QrAutoScanAfterCapture = v;
+            }
+            else if (string.Equals(key, "QrExitCaptureOnAction", StringComparison.OrdinalIgnoreCase))
+            {
+                bool v;
+                if (bool.TryParse(value, out v)) QrExitCaptureOnAction = v;
             }
             else if (string.Equals(key, "CaptureStrokeWidth", StringComparison.OrdinalIgnoreCase))
             {
@@ -2158,6 +2214,12 @@ namespace ScreenCaptureTool.Core
                 bool v;
                 if (bool.TryParse(value, out v)) RecMigrated = v;
                 recMigratedInFile = true;
+            }
+            else if (string.Equals(key, "QrCodeMigrated", StringComparison.OrdinalIgnoreCase))
+            {
+                bool v;
+                if (bool.TryParse(value, out v)) QrCodeMigrated = v;
+                qrCodeMigratedInFile = true;
             }
             else if (string.Equals(key, "ClearAllAnnotationsMigrated", StringComparison.OrdinalIgnoreCase))
             {

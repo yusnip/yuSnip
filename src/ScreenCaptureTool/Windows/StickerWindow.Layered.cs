@@ -216,6 +216,7 @@ public partial class StickerWindow
             DeactivatePin();
             return;
         }
+        SyncPinMarks(_pin);
         // 算不出本帧几何（托管与原生窗口暂不一致、尺寸还没量出来）：补排重试，**不能就这么放着**
         // ——呈现窗会停在上一帧矩形上，而交互窗的命中区已经在新矩形上（issue #52）。
         if (!TryBuildPinFrame(out var frame))
@@ -260,6 +261,7 @@ public partial class StickerWindow
         if (ImageBackdrop != null) ImageBackdrop.Opacity = o;
         if (CardHighlightBorder != null) CardHighlightBorder.Opacity = o;
         if (_canvasView != null) _canvasView.Opacity = o;
+        SyncAvaloniaMarkVisualOpacity();
     }
 
     /// <summary>
@@ -438,6 +440,7 @@ public partial class StickerWindow
         }
 
         f.ConstantAlpha = StickerOpacityAlpha;
+        f.DpiScale = (float)s;
         _pinFrameSkipReason = string.Empty;
         return true;
     }

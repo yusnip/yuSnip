@@ -72,7 +72,7 @@ internal sealed class PillValueFineController
     internal sealed class Slot
     {
         internal Control Group = null!;
-        internal TextBlock Value = null!;
+        internal Control Value = null!;
         internal int Min;
         internal int Max;
         internal Func<int> Get = null!;
@@ -86,6 +86,11 @@ internal sealed class PillValueFineController
         /// 而精度仍是 1 个单位（不像"每档 4 单位"那样把最小步长也放大）。
         /// </summary>
         internal double StepScale = 1.0;
+
+        /// <summary>可选"拖动起步阈值"（px）：大于 0 时按下先不弹出刻度，水平位移达到阈值才进微调，
+        /// 未达阈值松手则触发 <see cref="OnTap"/>（用于单枚图标兼顾点击取色与拖动调粗细）。</summary>
+        internal double DragThresholdPx;
+        internal Action? OnTap;
     }
 
     private readonly Control _dimRoot;
@@ -108,6 +113,8 @@ internal sealed class PillValueFineController
 
     private Phase _phase = Phase.Idle;
     private Slot? _active;
+    private Slot? _pendingTapSlot;
+    private double _pressStartX;
     private IPointer? _pointer;
     private double _baseX;   // 步进基准：每走满一档就前移，余量带到下一档
     private double _lastX;
@@ -156,10 +163,14 @@ internal sealed class PillValueFineController
     }
 
     /// <summary>把一个数值槽接上交互。返回的句柄供滚轮调用 <see cref="Bump"/>。</summary>
-    internal Slot Attach(Control group, TextBlock value, int min, int max, Func<int> get, Action<int> set,
-        double stepScale = 1.0)
+    internal Slot Attach(Control group, Control value, int min, int max, Func<int> get, Action<int> set,
+        double stepScale = 1.0, double dragThresholdPx = 0, Action? onTap = null)
     {
-        var slot = new Slot { Group = group, Value = value, Min = min, Max = max, Get = get, Set = set, StepScale = stepScale };
+        var slot = new Slot
+        {
+            Group = group, Value = value, Min = min, Max = max, Get = get, Set = set,
+            StepScale = stepScale, DragThresholdPx = dragThresholdPx, OnTap = onTap,
+        };
         _slots.Add(slot);
         group.PointerPressed += (_, e) => OnPressed(slot, e);
         group.PointerMoved += (_, e) => OnMoved(slot, e);
@@ -192,6 +203,7 @@ internal sealed class PillValueFineController
     /// <summary>立即收回（参数条隐藏、选区变化、窗口失活等）。不走过渡——这些场合下残影比动效更糟。</summary>
     internal void Collapse()
     {
+        _pendingTapSlot = null;
         if (_phase == Phase.Idle) return;
         _accelTimer.Stop();
         _hideTimer.Stop();
@@ -224,10 +236,17 @@ internal sealed class PillValueFineController
         Point p = e.GetPosition(_layer);
         _baseX = p.X;
         _lastX = p.X;
-        _active = slot;
         _pointer = e.Pointer;
         e.Pointer.Capture(slot.Group);
 
+        if (slot.DragThresholdPx > 0)
+        {
+            _pendingTapSlot = slot;
+            _pressStartX = p.X;
+            return;
+        }
+
+        _active = slot;
         // 按下即浮起：没有等待门槛，故直接进微调态（EnterFine 内部会重置 _fast / _baseX）。
         EnterFine();
     }
@@ -246,6 +265,18 @@ internal sealed class PillValueFineController
 
     private void OnMoved(Slot slot, PointerEventArgs e)
     {
+        if (ReferenceEquals(slot, _pendingTapSlot))
+        {
+            double px = e.GetPosition(_layer).X;
+            if (Math.Abs(px - _pressStartX) < slot.DragThresholdPx) return;
+            _pendingTapSlot = null;
+            _baseX = px;
+            _lastX = px;
+            _active = slot;
+            EnterFine();
+            return;
+        }
+
         if (!ReferenceEquals(slot, _active)) return;
         if (_phase != Phase.Fine) return;
 
@@ -264,6 +295,15 @@ internal sealed class PillValueFineController
 
     private void OnReleased(Slot slot, PointerReleasedEventArgs e)
     {
+        if (ReferenceEquals(slot, _pendingTapSlot))
+        {
+            _pendingTapSlot = null;
+            _pointer?.Capture(null);
+            _pointer = null;
+            slot.OnTap?.Invoke();
+            return;
+        }
+
         if (!ReferenceEquals(slot, _active)) return;
         if (_phase != Phase.Fine) return;
 
@@ -279,6 +319,13 @@ internal sealed class PillValueFineController
 
     private void OnCaptureLost(Slot slot)
     {
+        if (ReferenceEquals(slot, _pendingTapSlot))
+        {
+            _pendingTapSlot = null;
+            _pointer = null;
+            return;
+        }
+
         if (!ReferenceEquals(slot, _active)) return;
         // 捕获被外力拿走（窗口失活、别处抢捕获）：直接收回，否则数字会一直挂在屏上。
         // Closing 期间不管——那正是松手后主动放掉捕获的正常流程。

@@ -176,6 +176,7 @@ public partial class CaptureWindow : Window
     public event EventHandler<LongScrollRequestedEventArgs>? LongScrollRequested;
     public event EventHandler? OcrRequested;
     public event EventHandler? TranslateRequested;
+    public event EventHandler? QrCodeRequested;
     public event EventHandler? MattingRequested;
     public event EventHandler? AiVisionRequested;
     public event EventHandler? StickerRequested;
@@ -240,6 +241,7 @@ public partial class CaptureWindow : Window
             }
             // 主工具栏不再放独立的「清除全部标注」：把老布局里剩下那一格摘掉（全清入口在橡皮擦参数条里）。
             if (AppSettings.Current.MigrateClearAllAnnotationsToolbar()) AppSettings.Current.Save();
+            if (AppSettings.Current.MigrateQrCodeToolbar()) AppSettings.Current.Save();
             List<string> tokens = ToolbarRegistry.Parse(AppSettings.Current.ToolbarLayout);
 
             Dictionary<string, Control> map = new Dictionary<string, Control>(StringComparer.OrdinalIgnoreCase)
@@ -251,6 +253,7 @@ public partial class CaptureWindow : Window
                 { "record", BtnRecord },
                 { "ocr", BtnOcr },
                 { "translate", BtnTranslate },
+                { "qrcode", BtnQrCode },
                 { "matting", BtnMatting },
                 { "brush", BtnBrush },
                 { "arrow", BtnArrow },
@@ -804,10 +807,11 @@ public partial class CaptureWindow : Window
         // 参数条三项参数的「按住数值 → 就地浮起 → 左右拖动微调」：长按 120ms、40px/档、
         // 拖满 700ms 转 15px/档、松手 450ms 收回。状态机与浮起层定位全在控制器里，这里只把两个数值槽接上。
         _pillFine = new PillValueFineController(PillContent, ValueFineLayer, FineM2, FineM1, FineCur, FineP1, FineP2);
-        _radiusSlot = _pillFine.Attach(GroupRadius, TxtCaptureRadius, CaptureRadiusMin, CaptureRadiusMax,
+        _radiusSlot = _pillFine.Attach(GroupRadius, GroupRadius, CaptureRadiusMin, CaptureRadiusMax,
             () => _captureRadiusParam, SetCaptureRadiusParam);
-        _strokeSlot = _pillFine.Attach(GroupStroke, TxtCaptureStroke, CaptureStrokeMin, CaptureStrokeMax,
-            () => _captureStrokeParam, SetCaptureStrokeParam);
+        _strokeSlot = _pillFine.Attach(GroupStroke, GroupStroke, CaptureStrokeMin, CaptureStrokeMax,
+            () => _captureStrokeParam, SetCaptureStrokeParam, dragThresholdPx: 4, onTap: () => _ = PickStrokeColorAsync());
+        InitCaptureEffectIconAnimations();
 
         // 圆角浮条（2026-09-18）：改值 → 先写进对应的**圆角记忆**，再走既有的设置回灌通路写进选中图元。
         // 两条分支各自复用既有管道，都不新开一条落地路径：
@@ -853,11 +857,6 @@ public partial class CaptureWindow : Window
         };
         AnnotationLayer.SelectionGeometryChanged += RefreshCounterPill;
 
-        ChkCaptureShadow.IsCheckedChanged += (_, _) =>
-        {
-            RefreshCaptureEffectLabels();
-            RaiseCaptureEffectChanged();
-        };
         // 参数条收起时悬浮态一并收掉：控件是从指针底下凭空消失的，Avalonia 不会补发 PointerExited，
         // 不主动清就会把描边/阴影预览永久挂在选区上——正是这组闸门要避免的"常驻"。
         // 浮起层是 InfoPill 的兄弟节点、不会跟着它一起隐藏，所以这里必须显式收回，否则数字残留在屏上。
@@ -1031,6 +1030,7 @@ public partial class CaptureWindow : Window
             Tip(BtnUndo, "capture.undo", "撤销");
             // 动作类
             Tip(BtnTranslate, "capture.translate", "翻译");
+            Tip(BtnQrCode, "capture.qrcode", "扫二维码");
             Tip(BtnMatting, "capture.matting", "智能抠图");
             Tip(BtnLongScroll, "capture.longscroll", "长截图");
             Tip(BtnOcr, "capture.ocr", "文字识别（OCR）");
@@ -1147,6 +1147,7 @@ public partial class CaptureWindow : Window
                 AddRow("按住 Alt", "显示参考线 / 十字准星");
                 AddRow("中键", "把检测到的元素直接贴图");
                 AddRow(F("capture.restore", "R"), "恢复上一次截图框");
+                AddRow(F("capture.cursor", "`"), "显示/隐藏鼠标光标");
                 AddRow(confirmKey, "完成截图");
                 AddRow(cancelKey, "取消截图");
                 break;
@@ -1168,6 +1169,7 @@ public partial class CaptureWindow : Window
                 AddRow("双击", "复制并完成截图");
                 AddRow("中键", "贴到屏幕");
                 AddRow(F("capture.restore", "R"), "恢复上一次截图框");
+                AddRow(F("capture.cursor", "`"), "显示/隐藏鼠标光标");
                 AddRow(F("capture.translate", "Ctrl+Q"), "翻译选区");
                 AddRow(F("capture.saveas", "Ctrl+S"), "另存为");
                 AddRow(F("capture.quicksave", "Ctrl+Shift+S"), "快速保存到预设目录");
@@ -1305,6 +1307,30 @@ public partial class CaptureWindow : Window
     public void SetFrozenScreenBitmap(Avalonia.Media.Imaging.Bitmap? avaloniaBitmap)
     {
         FrozenScreenImage.Source = avaloniaBitmap;
+    }
+
+    /// <summary>设置截屏瞬间捕获的光标预览图与物理坐标，便于在遮罩中实时切换显示/隐藏。</summary>
+    public void SetCapturedCursorPreview(System.Drawing.Bitmap? cursorBmp, System.Drawing.Point cursorScreenPos,
+        System.Drawing.Rectangle virtualScreenRect, double dpiScale)
+    {
+        if (CapturedCursorPreview.Source is IDisposable oldBmp)
+        {
+            try { oldBmp.Dispose(); } catch { }
+        }
+        if (cursorBmp == null)
+        {
+            CapturedCursorPreview.Source = null;
+            CapturedCursorPreview.IsVisible = false;
+            return;
+        }
+        double scale = dpiScale > 0 ? dpiScale : SafeScaling;
+        var avBmp = Utils.BitmapConversion.ToAvaloniaBitmap(cursorBmp);
+        CapturedCursorPreview.Source = avBmp;
+        CapturedCursorPreview.Width = cursorBmp.Width / scale;
+        CapturedCursorPreview.Height = cursorBmp.Height / scale;
+        Canvas.SetLeft(CapturedCursorPreview, (cursorScreenPos.X - virtualScreenRect.X) / scale);
+        Canvas.SetTop(CapturedCursorPreview, (cursorScreenPos.Y - virtualScreenRect.Y) / scale);
+        CapturedCursorPreview.IsVisible = _captureCursorChecked;
     }
 
     /// <summary>真实冻结图在渲染线程完成本批绘制后才揭开；不以 RAF 回调冒充图片已经呈现。</summary>
@@ -1668,15 +1694,74 @@ public partial class CaptureWindow : Window
     /// <summary>实际生效的物理像素描边宽度：档位 1:1，画在内容边界以内。</summary>
     public int CaptureStrokePx => ScreenCaptureTool.Core.Capture.SelectionEffects.ParamToStrokePx(CaptureStrokeParam);
 
-    public bool CaptureShadowChecked => ChkCaptureShadow.IsChecked == true;
+    private bool _captureShadowChecked;
+    private bool _captureCursorChecked;
+
+    public bool CaptureShadowChecked => _captureShadowChecked;
+    public bool CaptureCursorChecked => _captureCursorChecked;
 
     private int _captureStrokeColorArgb = ScreenCaptureTool.Core.Capture.SelectionEffects.DefaultStrokeArgb;
 
-    /// <summary>参数条色块当前选定的描边颜色（ARGB）。取色器改一次即随 <see cref="CaptureEffectChanged"/> 上报。</summary>
+    /// <summary>参数条色环当前选定的描边颜色（ARGB）。取色器改一次即随 <see cref="CaptureEffectChanged"/> 上报。</summary>
     public int CaptureStrokeColorArgb => _captureStrokeColorArgb;
 
+    private static readonly IBrush CaptureEffectMutedBrush = new SolidColorBrush(Color.FromArgb(0xA6, 0xFF, 0xFF, 0xFF));
+    private static readonly IBrush CaptureShadowMutedBrush = new SolidColorBrush(Color.FromArgb(0x52, 0xFF, 0xFF, 0xFF));
+    private static readonly IBrush CaptureShadowActiveBrush = new SolidColorBrush(Color.Parse("#797EFE"));
+    private static readonly IBrush CaptureShadowFrontMutedBrush = new SolidColorBrush(Color.FromArgb(0x94, 0xFF, 0xFF, 0xFF));
+
+    private readonly TranslateTransform _shadowBackTranslate = new(1.2, 1.2);
+    private readonly TranslateTransform _shadowFrontTranslate = new(0, 0);
+
+    private void InitCaptureEffectIconAnimations()
+    {
+        var ease = new Avalonia.Animation.Easings.CubicEaseOut();
+        var translateDur = TimeSpan.FromMilliseconds(180);
+        _shadowBackTranslate.Transitions = new Avalonia.Animation.Transitions
+        {
+            new Avalonia.Animation.DoubleTransition { Property = TranslateTransform.XProperty, Duration = translateDur, Easing = ease },
+            new Avalonia.Animation.DoubleTransition { Property = TranslateTransform.YProperty, Duration = translateDur, Easing = ease },
+        };
+        _shadowFrontTranslate.Transitions = new Avalonia.Animation.Transitions
+        {
+            new Avalonia.Animation.DoubleTransition { Property = TranslateTransform.XProperty, Duration = translateDur, Easing = ease },
+            new Avalonia.Animation.DoubleTransition { Property = TranslateTransform.YProperty, Duration = translateDur, Easing = ease },
+        };
+        ShadowBack.RenderTransform = _shadowBackTranslate;
+        ShadowFront.RenderTransform = _shadowFrontTranslate;
+        SetupIconPulseTransform(RadiusIcon);
+        SetupIconPulseTransform(StrokeRingIcon);
+        SetupIconPulseTransform(ShadowIconWrap);
+    }
+
+    private static void SetupIconPulseTransform(Control target)
+    {
+        target.RenderTransformOrigin = new RelativePoint(0.5, 0.5, RelativeUnit.Relative);
+        var scale = new ScaleTransform(1.0, 1.0);
+        var dur = TimeSpan.FromMilliseconds(140);
+        var ease = new Avalonia.Animation.Easings.CubicEaseOut();
+        scale.Transitions = new Avalonia.Animation.Transitions
+        {
+            new Avalonia.Animation.DoubleTransition { Property = ScaleTransform.ScaleXProperty, Duration = dur, Easing = ease },
+            new Avalonia.Animation.DoubleTransition { Property = ScaleTransform.ScaleYProperty, Duration = dur, Easing = ease },
+        };
+        target.RenderTransform = scale;
+    }
+
+    private static void PulseEffectIcon(Control target)
+    {
+        if (target.RenderTransform is not ScaleTransform scale) return;
+        scale.ScaleX = 1.16;
+        scale.ScaleY = 1.16;
+        Avalonia.Threading.DispatcherTimer.RunOnce(() =>
+        {
+            scale.ScaleX = 1.0;
+            scale.ScaleY = 1.0;
+        }, TimeSpan.FromMilliseconds(95));
+    }
+
     /// <summary>用记忆值铺一次参数条，不触发 <see cref="CaptureEffectChanged"/>。</summary>
-    public void SyncCaptureEffectState(int radiusParam, bool shadow, int strokePx, int strokeArgb, bool suppressStroke = false)
+    public void SyncCaptureEffectState(int radiusParam, bool shadow, int strokePx, int strokeArgb, bool suppressStroke = false, bool cursor = false)
     {
         _suppressCaptureEffectEvent = true;
         try
@@ -1684,11 +1769,12 @@ public partial class CaptureWindow : Window
             _captureRadiusParam = Math.Clamp(radiusParam, CaptureRadiusMin, CaptureRadiusMax);
             _captureStrokeParam = Math.Clamp(strokePx, CaptureStrokeMin, CaptureStrokeMax);
             GroupStroke.IsEnabled = !suppressStroke;
-            GroupStroke.Opacity = suppressStroke ? 0.55 : 1;
-            ChkCaptureShadow.IsChecked = shadow;
-            RefreshCaptureEffectLabels();
+            GroupStroke.Classes.Set("suppressed", suppressStroke);
+            _captureShadowChecked = shadow;
+            _captureCursorChecked = cursor;
             _captureStrokeColorArgb = strokeArgb;
             ApplyStrokeColorSwatch();
+            RefreshCaptureEffectLabels();
         }
         finally
         {
@@ -1697,14 +1783,28 @@ public partial class CaptureWindow : Window
     }
 
     /// <summary>
-    /// 三个参数的文案统一出口。拖动精简态与常态用的是同一套文案（2026-09-17 合并 DragInfoPill 后），
-    /// 所以只有这一个刷新点，不会再出现两处措辞不一致。
+    /// 三个参数可变图标与悬停备注的统一刷新出口。
     /// </summary>
     private void RefreshCaptureEffectLabels()
     {
-        TxtCaptureRadius.Text = _captureRadiusParam.ToString();
-        TxtCaptureStroke.Text = _captureStrokeParam.ToString();
-        ChkCaptureShadow.Content = CaptureShadowChecked ? "阴影 开" : "阴影 关";
+        RadiusIcon.CornerLength = (_captureRadiusParam / (double)CaptureRadiusMax) * 9.0;
+        RadiusIcon.StrokeBrush = _captureRadiusParam > 0 ? Brushes.White : CaptureEffectMutedBrush;
+        ToolTip.SetTip(GroupRadius, $"圆角：{_captureRadiusParam}（按住左右拖动微调 · 滚轮 ±1）");
+
+        StrokeRingIcon.BorderThickness = new Thickness(1.8 + (_captureStrokeParam / (double)CaptureStrokeMax) * 2.6);
+        StrokeRingIcon.Classes.Set("hasValue", _captureStrokeParam > 0);
+        ToolTip.SetTip(GroupStroke, $"描边：{_captureStrokeParam}px（点击取色 · 拖动或滚轮调粗细）");
+
+        _shadowBackTranslate.X = _captureShadowChecked ? 3.0 : 1.2;
+        _shadowBackTranslate.Y = _captureShadowChecked ? 3.0 : 1.2;
+        ShadowBack.Background = _captureShadowChecked ? CaptureShadowActiveBrush : CaptureShadowMutedBrush;
+        ShadowBack.Opacity = _captureShadowChecked ? 0.92 : 0.35;
+        _shadowFrontTranslate.X = _captureShadowChecked ? -0.8 : 0;
+        _shadowFrontTranslate.Y = _captureShadowChecked ? -0.8 : 0;
+        ShadowFront.BorderBrush = _captureShadowChecked ? Brushes.White : CaptureShadowFrontMutedBrush;
+        ToolTip.SetTip(BtnCaptureShadow, $"阴影：{(_captureShadowChecked ? "开" : "关")}（点击切换选区投影）");
+
+        CapturedCursorPreview.IsVisible = _captureCursorChecked && CapturedCursorPreview.Source != null;
     }
 
     internal void CaptureStrokeDefaults(AppSettings settings)
@@ -1714,13 +1814,14 @@ public partial class CaptureWindow : Window
         settings.CaptureStrokeColor = CaptureStrokeColorArgb;
     }
 
-    /// <summary>改圆角档位：夹量程 → 刷数值 → 上报。拖动、滚轮、记忆值三条路都汇到这里。</summary>
+    /// <summary>改圆角档位：夹量程 → 刷连续曲率图标 → 上报。拖动、滚轮、记忆值三条路都汇到这里。</summary>
     private void SetCaptureRadiusParam(int value)
     {
         int v = Math.Clamp(value, CaptureRadiusMin, CaptureRadiusMax);
         if (v == _captureRadiusParam) return;
         _captureRadiusParam = v;
-        TxtCaptureRadius.Text = v.ToString();
+        RefreshCaptureEffectLabels();
+        PulseEffectIcon(RadiusIcon);
         RaiseCaptureEffectChanged();
     }
 
@@ -1730,26 +1831,42 @@ public partial class CaptureWindow : Window
         int v = Math.Clamp(value, CaptureStrokeMin, CaptureStrokeMax);
         if (v == _captureStrokeParam) return;
         _captureStrokeParam = v;
-        TxtCaptureStroke.Text = v.ToString();
+        RefreshCaptureEffectLabels();
+        PulseEffectIcon(StrokeRingIcon);
         RaiseCaptureEffectChanged();
     }
 
-    /// <summary>色块底色跟着记忆/新选的颜色走（参数条底色恒为不透明黑，故只刷填充、不碰主题资源）。</summary>
-    private void ApplyStrokeColorSwatch() => StrokeColorSwatch.Background = new SolidColorBrush(ArgbToColor(_captureStrokeColorArgb));
+    private void OnCaptureShadowClick(object? sender, RoutedEventArgs e)
+    {
+        _captureShadowChecked = !_captureShadowChecked;
+        RefreshCaptureEffectLabels();
+        PulseEffectIcon(ShadowIconWrap);
+        RaiseCaptureEffectChanged();
+    }
+
+    public void ToggleCaptureCursor()
+    {
+        _captureCursorChecked = !_captureCursorChecked;
+        RefreshCaptureEffectLabels();
+        RaiseCaptureEffectChanged();
+    }
+
+    /// <summary>色环颜色跟着记忆/新选的颜色走。</summary>
+    private void ApplyStrokeColorSwatch() => StrokeRingIcon.BorderBrush = new SolidColorBrush(ArgbToColor(_captureStrokeColorArgb));
 
     /// <summary>ARGB 整数 → Avalonia 颜色。设置项与成品侧都用 int，只有界面这一端需要拆分量。</summary>
     private static Color ArgbToColor(int argb) => Color.FromArgb(
         (byte)(argb >> 24), (byte)(argb >> 16), (byte)(argb >> 8), (byte)argb);
 
-    private async void OnStrokeColorClick(object? sender, RoutedEventArgs e)
+    private async Task PickStrokeColorAsync()
     {
-        e.Handled = true;
-        Color? picked = await ColorPickerWindow.PickAsync(this, ArgbToColor(_captureStrokeColorArgb), BtnStrokeColor);
+        Color? picked = await ColorPickerWindow.PickAsync(this, ArgbToColor(_captureStrokeColorArgb), GroupStroke);
         if (!picked.HasValue) return;
 
         Color c = picked.Value;
         _captureStrokeColorArgb = (c.A << 24) | (c.R << 16) | (c.G << 8) | c.B;
         ApplyStrokeColorSwatch();
+        PulseEffectIcon(StrokeRingIcon);
         RaiseCaptureEffectChanged();
     }
 
@@ -1929,7 +2046,9 @@ public partial class CaptureWindow : Window
             // 指针一离手就会被判成"在画布上按下"、另起一个选区。
             || ReferenceEquals(visual, SpotlightRadiusPillHost)
             // 序号浮条同理（也带浮起层的可绘制区，故覆盖区判定见 IsOverCounterPill）
-            || ReferenceEquals(visual, CounterPillHost);
+            || ReferenceEquals(visual, CounterPillHost)
+            || ReferenceEquals(visual, QrOverlayLayer)
+            || ReferenceEquals(visual, QrBubble);
     }
 
     public bool IsOverlayPoint(Point windowDip)
@@ -1941,7 +2060,19 @@ public partial class CaptureWindow : Window
             || ContainsWindowPoint(BrushAdvancedMenu, windowDip)
             || ContainsWindowPoint(InfoPill, windowDip)
             || IsOverSpotlightRadiusPill(windowDip)
-            || IsOverCounterPill(windowDip);
+            || IsOverCounterPill(windowDip)
+            || ContainsWindowPoint(QrBubble, windowDip)
+            || IsOverQrBox(windowDip);
+    }
+
+    private bool IsOverQrBox(Point windowDip)
+    {
+        if (QrOverlayLayer == null || QrOverlayLayer.Children.Count == 0) return false;
+        foreach (Control child in QrOverlayLayer.Children)
+        {
+            if (ContainsWindowPoint(child, windowDip)) return true;
+        }
+        return false;
     }
 
     /// <summary>
@@ -2628,6 +2759,8 @@ public partial class CaptureWindow : Window
 
     public bool RequestOcr() => FireIfUsable(BtnOcr, OcrRequested);
 
+    public bool RequestQrCode() => FireIfUsable(BtnQrCode, QrCodeRequested);
+
     public bool RequestAiVision() => FireIfUsable(BtnAiVision, AiVisionRequested);
 
     public bool RequestSticker() => FireIfUsable(BtnSticker, StickerRequested);
@@ -2719,6 +2852,12 @@ public partial class CaptureWindow : Window
     {
         e.Handled = true;
         TranslateRequested?.Invoke(this, EventArgs.Empty);
+    }
+
+    private void OnQrCodeClick(object? sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        RequestQrCode();
     }
 
     private void OnMattingClick(object? sender, RoutedEventArgs e)
@@ -3699,7 +3838,7 @@ public partial class CaptureWindow : Window
         }
         Text.CaptureDefaults(s);   // 12 个 Text* 键
 
-        if (!string.IsNullOrEmpty(_activeToolKey) && _activeToolKey is "Brush" or "Arrow" or "Rectangle" or "Text" or "Mosaic" or "Spotlight" or "Counter")
+        if (!string.IsNullOrEmpty(_activeToolKey) && HasToolOptions(_activeToolKey))
         {
             s.LastAnnotationTool = _activeToolKey;
         }
@@ -3746,6 +3885,11 @@ public partial class CaptureWindow : Window
                 disposableSource.Dispose();
             }
             FrozenScreenImage.Source = null;
+            if (CapturedCursorPreview.Source is IDisposable disposableCursor)
+            {
+                disposableCursor.Dispose();
+            }
+            CapturedCursorPreview.Source = null;
         }
         catch { }
 

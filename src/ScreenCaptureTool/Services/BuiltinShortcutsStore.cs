@@ -109,6 +109,7 @@ namespace ScreenCaptureTool.Services
             ("capture.undo",        "撤销",            GroupCapture, KeyModifiers.Control, Key.Z),
             ("capture.redo",        "重做",            GroupCapture, KeyModifiers.Control, Key.Y),
             ("capture.translate",   "翻译选区",        GroupCapture, KeyModifiers.Control, Key.Q),
+            ("capture.qrcode",      "扫二维码",        GroupCapture, KeyModifiers.Shift, Key.Q),
             ("capture.matting",     "智能抠图",        GroupCapture, KeyModifiers.Shift, Key.K),
             ("capture.saveas",      "另存为",          GroupCapture, KeyModifiers.Control, Key.S),
             ("capture.quicksave",   "快速保存",        GroupCapture, KeyModifiers.Control | KeyModifiers.Shift, Key.S),
@@ -129,6 +130,7 @@ namespace ScreenCaptureTool.Services
             ("capture.sticker",     "贴为贴图",        GroupCapture, KeyModifiers.Shift, Key.P),
             ("capture.aivision",    "AI 识图",         GroupCapture, KeyModifiers.Shift, Key.I),
             ("capture.watermark",   "水印开关",        GroupCapture, KeyModifiers.Shift, Key.W),
+            ("capture.cursor",      "显示鼠标光标",    GroupCapture, KeyModifiers.None, Key.OemTilde),
 
             // 贴图窗口
             ("sticker.lock",        "锁定 / 解锁",     GroupSticker, KeyModifiers.Control, Key.L),

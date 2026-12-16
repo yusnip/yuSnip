@@ -496,8 +496,14 @@ public sealed class SelectionLayer : Control
     private const double HandleMinSize   = 20; // 选区宽高都 ≥ 20 才画手柄
 
     // 距离→阴影 alpha 查表：与成品 SelectionEffects.WriteShadow 共用同一张表（BuildShadowAlphaLut），
-    // 两端对同一浓度曲线的量化分档完全一致。
-    private static readonly byte[] ShadowAlphaLut = SelectionEffects.BuildShadowAlphaLut();
+    // 按自适应扩散半径缓存，两端对同一浓度曲线的量化分档完全一致。
+    private static readonly byte[]?[] ShadowAlphaLuts = new byte[SelectionEffects.ShadowBlurPx + 1][];
+
+    private static byte[] GetShadowAlphaLut(int blurPx)
+    {
+        int idx = Math.Clamp(blurPx, 1, SelectionEffects.ShadowBlurPx);
+        return ShadowAlphaLuts[idx] ??= SelectionEffects.BuildShadowAlphaLut(idx);
+    }
 
     public override void Render(DrawingContext context)
     {
@@ -823,7 +829,10 @@ public sealed class SelectionLayer : Control
             //    边带厚度并入 CornerRecedePx 后盖全；同时位图与像素缓冲按**最大描边口径**固定成
             //    「选区宽高」的函数——描边滑杆在 0-20 拖动只改左上角逻辑子区（源矩形跟着缩），
             //    不再逐档分配/释放 1MB+ 的位图与缓冲，圆角滑杆连逻辑尺寸都不改（outerPhys 与半径无关）。
-            int outerPhys = EffectStrokePx + SelectionEffects.ShadowBlurPx + 3; // 3px 余量盖扩散最外沿
+            int shadowBlurPx = SelectionEffects.EffectiveShadowBlurPx(
+                Math.Max(1, (int)Math.Round(wPhys)),
+                Math.Max(1, (int)Math.Round(hPhys)));
+            int outerPhys = EffectStrokePx + shadowBlurPx + 3; // 3px 余量盖扩散最外沿
             // 固定分配口径：描边取量程上限（防外部直设更大值再兜底取 max），滑杆怎么拖都不换尺寸。
             int outerMax = Math.Max(EffectStrokePx, SelectionEffects.MaxStrokeParam)
                 + SelectionEffects.ShadowBlurPx + 3;
@@ -832,10 +841,10 @@ public sealed class SelectionLayer : Control
             // 逻辑子区：当前描边口径实际用到的左上角区域，贴图源矩形按它取
             shadowPixelW = Math.Max(1, (int)Math.Ceiling((wPhys + outerPhys * 2) / 2.0));
             shadowPixelH = Math.Max(1, (int)Math.Ceiling((hPhys + outerPhys * 2) / 2.0));
-            // 边带厚度（位图像素）= 位图边缘 → 形状边沿（ShadowBlurPx+3 物理px）＋ 内渗 1px ＋ 进位余量
+            // 边带厚度（位图像素）= 位图边缘 → 形状边沿（shadowBlurPx+3 物理px）＋ 内渗 1px ＋ 进位余量
             // ＋ 角部内缩量：直边段的卡片边沿与带内沿平行，前几项就够；角部那段弧线比直边段往里凹
             // （ShadowBandCornerReachPx），带不加宽就会在四个角各漏一片楔形阴影（见沿革 ⑤）。
-            // outerPhys−描边宽度 恒为 ShadowBlurPx+3，与描边宽度无关；内缩量随圆角半径与描边宽度一起变。
+            // outerPhys−描边宽度 恒为 shadowBlurPx+3，与描边宽度无关；内缩量随圆角半径与描边宽度一起变。
             int bandPx = Math.Max(1, (int)Math.Ceiling(
                 (outerPhys - EffectStrokePx + 2 + SelectionEffects.ShadowBandCornerReachPx(shapeR, grow)) / 2.0));
 
@@ -853,10 +862,10 @@ public sealed class SelectionLayer : Control
             int botStart = Math.Max(0, shadowPixelH - bandPx);
             int leftEnd = Math.Min(bandPx, shadowPixelW);
             int rightStart = Math.Max(0, shadowPixelW - bandPx);
-            FillShadowBand(buf, bitmapW, 0, shadowPixelW, 0, topEnd, shape, shapeR, grow, outerPhys);
-            FillShadowBand(buf, bitmapW, 0, shadowPixelW, botStart, shadowPixelH, shape, shapeR, grow, outerPhys);
-            FillShadowBand(buf, bitmapW, 0, leftEnd, topEnd, botStart, shape, shapeR, grow, outerPhys);
-            FillShadowBand(buf, bitmapW, rightStart, shadowPixelW, topEnd, botStart, shape, shapeR, grow, outerPhys);
+            FillShadowBand(buf, bitmapW, 0, shadowPixelW, 0, topEnd, shape, shapeR, grow, outerPhys, shadowBlurPx);
+            FillShadowBand(buf, bitmapW, 0, shadowPixelW, botStart, shadowPixelH, shape, shapeR, grow, outerPhys, shadowBlurPx);
+            FillShadowBand(buf, bitmapW, 0, leftEnd, topEnd, botStart, shape, shapeR, grow, outerPhys, shadowBlurPx);
+            FillShadowBand(buf, bitmapW, rightStart, shadowPixelW, topEnd, botStart, shape, shapeR, grow, outerPhys, shadowBlurPx);
             if (probeTimings) tFill = swatch.ElapsedTicks - tRing;
 
             // 位图同样按固定口径分配，只在选区宽高（或缩放）变了才换代——那时效果闸门已收、重建
@@ -919,10 +928,10 @@ public sealed class SelectionLayer : Control
     /// 逐像素计算下也必然是 0，两端逐点一致不被过滤破坏。
     /// </summary>
     private static void FillShadowBand(byte[] buf, int bufW, int x0, int x1, int y0, int y1,
-        RectangleF shape, float radius, float grow, int outerPhys)
+        RectangleF shape, float radius, float grow, int outerPhys, int shadowBlurPx)
     {
         if (x0 >= x1 || y0 >= y1) return;
-        byte[] lut = ShadowAlphaLut;
+        byte[] lut = GetShadowAlphaLut(shadowBlurPx);
         int lutMax = lut.Length - 1;
         int rowBytes = bufW * 4;
 
@@ -930,7 +939,7 @@ public sealed class SelectionLayer : Control
         float r = round ? radius : 0f;          // 直角按 0 处理：核心矩形即形状本身，与 DistanceToRoundedRect 的直角分支同口径
         float coreL = shape.X + r, coreT = shape.Y + r;
         float coreR = shape.Right - r, coreB = shape.Bottom - r;
-        float blurOuter = SelectionEffects.ShadowBlurPx + grow;
+        float blurOuter = shadowBlurPx + grow;
         float blurOuter2 = blurOuter * blurOuter + 1f;
         float innerR = radius - 1f;             // 比它还靠里 → d &lt; −1 → alpha 0（直角时 innerR &lt; 0 自然失效）
         float inner2 = innerR * innerR - 1f;

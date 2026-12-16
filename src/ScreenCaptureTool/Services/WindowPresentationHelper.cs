@@ -100,8 +100,8 @@ public static class WindowPresentationHelper
             // 揭开后同步激活并确保焦点置顶
             if (activate)
             {
-                window.Activate();
                 BringNativeToForeground(hwnd);
+                window.Activate();
             }
             onPresented?.Invoke();
         }
@@ -157,13 +157,13 @@ public static class WindowPresentationHelper
         }
 
         window.Show();
-        window.Activate();
 
         IntPtr hwnd = window.TryGetPlatformHandle()?.Handle ?? IntPtr.Zero;
         if (hwnd != IntPtr.Zero)
         {
             BringNativeToForeground(hwnd);
         }
+        window.Activate();
     }
 
     private static void BringNativeToForeground(IntPtr hwnd)
@@ -174,7 +174,34 @@ public static class WindowPresentationHelper
             {
                 NativeMethods.ShowWindow(hwnd, NativeMethods.SW_RESTORE);
             }
-            NativeMethods.SetForegroundWindow(hwnd);
+            if (NativeMethods.SetForegroundWindow(hwnd) && NativeMethods.GetForegroundWindow() == hwnd)
+            {
+                return;
+            }
+
+            // 当其他进程持有前台锁时（如点击 WS_EX_NOACTIVATE 的录屏控制条停止录制，或异步停止后切回），
+            // 直接调用 SetForegroundWindow 会被系统拦截；临时附着前台窗口线程的输入队列再激活。
+            IntPtr fgHwnd = NativeMethods.GetForegroundWindow();
+            uint curThread = NativeMethods.GetCurrentThreadId();
+            uint fgThread = fgHwnd != IntPtr.Zero ? NativeMethods.GetWindowThreadProcessId(fgHwnd, out _) : 0;
+            bool attached = false;
+            try
+            {
+                if (fgThread != 0 && fgThread != curThread)
+                {
+                    attached = NativeMethods.AttachThreadInput(curThread, fgThread, true);
+                }
+                NativeMethods.SetForegroundWindow(hwnd);
+                NativeMethods.BringWindowToTop(hwnd);
+                NativeMethods.SetFocus(hwnd);
+            }
+            finally
+            {
+                if (attached)
+                {
+                    NativeMethods.AttachThreadInput(curThread, fgThread, false);
+                }
+            }
         }
         catch
         {

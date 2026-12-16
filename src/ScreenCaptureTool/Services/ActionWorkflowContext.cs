@@ -117,7 +117,7 @@ internal sealed class ActionWorkflowContext : IDisposable
                         {
                             cropped.Dispose();
                             cropped = styled;
-                            int pad = SelectionEffects.MarginOf(shadow, strokePx);
+                            int pad = SelectionEffects.MarginOf(shadow, strokePx, regionOut.Width, regionOut.Height);
                             regionOut = Rectangle.Inflate(regionOut, pad, pad);
                         }
                     }

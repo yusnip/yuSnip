@@ -117,6 +117,8 @@ public partial class StickerWindow
             public string WordText = "";
             /// <summary>落笔时那几段连续字的外接框，单位＝<b>OCR 像素</b>（不是屏幕 DIP）。</summary>
             public List<Rect>? WordRects;
+            /// <summary>文本／Markdown 块在 <c>TextDecorLayer</c> 局部坐标系里的矩形（用于缩放/平移同步定位紫点）。</summary>
+            public List<Rect>? ContentRects;
             /// <summary>送去翻译的原文，取值与「复制」逐字同一条通路（<see cref="GetSelectedTextForAction"/>），
             /// 存下来之后气泡与复制都不再回查控件——控件可能已随重排重建。</summary>
             public string SourceText = "";
@@ -159,13 +161,12 @@ public partial class StickerWindow
     /// <summary>气泡当前服务的那一条标记。气泡、小方角与红 ✕ 全场只有一套，按它渲染与定位；
     /// 收气泡即置 null，故 <c>_activeTransMark == null</c> 也就是"气泡没开"。</summary>
     private StickerTransMark? _activeTransMark;
-    /// <summary>气泡显隐态与是否翻到紫点上方。</summary>
+    private StickerTranslateBubbleWindow? _translateBubbleWindow;
+    private PixelRect _activeDotScreenRect;
+    /// <summary>气泡显隐态。</summary>
     private bool _bubbleShown;
-    private bool _bubbleAbove;
     /// <summary>紫点命中盒边长（与 XAML 里 <c>Border.transDotHit</c> 的宽高逐字一致，改一处必改两处）。</summary>
     private const double TransDotBox = 16;
-    /// <summary>红 ✕ 边长（与 <c>Button.transBubbleClose</c> 一致）。</summary>
-    private const double TransCloseSize = 16;
     /// <summary>
     /// 气泡收起延时器。紫点与气泡之间隔着 6 DIP 的空隙，指针走过去必然先触发紫点的 PointerExited；
     /// 不延时就会在过渡途中闪闭，气泡里的「复制」与红 ✕ 永远点不到。180ms 够走完这段路，
@@ -203,11 +204,18 @@ public partial class StickerWindow
         Dispatcher.UIThread.Post(UpdateSelectionToolbarPosition, DispatcherPriority.Background);
     }
 
+    private bool _markRedrawQueued;
+
     /// <summary>重排／换版宽后重画装饰层（矩形不存，全部按新的排版现算）。</summary>
     private void ScheduleMarkRedraw()
     {
-        if (_isClosed) return;
-        Dispatcher.UIThread.Post(RedrawTextDecorations, DispatcherPriority.Background);
+        if (_isClosed || _markRedrawQueued || (_selMarks.Count == 0 && _transMarks.Count == 0)) return;
+        _markRedrawQueued = true;
+        Dispatcher.UIThread.Post(() =>
+        {
+            _markRedrawQueued = false;
+            if (!_isClosed) RedrawTextDecorations();
+        }, DispatcherPriority.Render);
     }
 
     private void UpdateSelectionToolbarPosition()
@@ -771,8 +779,7 @@ public partial class StickerWindow
         RetainWordMarkLayer();
     }
 
-    /// <summary>贴图关闭：掐掉所有在飞的请求、停掉收起延时（标记数据随窗口一起没，图元不必逐个摘）。
-    /// 由 <c>OnClosed</c> 调。</summary>
+    /// <summary>贴图关闭：掐掉所有在飞的请求、停掉收起延时、关闭独立译文气泡窗。</summary>
     private void DisposeTranslateMarks()
     {
         CancelBubbleHide();
@@ -786,6 +793,8 @@ public partial class StickerWindow
         _imageTransShapes.Clear();
         _activeTransMark = null;
         _bubbleShown = false;
+        try { _translateBubbleWindow?.Close(); } catch { }
+        _translateBubbleWindow = null;
     }
 
     // ── 绘制：紫线进装饰层（跟缩放、进对外快照），紫点进 RootGrid 层（要吃命中才悬浮得到） ──
@@ -810,8 +819,6 @@ public partial class StickerWindow
         double k = WordDisplayScale / SafeScaling;
         foreach (var mark in _transMarks)
         {
-            var rootRects = new List<Rect>();
-
             if (mark.WordIndices != null)
             {
                 // ── 图片贴图：字级。紫线按 OCR 像素 × 缩放落进 StickerCanvas ──
@@ -823,16 +830,19 @@ public partial class StickerWindow
                     {
                         var line = DrawTransUnderline(
                             new Rect(r.X * k, r.Y * k, r.Width * k, r.Height * k), StickerCanvas);
-                        if (line != null) _imageTransShapes.Add(line);
+                        if (line != null)
+                        {
+                            if (UseLayeredPinMarks) line.Opacity = 0.0;
+                            _imageTransShapes.Add(line);
+                        }
                     }
                 }
-                // 紫点住在 RootGrid 层，几何另取一份该坐标系的
-                if (RootGrid != null) rootRects.AddRange(BuildWordRunRects(OrderWordIndices(mark.WordIndices), RootGrid));
             }
             else
             {
                 // ── 文本／Markdown：块级。紫线画在 Viewbox 内部的 TextDecorLayer（未缩放的内容坐标，
                 //    跟着 Viewbox 一起缩放，并被 SnapshotTextSticker 一并收进对外输出的位图）──
+                var contentRects = new List<Rect>();
                 foreach (var id in mark.Blocks)
                 {
                     var block = GetBlockByIndex(id.BlockIndex);
@@ -841,9 +851,80 @@ public partial class StickerWindow
                     if (TextDecorLayer != null)
                     {
                         foreach (var r in GetRectsIn(block, id.Start, id.Length, TextDecorLayer))
+                        {
                             DrawTransUnderline(r, TextDecorLayer);
+                            contentRects.Add(r);
+                        }
                     }
-                    if (RootGrid != null) rootRects.AddRange(GetRectsIn(block, id.Start, id.Length, RootGrid));
+                }
+                mark.ContentRects = contentRects;
+            }
+        }
+
+        UpdateTranslateDotPositions();
+    }
+
+    /// <summary>
+    /// 按当前控件属性真值（而非异步滞后的 <c>Bounds</c> / <c>TranslatePoint</c>）同步重算所有紫点落位。
+    /// 在滚轮缩放、冻结栅格、平移、拖边每帧与 <see cref="ApplyScale"/> 里就地调用，
+    /// 保证紫点与下划线在缩放过程中与文字逐帧锁死、零漂移。
+    /// </summary>
+    private void UpdateTranslateDotPositions()
+    {
+        if (_isClosed || _transMarks.Count == 0 || RootGrid == null) return;
+
+        double s = SafeScaling;
+        double k = WordDisplayScale / s;
+        var rootRects = new List<Rect>();
+
+        foreach (var mark in _transMarks)
+        {
+            rootRects.Clear();
+
+            if (mark.WordIndices != null)
+            {
+                if (mark.WordRects == null || !IsWordTransMarkStillValid(mark) || StickerCanvas == null)
+                {
+                    HideTransDot(mark);
+                    continue;
+                }
+                double ox = StickerCanvas.Margin.Left + _canvasTransform.X;
+                double oy = StickerCanvas.Margin.Top + _canvasTransform.Y;
+                foreach (var r in mark.WordRects)
+                {
+                    if (r.Width <= 0 || r.Height <= 0) continue;
+                    rootRects.Add(new Rect(ox + r.X * k, oy + r.Y * k, r.Width * k, r.Height * k));
+                }
+            }
+            else
+            {
+                if (mark.ContentRects is not { Count: > 0 } || TextViewbox == null || TextStickerContainer == null)
+                {
+                    HideTransDot(mark);
+                    continue;
+                }
+                double vw = double.IsNaN(TextViewbox.Width) ? TextViewbox.Bounds.Width : TextViewbox.Width;
+                double vh = double.IsNaN(TextViewbox.Height) ? TextViewbox.Bounds.Height : TextViewbox.Height;
+                double natW = TextStickerContainer.Bounds.Width;
+                double natH = TextStickerContainer.Bounds.Height;
+                if (natW <= 0 || natH <= 0)
+                {
+                    var d = TextStickerContainer.DesiredSize;
+                    natW = d.Width;
+                    natH = d.Height;
+                }
+                if (vw <= 0 || vh <= 0 || natW <= 0 || natH <= 0)
+                {
+                    HideTransDot(mark);
+                    continue;
+                }
+                double vs = Math.Min(vw / natW, vh / natH);
+                double ox = TextViewbox.Margin.Left + (vw - natW * vs) / 2.0;
+                double oy = TextViewbox.Margin.Top + (vh - natH * vs) / 2.0;
+                foreach (var r in mark.ContentRects)
+                {
+                    if (r.Width <= 0 || r.Height <= 0) continue;
+                    rootRects.Add(new Rect(ox + r.X * vs, oy + r.Y * vs, r.Width * vs, r.Height * vs));
                 }
             }
 
@@ -872,7 +953,7 @@ public partial class StickerWindow
         };
         line.Classes.Add("stTransLine");
         Canvas.SetLeft(line, rect.X);
-        Canvas.SetTop(line, rect.Bottom - 1);   // 压住底边 1 DIP：与虚线档同一贴法，读作"这段的基线"
+        Canvas.SetTop(line, rect.Bottom + 1.0);
         layer.Children.Add(line);
         return line;
     }
@@ -900,6 +981,17 @@ public partial class StickerWindow
 
         double hostW = RootGrid.Bounds.Width;
         double hostH = RootGrid.Bounds.Height;
+        if (_wheelVisualOverride && _wheelEnvW > 0 && _wheelEnvH > 0)
+        {
+            double s = SafeScaling;
+            hostW = _wheelEnvW / s;
+            hostH = _wheelEnvH / s;
+        }
+        else if (!double.IsNaN(Width) && Width > ShadowMargin * 2 && !double.IsNaN(Height) && Height > ShadowMargin * 2)
+        {
+            hostW = Width - ShadowMargin * 2;
+            hostH = Height - ShadowMargin * 2;
+        }
         if (hostW > 0) x = Math.Clamp(x, 2, Math.Max(2, hostW - TransDotBox - 2));
         if (hostH > 0) y = Math.Clamp(y, 2, Math.Max(2, hostH - TransDotBox - 2));
 
@@ -930,6 +1022,7 @@ public partial class StickerWindow
         dot.Child = core;
         dot.PointerEntered += OnTransDotPointerEntered;
         dot.PointerExited += OnTransDotPointerExited;
+        if (UseLayeredPinMarks && mark.WordIndices != null) core.Opacity = 0.0;
         TranslateDotLayer.Children.Add(dot);
         return dot;
     }
@@ -961,11 +1054,21 @@ public partial class StickerWindow
 
     private void OnTransDotPointerExited(object? sender, Avalonia.Input.PointerEventArgs e) => ScheduleBubbleHide();
 
-    /// <summary>气泡与红 ✕ 共用这一对：指针进了其中任一件就取消收起计时，离开才重新起表。
-    /// 🔴 红 ✕ 有一半在气泡外，不挂这对事件的话指针移过去会先触发气泡的 Exited 把整组收掉。</summary>
-    private void OnTranslateBubblePointerEntered(object? sender, Avalonia.Input.PointerEventArgs e) => CancelBubbleHide();
-
-    private void OnTranslateBubblePointerExited(object? sender, Avalonia.Input.PointerEventArgs e) => ScheduleBubbleHide();
+    private StickerTranslateBubbleWindow EnsureTranslateBubbleWindow()
+    {
+        if (_translateBubbleWindow != null) return _translateBubbleWindow;
+        var win = new StickerTranslateBubbleWindow();
+        win.SyncTheme(ActualThemeVariant);
+        win.BubblePointerEntered += CancelBubbleHide;
+        win.BubblePointerExited += ScheduleBubbleHide;
+        win.CloseMarkRequested += () =>
+        {
+            RemoveTranslateMark(_activeTransMark);
+            AppLogger.Info("[划词翻译] 气泡 ✕ 清除一条，剩余 " + _transMarks.Count + " 条");
+        };
+        _translateBubbleWindow = win;
+        return win;
+    }
 
     private void ScheduleBubbleHide()
     {
@@ -973,7 +1076,21 @@ public partial class StickerWindow
         if (_bubbleHideTimer == null)
         {
             _bubbleHideTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(180) };
-            _bubbleHideTimer.Tick += (_, _) => { _bubbleHideTimer?.Stop(); HideTranslateBubble(); };
+            _bubbleHideTimer.Tick += (_, _) =>
+            {
+                _bubbleHideTimer?.Stop();
+                if (_isClosed || !_bubbleShown) return;
+                // 指针仍落在当前紫点或气泡可见卡片内时不收起，彻底杜绝悬浮边界抖动闪烁。
+                if (ScreenCaptureTool.Platform.NativeMethods.GetCursorPos(out var pt))
+                {
+                    bool inDot = _activeDotScreenRect.Width > 0 && _activeDotScreenRect.Height > 0
+                        && pt.X >= _activeDotScreenRect.X && pt.X <= _activeDotScreenRect.Right
+                        && pt.Y >= _activeDotScreenRect.Y && pt.Y <= _activeDotScreenRect.Bottom;
+                    bool inCard = _translateBubbleWindow?.ContainsScreenPoint(pt.X, pt.Y) == true;
+                    if (inDot || inCard) return;
+                }
+                HideTranslateBubble();
+            };
         }
         _bubbleHideTimer.Stop();
         _bubbleHideTimer.Start();
@@ -982,78 +1099,132 @@ public partial class StickerWindow
     private void CancelBubbleHide() => _bubbleHideTimer?.Stop();
 
     /// <summary>
-    /// 展开译文气泡（<paramref name="mark"/> 即这条气泡服务的标记）：横向以紫点为中心、整体钳回窗内；
-    /// 纵向贴紫点下方 6 DIP，放不下翻到紫点上方——顶缘小方角随之换边、继续指向紫点。
-    /// 红 ✕ 骑在气泡左上角上（各压一半），与气泡同批定位。
-    /// 皮与浮条同一对（外环 ⊃ 内板），先按可用宽度封顶再量（Measure 前清 Margin，同工具栏那条）。
+    /// 展开译文气泡（<paramref name="mark"/> 即这条气泡服务的标记）：使用独立不激活浮窗承载，
+    /// 锚定在紫点屏幕坐标下方（放不下翻到紫点上方）并钳回所在屏幕工作区，避免小贴图裁切且支持滚轮滚动。
     /// </summary>
     private void ShowTranslateBubble(StickerTransMark mark)
     {
-        if (_isClosed || TranslateBubble == null || RootGrid == null || TranslateBubbleCaret == null) return;
+        if (_isClosed || RootGrid == null) return;
 
+        bool switched = !ReferenceEquals(_activeTransMark, mark);
         _activeTransMark = mark;
         _bubbleShown = true;
         CancelBubbleHide();
-        UpdateTranslateBubbleContent();
+        UpdateTranslateBubbleContent(resetScroll: switched);
         PositionTranslateBubble(mark);
     }
 
     /// <summary>
-    /// 只按紫点现算气泡（含小方角与红 ✕）的落位，**不碰**显隐态与收起计时器。
-    ///
-    /// 🔴 与 <see cref="ShowTranslateBubble"/> 拆开是必要的：译文回填时气泡可能正处于
-    /// 「指针已离开、180ms 收起计时中」，那时若走 ShowTranslateBubble 会顺手 CancelBubbleHide()
-    /// 把计时器取消掉，气泡就再也收不起来了。回填只需要"重摆"，不需要"重新展开"。
-    ///
-    /// 🔴 完成态**必须**重摆：进行态只有一行呼吸点，气泡很小；译文一到尺寸大变，而气泡是
-    /// Left/Top 对齐＋Margin 定位（StickerWindow.axaml:509-510），只会朝右下长——不重算就会
-    /// 越过窗口下缘／右缘；更要紧的是"下方放不下就翻到紫点上方"那次判定，是按进行态的小高度做的。
-    /// 「落笔即出气泡」之后，进行态→完成态成了每次翻译的必经路径，故这条不是边角而是主干。
+    /// 只按紫点现算气泡浮窗的屏幕落位，**不碰**显隐态与收起计时器。
     /// </summary>
     private void PositionTranslateBubble(StickerTransMark mark)
     {
-        if (_isClosed || TranslateBubble == null || RootGrid == null || TranslateBubbleCaret == null) return;
+        if (_isClosed || RootGrid == null) return;
 
-        double hostW = RootGrid.Bounds.Width;
-        double hostH = RootGrid.Bounds.Height;
-        TranslateBubble.MaxWidth = Math.Max(120, hostW - 8);
-        TranslateBubble.Margin = default;
-        TranslateBubble.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-        double bw = TranslateBubble.DesiredSize.Width;
-        double bh = TranslateBubble.DesiredSize.Height;
-        if (bw <= 0 || bh <= 0) return;
+        var win = EnsureTranslateBubbleWindow();
+        win.SyncTheme(ActualThemeVariant);
 
-        double dotCx = mark.DotAnchor.X + TransDotBox / 2;
-        double bx = Math.Clamp(dotCx - bw / 2, 4, Math.Max(4, hostW - bw - 4));
-        const double gap = 6;
-        double dotBottom = mark.DotAnchor.Y + TransDotBox;
-        double by = dotBottom + gap;
-        _bubbleAbove = false;
-        if (by + bh > hostH - 4)
+        var winOrigin = GetWindowOriginPx();
+        double s = SafeScaling;
+        double rootL = winOrigin.X + ShadowMargin * s;
+        double rootT = winOrigin.Y + ShadowMargin * s;
+        double rootW = (_wheelVisualOverride && _wheelEnvW > 0) ? _wheelEnvW / s
+            : (!double.IsNaN(Width) && Width > ShadowMargin * 2) ? Width - ShadowMargin * 2
+            : RootGrid.Bounds.Width;
+        double rootH = (_wheelVisualOverride && _wheelEnvH > 0) ? _wheelEnvH / s
+            : (!double.IsNaN(Height) && Height > ShadowMargin * 2) ? Height - ShadowMargin * 2
+            : RootGrid.Bounds.Height;
+
+        double v = _zoomFx != null && _zoomFx.ScaleX > 0 ? _zoomFx.ScaleX : 1.0;
+        var origin = RootGrid.RenderTransformOrigin;
+        double ox = origin.Unit == RelativeUnit.Relative ? origin.Point.X * rootW : origin.Point.X;
+        double oy = origin.Unit == RelativeUnit.Relative ? origin.Point.Y * rootH : origin.Point.Y;
+        double MapX(double x) => rootL + (ox + (x - ox) * v) * s;
+        double MapY(double y) => rootT + (oy + (y - oy) * v) * s;
+
+        double dotLeftPx = MapX(mark.DotAnchor.X);
+        double dotRightPx = MapX(mark.DotAnchor.X + TransDotBox);
+        double dotTopPx = MapY(mark.DotAnchor.Y);
+        double dotBottomPx = MapY(mark.DotAnchor.Y + TransDotBox);
+        double dotCenterXPx = (dotLeftPx + dotRightPx) / 2.0;
+        _activeDotScreenRect = new PixelRect(
+            (int)Math.Floor(dotLeftPx) - 2,
+            (int)Math.Floor(dotTopPx) - 2,
+            (int)Math.Ceiling(dotRightPx - dotLeftPx) + 4,
+            (int)Math.Ceiling(dotBottomPx - dotTopPx) + 4);
+
+        var anchorPt = new PixelPoint((int)Math.Round(dotCenterXPx), (int)Math.Round(dotTopPx));
+        var screen = Screens.ScreenFromPoint(anchorPt) ?? Screens.Primary;
+        PixelRect wa;
+        if (screen != null)
         {
-            by = mark.DotAnchor.Y - gap - bh;
-            _bubbleAbove = true;
-            if (by < 4)
+            wa = screen.WorkingArea;
+        }
+        else
+        {
+            var union = ScreenCaptureTool.Platform.MonitorHelper.GetWorkAreaUnion();
+            wa = new PixelRect(union.X, union.Y, Math.Max(360, union.Width), Math.Max(240, union.Height));
+        }
+        if (wa.Width <= 0 || wa.Height <= 0)
+        {
+            wa = new PixelRect(0, 0, 1920, 1080);
+        }
+
+        double maxCardW = Math.Clamp(wa.Width / s - 16, 140, StickerTranslateBubbleWindow.MaxCardWidthDip);
+        double maxScrollH = Math.Clamp(wa.Height / s - 120, 60, StickerTranslateBubbleWindow.MaxScrollHeightDip);
+        Size cardSize = win.MeasureCard(maxCardW, maxScrollH);
+        if (cardSize.Width <= 0 || cardSize.Height <= 0) return;
+
+        double bwPx = cardSize.Width * s;
+        double bhPx = cardSize.Height * s;
+        double edgePadPx = 8 * s;
+        double bxPx = Math.Clamp(dotCenterXPx - bwPx / 2.0,
+            wa.X + edgePadPx,
+            Math.Max(wa.X + edgePadPx, wa.Right - bwPx - edgePadPx));
+
+        double gapPx = 6 * s;
+        double belowY = dotBottomPx + gapPx;
+        double aboveY = dotTopPx - gapPx - bhPx;
+        bool above = false;
+        double byPx = belowY;
+        if (belowY + bhPx > wa.Bottom - edgePadPx)
+        {
+            if (aboveY >= wa.Y + edgePadPx)
             {
-                by = Math.Min(dotBottom + gap, Math.Max(4, hostH - bh - 4));
-                _bubbleAbove = false;
+                byPx = aboveY;
+                above = true;
+            }
+            else
+            {
+                byPx = Math.Clamp(belowY, wa.Y + edgePadPx, Math.Max(wa.Y + edgePadPx, wa.Bottom - bhPx - edgePadPx));
             }
         }
-        TranslateBubble.Margin = new Thickness(bx, by, 0, 0);
-        TranslateBubble.Opacity = 1;
-        TranslateBubble.IsHitTestVisible = true;
 
-        // 小方角骑在气泡贴紫点那一侧的边缘上：横向对准紫点中心，钳在气泡宽度内。
-        // 🔴 下限取 10 而不是 0：红 ✕ 占着左上角 bx−8…bx+8，方角至少让到 bx+10 才不与它叠在一起。
-        double caretX = Math.Clamp(dotCx - 4.5 - bx, 10, Math.Max(10, bw - 19));
-        TranslateBubbleCaret.Margin = new Thickness(bx + caretX, _bubbleAbove ? by + bh - 4.5 : by - 4.5, 0, 0);
-        TranslateBubbleCaret.Opacity = 1;
+        double caretLeftDip = Math.Clamp((dotCenterXPx - bxPx) / s - 4.5, 10, Math.Max(10, cardSize.Width - 19));
+        win.ApplyCaret(caretLeftDip, cardSize.Height, above);
+        win.SetCardScreenRect(new PixelRect(
+            (int)Math.Floor(bxPx),
+            (int)Math.Floor(byPx),
+            (int)Math.Ceiling(bwPx),
+            (int)Math.Ceiling(bhPx)));
+        win.Position = new PixelPoint(
+            (int)Math.Round(bxPx - StickerTranslateBubbleWindow.HostPadLeftDip * s),
+            (int)Math.Round(byPx - StickerTranslateBubbleWindow.HostPadTopDip * s));
 
-        if (TranslateBubbleClose != null)
+        if (!win.IsVisible)
         {
-            TranslateBubbleClose.Margin = new Thickness(bx - TransCloseSize / 2, by - TransCloseSize / 2, 0, 0);
-            TranslateBubbleClose.Opacity = 1;
-            TranslateBubbleClose.IsHitTestVisible = true;
+            win.Show();
+            win.EnsureNoActivateStyle();
+            Dispatcher.UIThread.Post(win.EnsureNoActivateStyle, DispatcherPriority.Normal);
+        }
+        IntPtr bubbleHwnd = win.TryGetPlatformHandle()?.Handle ?? IntPtr.Zero;
+        if (bubbleHwnd != IntPtr.Zero)
+        {
+            ScreenCaptureTool.Platform.NativeMethods.SetWindowPos(
+                bubbleHwnd, ScreenCaptureTool.Platform.NativeMethods.HWND_TOPMOST, 0, 0, 0, 0,
+                ScreenCaptureTool.Platform.NativeMethods.SWP_NOMOVE
+                | ScreenCaptureTool.Platform.NativeMethods.SWP_NOSIZE
+                | ScreenCaptureTool.Platform.NativeMethods.SWP_NOACTIVATE);
         }
     }
 
@@ -1062,58 +1233,30 @@ public partial class StickerWindow
         CancelBubbleHide();
         _bubbleShown = false;
         _activeTransMark = null;
-        if (TranslateBubble != null)
+        _activeDotScreenRect = default;
+        if (_translateBubbleWindow is { IsVisible: true } win)
         {
-            TranslateBubble.Opacity = 0;
-            TranslateBubble.IsHitTestVisible = false;
+            win.Hide();
         }
-        if (TranslateBubbleCaret != null) TranslateBubbleCaret.Opacity = 0;
-        if (TranslateBubbleClose != null)
-        {
-            TranslateBubbleClose.Opacity = 0;
-            TranslateBubbleClose.IsHitTestVisible = false;
-        }
-    }
-
-    /// <summary>气泡左上角红 ✕：清除<b>这一条</b>翻译标记（紫线、紫点、气泡与在飞的请求一并收），其余各条照旧留着。</summary>
-    private void OnTranslateBubbleCloseClick(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
-    {
-        e.Handled = true;
-        RemoveTranslateMark(_activeTransMark);      // 内部会收气泡（这一条正是气泡指着的那条）
-        AppLogger.Info("[划词翻译] 红 ✕ 清除一条，剩余 " + _transMarks.Count + " 条");
     }
 
     /// <summary>按气泡指着那条标记的译文进行态渲染：请求中＝呼吸点行；完成＝译文＋角标行，
-    /// 失败整句染危险色（颜色由窗口私有样式类承担，元素上不写死）。
-    /// 🔴 一律读 <see cref="_activeTransMark"/> 而不是窗口字段——多段并存时窗口字段会串条。</summary>
-    private void UpdateTranslateBubbleContent()
+    /// 失败整句染危险色。一律读 <see cref="_activeTransMark"/> 而不是窗口字段。</summary>
+    private void UpdateTranslateBubbleContent(bool resetScroll = false)
     {
-        if (TranslateLoadingRow == null || TranslateBubbleText == null || TranslateMetaRow == null) return;
         var mark = _activeTransMark;
         if (mark == null) return;
 
+        var win = EnsureTranslateBubbleWindow();
+        win.SyncTheme(ActualThemeVariant);
         bool busy = !mark.Done;
-        TranslateLoadingRow.IsVisible = busy;
-        TranslateBubbleText.IsVisible = !busy;
-        TranslateMetaRow.IsVisible = !busy && !mark.IsError;
-        if (busy) return;
-
-        TranslateBubbleText.Text = mark.TransText;
-        if (mark.IsError) TranslateBubbleText.Classes.Add("translationBarError");
-        else TranslateBubbleText.Classes.Remove("translationBarError");
-        // 🔴 角标行在这里写，不在请求回调里写。气泡与角标行全场只有一套，而请求回来时气泡可能
-        // 已经收掉了（失活／点了别处）——那时仍往共享控件里写，就会把这一条的语言对留给下一次
-        // 展开的**另一条**标记（串条）。跟着"当前渲染的是哪一条"走才不会串。
-        WriteTranslateMeta(mark);
+        string meta = busy || mark.IsError ? "" : FormatTranslateMeta(mark);
+        win.SetContent(busy, mark.TransText, mark.IsError, meta, resetScroll);
     }
 
     /// <summary>气泡角标行文案：语言对（常用语种取短名，其余回落原码）＋服务商名。</summary>
-    private void WriteTranslateMeta(StickerTransMark mark)
-    {
-        if (TranslateMetaText == null) return;
-        TranslateMetaText.Text =
-            $"{LangName(mark.Langs.Src)} → {LangName(mark.Langs.Tgt)} · {ProviderName(mark.Provider)}";
-    }
+    private static string FormatTranslateMeta(StickerTransMark mark)
+        => $"{LangName(mark.Langs.Src)} → {LangName(mark.Langs.Tgt)} · {ProviderName(mark.Provider)}";
 
     private static string LangName(string code) => code switch
     {
@@ -1209,28 +1352,7 @@ public partial class StickerWindow
         }
     }
 
-    /// <summary>复制译文到剪贴板：角标行「复制」轻点即走，成功在角标行原地反馈 1.2 秒。</summary>
-    private async void OnTranslateCopyTapped(object? sender, Avalonia.Input.TappedEventArgs e)
-    {
-        var mark = _activeTransMark;
-        if (mark == null || string.IsNullOrEmpty(mark.TransText) || mark.IsError) return;
-        try
-        {
-            var clipboard = TopLevel.GetTopLevel(this)?.Clipboard;
-            if (clipboard == null) return;
-            await clipboard.SetTextAsync(mark.TransText);
-            if (TranslateMetaText == null) return;
-            var original = TranslateMetaText.Text;
-            TranslateMetaText.Text = "已复制";
-            await Task.Delay(1200);
-            if (TranslateMetaText != null && TranslateMetaText.Text == "已复制") TranslateMetaText.Text = original;
-        }
-        catch (Exception ex)
-        {
-            AppLogger.Warn("划词译文复制失败: " + ex.Message);
-        }
-    }
-
+    /// <summary>复制译文入口已迁移至 <see cref="StickerTranslateBubbleWindow"/>。</summary>
     // ══════════════════ 装饰层：荧光 / 虚线 / 波浪线 ══════════════════
 
     private void OnStTtMarkClick(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
@@ -1400,6 +1522,7 @@ public partial class StickerWindow
         _selMarks.RemoveAll(m => m.WordIndices != null);
         AppLogger.Info("[划词标注] 图片已换，字级装饰作废，剩余 " + _selMarks.Count + " 条");
         RedrawWordMarks();
+        if (PinLayeredActive && !_isCanvasMode) RequestPinSync();
         RefreshClearMarksMenuItem();
     }
 
@@ -1418,10 +1541,13 @@ public partial class StickerWindow
         // 翻译标记的紫线与三档装饰同层同纪律（身份对账、几何现取），故并进这一条重画通路，
         // 自动覆盖它全部触发点（换版宽、缩放重建、清覆盖层、Alt 收尾、关掉文本可选择）。
         RedrawTranslateMarks();
+        SyncAvaloniaMarkVisualOpacity();
+        if (PinLayeredActive && !_isCanvasMode) RequestPinSync();
 
         // 文本贴图的 _bitmap 是"对外输出"的那一份：装饰变了必须换新，否则复制图像/另存为
-        // 拿到的是没有这几笔的旧图（Markdown 贴图本就没有 _bitmap，那几项实时渲染容器，自带这几笔）
-        if (TextViewbox != null && TextViewbox.IsVisible)
+        // 拿到的是没有这几笔的旧图（Markdown 贴图本就没有 _bitmap，那几项实时渲染容器，自带这几笔）。
+        // 拖边重排途中跳过每帧重拍，松手收尾由 EndEdgeResize 补拍一次。
+        if (!_isResizing && TextViewbox != null && TextViewbox.IsVisible)
         {
             RefreshTextStickerSnapshotAfterReflow();
         }
@@ -1465,9 +1591,94 @@ public partial class StickerWindow
             {
                 var shape = DrawMarkShape(mark.Kind,
                     new Rect(r.X * k, r.Y * k, r.Width * k, r.Height * k), StickerCanvas);
-                if (shape != null) _imageMarkShapes.Add(shape);
+                if (shape != null)
+                {
+                    if (UseLayeredPinMarks) shape.Opacity = 0.0;
+                    _imageMarkShapes.Add(shape);
+                }
             }
         }
+    }
+
+    /// <summary>图片贴图走原生分层呈现（<see cref="LayeredPinSurface"/>）时，把划词高亮/虚线/波浪/翻译紫线
+    /// 与紫点视觉交给呈现窗随底图同一帧 <c>UpdateLayeredWindow</c> 原子绘制，彻底消除双窗错帧导致的缩放抖动。</summary>
+    private bool UseLayeredPinMarks => PinLayeredActive && !_isCanvasMode && _bitmap != null;
+
+    private void SyncAvaloniaMarkVisualOpacity()
+    {
+        double o = UseLayeredPinMarks ? 0.0 : 1.0;
+        for (int i = 0; i < _imageMarkShapes.Count; i++) _imageMarkShapes[i].Opacity = o;
+        for (int i = 0; i < _imageTransShapes.Count; i++) _imageTransShapes[i].Opacity = o;
+        for (int i = 0; i < _transMarks.Count; i++)
+        {
+            var m = _transMarks[i];
+            if (m.WordIndices != null && m.Dot?.Child is Control core) core.Opacity = o;
+        }
+    }
+
+    private void SyncPinMarks(LayeredPinSurface pin)
+    {
+        if (_isCanvasMode || _bitmap == null || (_selMarks.Count == 0 && _transMarks.Count == 0))
+        {
+            pin.SetMarks(Array.Empty<PinMarkItem>(), 0, 0, 0, 0);
+            return;
+        }
+
+        var items = new List<PinMarkItem>(_selMarks.Count * 2 + _transMarks.Count * 2);
+        foreach (var mark in _selMarks)
+        {
+            var rects = mark.WordRects;
+            if (mark.WordIndices == null || rects == null || !IsWordMarkStillValid(mark)) continue;
+            PinMarkKind kind = mark.Kind switch
+            {
+                "hl" => PinMarkKind.Highlight,
+                "dash" => PinMarkKind.Dash,
+                "wave" => PinMarkKind.Wave,
+                _ => (PinMarkKind)255
+            };
+            if ((byte)kind == 255) continue;
+            foreach (var r in rects)
+            {
+                if (r.Width > 0 && r.Height > 0)
+                    items.Add(new PinMarkItem(kind, (float)r.X, (float)r.Y, (float)r.Width, (float)r.Height));
+            }
+        }
+
+        foreach (var mark in _transMarks)
+        {
+            var rects = mark.WordRects;
+            if (mark.WordIndices == null || rects == null || rects.Count == 0 || !IsWordTransMarkStillValid(mark)) continue;
+            double minTop = double.MaxValue;
+            foreach (var r in rects)
+            {
+                if (r.Width <= 0 || r.Height <= 0) continue;
+                items.Add(new PinMarkItem(PinMarkKind.TransLine, (float)r.X, (float)r.Y, (float)r.Width, (float)r.Height));
+                if (r.Top < minTop) minTop = r.Top;
+            }
+            if (minTop < double.MaxValue)
+            {
+                Rect anchor = default;
+                bool hasAnchor = false;
+                foreach (var r in rects)
+                {
+                    if (r.Width <= 0 || r.Height <= 0) continue;
+                    if (r.Top <= minTop + 0.5 && (!hasAnchor || r.Right > anchor.Right))
+                    {
+                        anchor = r;
+                        hasAnchor = true;
+                    }
+                }
+                if (hasAnchor)
+                    items.Add(new PinMarkItem(PinMarkKind.TransDot, (float)anchor.X, (float)anchor.Y, (float)anchor.Width, (float)anchor.Height));
+            }
+        }
+
+        uint hlArgb = ThemeColor("SctMarkHlColor", Color.FromArgb(0x4D, 0xFA, 0xCC, 0x15)).ToUInt32();
+        uint dangerArgb = ThemeColor("SctDangerColor", Color.FromRgb(0xDC, 0x26, 0x26)).ToUInt32();
+        uint accentArgb = ThemeColor("SctAccentColor", Color.FromRgb(0x42, 0x19, 0xF2)).ToUInt32();
+        uint panelArgb = ThemeColor("SctPanelColor", Color.FromRgb(0xFF, 0xFF, 0xFF)).ToUInt32();
+        pin.SetMarks(items.Count == 0 ? Array.Empty<PinMarkItem>() : items.ToArray(),
+            hlArgb, dangerArgb, accentArgb, panelArgb);
     }
 
     /// <summary>
@@ -1536,7 +1747,7 @@ public partial class StickerWindow
                 switch (m.Kind)
                 {
                     case "hl":
-                        g.FillRectangle(hlBrush, (float)r.X, (float)r.Y, (float)r.Width, (float)r.Height);
+                        g.FillRectangle(hlBrush, (float)r.X, (float)(r.Y + 0.5), (float)r.Width, (float)Math.Max(1, r.Height - 1));
                         break;
                     case "dash":
                     {
@@ -1548,7 +1759,7 @@ public partial class StickerWindow
                             StartCap = System.Drawing.Drawing2D.LineCap.Round,
                             EndCap = System.Drawing.Drawing2D.LineCap.Round,
                         };
-                        float y = (float)(r.Bottom - 1.5);
+                        float y = (float)(r.Bottom + 1.0);
                         g.DrawLine(pen, (float)r.X, y, (float)r.Right, y);
                         break;
                     }
@@ -1559,7 +1770,7 @@ public partial class StickerWindow
                             StartCap = System.Drawing.Drawing2D.LineCap.Round,
                             EndCap = System.Drawing.Drawing2D.LineCap.Round,
                         };
-                        DrawWavyGdi(g, pen, (float)r.X, (float)(r.Bottom - 3), (float)r.Width);
+                        DrawWavyGdi(g, pen, (float)r.X, (float)(r.Bottom + 2.0), (float)r.Width);
                         break;
                     }
                     default:
@@ -1578,7 +1789,7 @@ public partial class StickerWindow
                                     float x0, float baseY, float width)
     {
         const float halfWave = 3.5f;
-        const float amplitude = 1.8f;
+        const float amplitude = 1.4f;
         using var path = new System.Drawing.Drawing2D.GraphicsPath();
         float x = 0;
         bool up = true;
@@ -1607,12 +1818,14 @@ public partial class StickerWindow
                 var hl = new Rectangle
                 {
                     Width = Math.Max(1, rect.Width),
-                    Height = Math.Max(1, rect.Height),
+                    Height = Math.Max(1, rect.Height - 1),
+                    RadiusX = 2,
+                    RadiusY = 2,
                     IsHitTestVisible = false
                 };
                 hl.Classes.Add("stMarkHl");
                 Canvas.SetLeft(hl, rect.X);
-                Canvas.SetTop(hl, rect.Y);
+                Canvas.SetTop(hl, rect.Y + 0.5);
                 layer.Children.Add(hl);
                 return hl;
             }
@@ -1626,7 +1839,7 @@ public partial class StickerWindow
                 };
                 dash.Classes.Add("stMarkDash");
                 Canvas.SetLeft(dash, rect.X);
-                Canvas.SetTop(dash, rect.Bottom - 1.5);
+                Canvas.SetTop(dash, rect.Bottom + 1.0);
                 layer.Children.Add(dash);
                 return dash;
             }
@@ -1639,7 +1852,7 @@ public partial class StickerWindow
                 };
                 wave.Classes.Add("stMarkWave");
                 Canvas.SetLeft(wave, rect.X);
-                Canvas.SetTop(wave, rect.Bottom - 3);
+                Canvas.SetTop(wave, rect.Bottom + 2.0);
                 layer.Children.Add(wave);
                 return wave;
             }
@@ -1651,7 +1864,7 @@ public partial class StickerWindow
     private static string BuildWavyPathData(double width)
     {
         const double halfWave = 3.5;
-        const double amplitude = 1.8;
+        const double amplitude = 1.4;
 
         var sb = new StringBuilder("M 0 0");
         double x = 0;
