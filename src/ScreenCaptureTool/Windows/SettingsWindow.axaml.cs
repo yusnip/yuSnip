@@ -520,6 +520,35 @@ public partial class SettingsWindow : Window
             RadHistoryOff.IsChecked = histMode == "Off";
             RadHistoryOn.IsChecked = histMode == "On";
         }
+        if (TglHistoryScreenshots != null) TglHistoryScreenshots.IsChecked = s.CaptureHistoryIncludeScreenshots;
+        if (TglHistoryStickers != null) TglHistoryStickers.IsChecked = s.CaptureHistoryIncludeStickers;
+        if (TglHistoryLongScroll != null) TglHistoryLongScroll.IsChecked = s.CaptureHistoryIncludeLongScroll;
+
+        int histMaxCount = AppSettings.NormalizeCaptureHistoryMaxCount(s.CaptureHistoryMaxCount);
+        int histMaxMb = AppSettings.NormalizeCaptureHistoryMaxMegabytes(s.CaptureHistoryMaxMegabytes);
+        if (RadHistoryLimitDefault != null && RadHistoryLimitCustom != null && RadHistoryLimitUnlimited != null)
+        {
+            if (histMaxCount == 0 && histMaxMb == 0)
+            {
+                RadHistoryLimitUnlimited.IsChecked = true;
+            }
+            else if (histMaxCount == AppSettings.DefaultCaptureHistoryMaxCount
+                     && histMaxMb == AppSettings.DefaultCaptureHistoryMaxMegabytes)
+            {
+                RadHistoryLimitDefault.IsChecked = true;
+            }
+            else
+            {
+                RadHistoryLimitCustom.IsChecked = true;
+            }
+        }
+        if (TxtHistoryMaxCount != null) TxtHistoryMaxCount.Text = histMaxCount.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        if (TxtHistoryMaxMb != null) TxtHistoryMaxMb.Text = histMaxMb.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        if (TxtHistorySaveDir != null) TxtHistorySaveDir.Text = s.CaptureHistoryDirectory ?? "";
+        if (TxtHistoryFileNameTemplate != null) TxtHistoryFileNameTemplate.Text = s.CaptureHistoryFileNameTemplate ?? "";
+        UpdateHistoryDetailsVisibility();
+        UpdateHistoryFileNamePreview();
+
         RadCaptureAutoOcrOn.IsChecked = s.CaptureAutoOcr;
         RadCaptureAutoOcrOff.IsChecked = !s.CaptureAutoOcr;
         RefreshHistoryUsageUi();
@@ -754,8 +783,22 @@ public partial class SettingsWindow : Window
         RadCheckUpdateOn.IsCheckedChanged += (_, _) => AutoSaveSettings();
 
         // 截图历史（分段项必须每个单独订阅，漏一个就"点了不保存"——RadOcrToastSec* 踩过这个坑）
-        RadHistoryOff.IsCheckedChanged += (_, _) => AutoSaveSettings();
-        RadHistoryOn.IsCheckedChanged += (_, _) => AutoSaveSettings();
+        RadHistoryOff.IsCheckedChanged += (_, _) => OnHistoryModeChanged();
+        RadHistoryOn.IsCheckedChanged += (_, _) => OnHistoryModeChanged();
+        if (TglHistoryScreenshots != null) TglHistoryScreenshots.IsCheckedChanged += (_, _) => OnHistoryScopeChanged();
+        if (TglHistoryStickers != null) TglHistoryStickers.IsCheckedChanged += (_, _) => OnHistoryScopeChanged();
+        if (TglHistoryLongScroll != null) TglHistoryLongScroll.IsCheckedChanged += (_, _) => OnHistoryScopeChanged();
+        if (RadHistoryLimitDefault != null) RadHistoryLimitDefault.IsCheckedChanged += (_, _) => OnHistoryLimitModeChanged();
+        if (RadHistoryLimitCustom != null) RadHistoryLimitCustom.IsCheckedChanged += (_, _) => OnHistoryLimitModeChanged();
+        if (RadHistoryLimitUnlimited != null) RadHistoryLimitUnlimited.IsCheckedChanged += (_, _) => OnHistoryLimitModeChanged();
+        if (TxtHistoryMaxCount != null) TxtHistoryMaxCount.LostFocus += (_, _) => OnHistoryLimitInputCommitted();
+        if (TxtHistoryMaxMb != null) TxtHistoryMaxMb.LostFocus += (_, _) => OnHistoryLimitInputCommitted();
+        if (TxtHistorySaveDir != null) TxtHistorySaveDir.LostFocus += (_, _) => CommitHistoryDirectoryChange();
+        if (TxtHistoryFileNameTemplate != null)
+        {
+            TxtHistoryFileNameTemplate.TextChanged += (_, _) => UpdateHistoryFileNamePreview();
+            TxtHistoryFileNameTemplate.LostFocus += (_, _) => AutoSaveSettings();
+        }
         RadCaptureAutoOcrOff.IsCheckedChanged += (_, _) => AutoSaveSettings();
         RadCaptureAutoOcrOn.IsCheckedChanged += (_, _) => AutoSaveSettings();
 
@@ -957,9 +1000,31 @@ public partial class SettingsWindow : Window
             if (RadPlaySaveSoundOn != null) _settings.PlaySaveSound = RadPlaySaveSoundOn.IsChecked == true;
             if (RadCheckUpdateOn != null) _settings.CheckUpdateOnStartup = RadCheckUpdateOn.IsChecked == true;
 
-            // 截图历史（开启 / 关闭）
+            // 截图历史（开启 / 关闭 + 收集范围 + 上限 + 路径 + 命名模板）
             if (RadHistoryOn?.IsChecked == true) _settings.CaptureHistoryMode = "On";
             else if (RadHistoryOff?.IsChecked == true) _settings.CaptureHistoryMode = "Off";
+            if (TglHistoryScreenshots != null) _settings.CaptureHistoryIncludeScreenshots = TglHistoryScreenshots.IsChecked == true;
+            if (TglHistoryStickers != null) _settings.CaptureHistoryIncludeStickers = TglHistoryStickers.IsChecked == true;
+            if (TglHistoryLongScroll != null) _settings.CaptureHistoryIncludeLongScroll = TglHistoryLongScroll.IsChecked == true;
+
+            if (RadHistoryLimitUnlimited?.IsChecked == true)
+            {
+                _settings.CaptureHistoryMaxCount = 0;
+                _settings.CaptureHistoryMaxMegabytes = 0;
+            }
+            else if (RadHistoryLimitCustom?.IsChecked == true)
+            {
+                _settings.CaptureHistoryMaxCount = ParseHistoryLimitInput(TxtHistoryMaxCount?.Text, isCount: true);
+                _settings.CaptureHistoryMaxMegabytes = ParseHistoryLimitInput(TxtHistoryMaxMb?.Text, isCount: false);
+            }
+            else
+            {
+                _settings.CaptureHistoryMaxCount = AppSettings.DefaultCaptureHistoryMaxCount;
+                _settings.CaptureHistoryMaxMegabytes = AppSettings.DefaultCaptureHistoryMaxMegabytes;
+            }
+
+            if (TxtHistorySaveDir != null) _settings.CaptureHistoryDirectory = (TxtHistorySaveDir.Text ?? string.Empty).Trim();
+            if (TxtHistoryFileNameTemplate != null) _settings.CaptureHistoryFileNameTemplate = (TxtHistoryFileNameTemplate.Text ?? string.Empty).Trim();
             _settings.CaptureAutoOcr = RadCaptureAutoOcrOn.IsChecked == true;
 
             if (RadStickerDblClickClose?.IsChecked == true) _settings.StickerDoubleClickAction = "Close";
@@ -1718,6 +1783,218 @@ public partial class SettingsWindow : Window
 
     #region 截图历史
 
+    private void UpdateHistoryDetailsVisibility()
+    {
+        bool histOn = RadHistoryOn?.IsChecked == true;
+        if (PnlHistoryDetails != null) PnlHistoryDetails.IsVisible = histOn;
+        bool isCustom = RadHistoryLimitCustom?.IsChecked == true;
+        bool isUnlimited = RadHistoryLimitUnlimited?.IsChecked == true;
+        if (PnlHistoryLimitCustom != null) PnlHistoryLimitCustom.IsVisible = isCustom;
+        if (TxtHistoryLimitUnlimitedHint != null) TxtHistoryLimitUnlimitedHint.IsVisible = isUnlimited;
+    }
+
+    private void OnHistoryModeChanged()
+    {
+        if (_isLoading) return;
+        // 重新开启时，若三项收集内容曾被全部取消，自动恢复全选，避免出现"开了但什么都不存"
+        if (RadHistoryOn?.IsChecked == true
+            && TglHistoryScreenshots?.IsChecked != true
+            && TglHistoryStickers?.IsChecked != true
+            && TglHistoryLongScroll?.IsChecked != true)
+        {
+            _isLoading = true;
+            try
+            {
+                if (TglHistoryScreenshots != null) TglHistoryScreenshots.IsChecked = true;
+                if (TglHistoryStickers != null) TglHistoryStickers.IsChecked = true;
+                if (TglHistoryLongScroll != null) TglHistoryLongScroll.IsChecked = true;
+            }
+            finally { _isLoading = false; }
+        }
+        UpdateHistoryDetailsVisibility();
+        AutoSaveSettings();
+        RefreshHistoryUsageUi();
+    }
+
+    private void OnHistoryScopeChanged()
+    {
+        if (_isLoading) return;
+        // 三项全部取消勾选时，自动将总开关切回「关闭」
+        if (TglHistoryScreenshots?.IsChecked != true
+            && TglHistoryStickers?.IsChecked != true
+            && TglHistoryLongScroll?.IsChecked != true)
+        {
+            _isLoading = true;
+            try
+            {
+                if (RadHistoryOff != null) RadHistoryOff.IsChecked = true;
+            }
+            finally { _isLoading = false; }
+            UpdateHistoryDetailsVisibility();
+        }
+        AutoSaveSettings();
+    }
+
+    private void OnHistoryLimitModeChanged()
+    {
+        if (_isLoading) return;
+        // 从「无上限」切到「自定义」时，若两个框都是 0，先填入默认值方便修改
+        if (RadHistoryLimitCustom?.IsChecked == true)
+        {
+            int curCount = ParseHistoryLimitInput(TxtHistoryMaxCount?.Text, isCount: true);
+            int curMb = ParseHistoryLimitInput(TxtHistoryMaxMb?.Text, isCount: false);
+            if (curCount == 0 && curMb == 0)
+            {
+                _isLoading = true;
+                try
+                {
+                    if (TxtHistoryMaxCount != null) TxtHistoryMaxCount.Text = AppSettings.DefaultCaptureHistoryMaxCount.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                    if (TxtHistoryMaxMb != null) TxtHistoryMaxMb.Text = AppSettings.DefaultCaptureHistoryMaxMegabytes.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                }
+                finally { _isLoading = false; }
+            }
+        }
+        UpdateHistoryDetailsVisibility();
+        AutoSaveSettings();
+        RefreshHistoryUsageUi();
+    }
+
+    private void OnHistoryLimitInputCommitted()
+    {
+        if (_isLoading) return;
+        int maxCount = ParseHistoryLimitInput(TxtHistoryMaxCount?.Text, isCount: true);
+        int maxMb = ParseHistoryLimitInput(TxtHistoryMaxMb?.Text, isCount: false);
+        _isLoading = true;
+        try
+        {
+            if (TxtHistoryMaxCount != null) TxtHistoryMaxCount.Text = maxCount.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            if (TxtHistoryMaxMb != null) TxtHistoryMaxMb.Text = maxMb.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        }
+        finally { _isLoading = false; }
+        AutoSaveSettings();
+        RefreshHistoryUsageUi();
+    }
+
+    private static int ParseHistoryLimitInput(string? text, bool isCount)
+    {
+        string s = (text ?? string.Empty).Trim();
+        if (string.IsNullOrEmpty(s)) return 0;
+        if (!int.TryParse(s, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int v))
+            return isCount ? AppSettings.DefaultCaptureHistoryMaxCount : AppSettings.DefaultCaptureHistoryMaxMegabytes;
+        return isCount
+            ? AppSettings.NormalizeCaptureHistoryMaxCount(v)
+            : AppSettings.NormalizeCaptureHistoryMaxMegabytes(v);
+    }
+
+    private void UpdateHistoryFileNamePreview()
+    {
+        if (TxtHistoryFileNamePreview == null) return;
+        string tpl = (TxtHistoryFileNameTemplate?.Text ?? string.Empty).Trim();
+        const string baseHint = "支持 {yyyyMMdd_HHmmss}、{yyyy}、{MM}、{dd}、{HH}、{mm}、{ss}、{type}（截图/贴图/长截图）。";
+        if (string.IsNullOrEmpty(tpl))
+        {
+            TxtHistoryFileNamePreview.Text = baseHint;
+            return;
+        }
+        string preview = AppSettings.FormatHistoryFileNameBase(tpl, DateTime.Now, "贴图");
+        TxtHistoryFileNamePreview.Text = string.IsNullOrEmpty(preview)
+            ? baseHint + "（当前模板无效，将回退默认命名）"
+            : baseHint + " · 预览：" + preview + ".png";
+    }
+
+    private async void OnBrowseHistoryDirClick(object? sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var folders = await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
+            {
+                Title = "选择截图历史保存目录",
+                AllowMultiple = false,
+            });
+            var folder = folders.FirstOrDefault();
+            if (folder == null) return;
+            string? path = folder.TryGetLocalPath();
+            if (!string.IsNullOrWhiteSpace(path))
+            {
+                if (TxtHistorySaveDir != null) TxtHistorySaveDir.Text = path;
+                CommitHistoryDirectoryChange();
+            }
+            else ShowError("无法获取所选目录的本地路径。");
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("SettingsWindow.OnBrowseHistoryDirClick 失败：" + ex.Message);
+            ShowError("选择目录失败：" + ex.Message);
+        }
+    }
+
+    private void OnOpenHistoryDirClick(object? sender, RoutedEventArgs e)
+    {
+        string dir = AppSettings.ResolveCaptureHistoryDirectory((TxtHistorySaveDir?.Text ?? string.Empty).Trim());
+        OpenDirectory(dir, createIfMissing: true);
+    }
+
+    private void CommitHistoryDirectoryChange()
+    {
+        if (_isLoading) return;
+        string oldConfigured = (_settings.CaptureHistoryDirectory ?? string.Empty).Trim();
+        string newConfigured = (TxtHistorySaveDir?.Text ?? string.Empty).Trim();
+        string oldResolved = AppSettings.ResolveCaptureHistoryDirectory(oldConfigured);
+        string newResolved = AppSettings.ResolveCaptureHistoryDirectory(newConfigured);
+
+        if (string.Equals(oldResolved, newResolved, StringComparison.OrdinalIgnoreCase))
+        {
+            if (!string.Equals(oldConfigured, newConfigured, StringComparison.Ordinal))
+                AutoSaveSettings();
+            return;
+        }
+
+        int existingCount = CaptureHistoryStore.Count;
+        if (existingCount > 0 && !ConfirmOverlay.IsVisible)
+        {
+            TxtConfirmTitle.Text = "迁移现有历史记录？";
+            TxtConfirmBody.Text = $"原目录中已有 {existingCount} 条历史记录。是否将现有图片、缩略图与索引一并迁移到新目录？\n（选择「仅切换」将保留原目录文件不删除，直接启用新目录。）";
+            BtnConfirmOk.Content = "迁移历史";
+            BtnConfirmCancel.Content = "仅切换";
+            _confirmAction = () => ApplyHistoryDirectorySwitch(oldResolved, newResolved, migrate: true);
+            _confirmCancelAction = () => ApplyHistoryDirectorySwitch(oldResolved, newResolved, migrate: false);
+            ConfirmOverlay.IsVisible = true;
+            BtnConfirmOk.Focus();
+            return;
+        }
+
+        ApplyHistoryDirectorySwitch(oldResolved, newResolved, migrate: false);
+    }
+
+    private void ApplyHistoryDirectorySwitch(string oldResolved, string newResolved, bool migrate)
+    {
+        if (migrate)
+        {
+            var (moved, failed) = CaptureHistoryStore.MigrateDirectory(oldResolved, newResolved);
+            AutoSaveSettings();
+            CaptureHistoryStore.InvalidateDirectoryCache();
+            RefreshHistoryUsageUi();
+            ShowStatus(failed > 0
+                ? $"已迁移 {moved} 个历史文件到新目录（{failed} 个跳过或失败）。"
+                : $"已将 {moved} 个历史文件迁移到新目录。");
+        }
+        else
+        {
+            AutoSaveSettings();
+            CaptureHistoryStore.InvalidateDirectoryCache();
+            RefreshHistoryUsageUi();
+            ShowStatus("已切换历史保存目录。");
+        }
+    }
+
+    private static string FormatHistoryLimitSummary(int maxCount, int maxMb)
+    {
+        if (maxCount <= 0 && maxMb <= 0) return "无上限";
+        if (maxCount <= 0) return "不限条数 / " + maxMb + " MB";
+        if (maxMb <= 0) return maxCount + " 张 / 不限容量";
+        return maxCount + " 张 / " + maxMb + " MB";
+    }
+
     /// <summary>
     /// 刷新「历史存储」行的用量说明与按钮可用态。
     /// 读的是 <see cref="CaptureHistoryStore"/> 的索引（首次会懒加载一次磁盘），失败只记 Warn。
@@ -1732,18 +2009,21 @@ public partial class SettingsWindow : Window
             long bytes = CaptureHistoryStore.TotalBytes;
             int maxCount = AppSettings.NormalizeCaptureHistoryMaxCount(_settings.CaptureHistoryMaxCount);
             int maxMb = AppSettings.NormalizeCaptureHistoryMaxMegabytes(_settings.CaptureHistoryMaxMegabytes);
+            string limitSummary = FormatHistoryLimitSummary(maxCount, maxMb);
+            bool unlimited = maxCount <= 0 && maxMb <= 0;
 
             if (count <= 0)
             {
-                TxtHistoryUsage.Text = "暂无历史记录 · 上限 " + maxCount + " 张 / " + maxMb + " MB";
+                TxtHistoryUsage.Text = "暂无历史记录 · 上限 " + limitSummary;
             }
             else
             {
                 string size = bytes < 1024L * 1024L
                     ? (bytes / 1024.0).ToString("F0", System.Globalization.CultureInfo.InvariantCulture) + " KB"
                     : (bytes / 1024.0 / 1024.0).ToString("F1", System.Globalization.CultureInfo.InvariantCulture) + " MB";
-                TxtHistoryUsage.Text = "共 " + count + " 张 · 占用 " + size
-                    + " · 上限 " + maxCount + " 张 / " + maxMb + " MB（任一超限从最旧删起）";
+                TxtHistoryUsage.Text = unlimited
+                    ? "共 " + count + " 张 · 占用 " + size + " · 无上限"
+                    : "共 " + count + " 张 · 占用 " + size + " · 上限 " + limitSummary + "（超限从最旧删起）";
             }
 
             if (BtnHistoryClear != null) BtnHistoryClear.IsEnabled = count > 0;
@@ -3120,6 +3400,7 @@ public partial class SettingsWindow : Window
     /// <summary>确认浮层点头后要卸载的那一行（浮层摊开期间只有这一个待执行动作）。</summary>
     private string? _uninstallId;
     private Action? _confirmAction;
+    private Action? _confirmCancelAction;
 
     private (ContinuousBorder? Pill, TextBlock? PillText, Button? Btn, Button? UninstallBtn, StackPanel? DlPanel,
              ContinuousBorder? Track, ContinuousBorder? Fill, TextBlock? DlText, TextBlock? ErrText) DepControls(string id) => id switch
@@ -4671,7 +4952,11 @@ public partial class SettingsWindow : Window
     {
         bool statsClear = _confirmAction == DoStatsClear;
         ConfirmOverlay.IsVisible = false;
+        var cancelAct = _confirmCancelAction;
         _confirmAction = null;
+        _confirmCancelAction = null;
+        BtnConfirmCancel.Content = "取消";
+        cancelAct?.Invoke();
         if (statsClear) BtnStatsClear.Focus();
     }
 
@@ -4680,6 +4965,8 @@ public partial class SettingsWindow : Window
         ConfirmOverlay.IsVisible = false;
         var act = _confirmAction;
         _confirmAction = null;
+        _confirmCancelAction = null;
+        BtnConfirmCancel.Content = "取消";
         act?.Invoke();
     }
 
@@ -6802,6 +7089,16 @@ public partial class SettingsWindow : Window
             Description = "保存文件名的生成模板（支持年月日时分秒等时间占位变量）。",
             Keywords = "mingming template name geshi 模板 命名 格式 时间戳 文件名",
             GetTarget = () => TxtFileNameTemplate
+        });
+        _searchIndex.Add(new SettingSearchItem
+        {
+            Id = "basic.history",
+            Page = SettingsPage.Basic,
+            Category = "通用与存储",
+            Title = "截图历史与贴图自动保存",
+            Description = "控制自动留存截图/贴图/长截图历史、保留条数与容量上限（支持自定义与无上限）、自定义保存目录与命名模板。",
+            Keywords = "lishi history tietu zidong baocun shangxian wuxian lujing mingming 历史 贴图 自动保存 上限 无上限 路径 命名",
+            GetTarget = () => RadHistoryOn
         });
 
         // 2. 交互与行为（四栏）＋ 标注页

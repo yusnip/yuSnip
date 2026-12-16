@@ -52,6 +52,12 @@ namespace ScreenCaptureTool.Core.History
         public long FileBytes { get; set; }
 
         /// <summary>
+        /// 历史子目录内的实际 PNG 文件名（含扩展名，索引第 10 列，v3 新增）。
+        /// 留空表示沿用默认内部命名 <c>{Id}.png</c>，与旧版索引双向兼容。
+        /// </summary>
+        public string FileName { get; set; } = "";
+
+        /// <summary>
         /// 可搜文本（索引第 9 列，读写两侧都按上限截断）。文本 / Markdown / 颜色贴图存**源文本**，
         /// 图片贴图存 **OCR 识别文字**；截图与长截图本轮不做识别，故恒为空串。
         /// ⚠ 空串与"这条从没被识别过"不可区分——阶段④的回填扫描正是拿这个判据挑待办条目。

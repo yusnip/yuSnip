@@ -1345,14 +1345,16 @@
                                     </StackPanel>
                                 </controls:ContinuousBorder>
 
-                                <!-- 截图历史：开启后全量留存产出图片（含普通截图、贴图、长截图）。
-                                     默认关闭——收集会往 %APPDATA% 写入图片副本，属磁盘写入行为，不擅自默认开。 -->
+                                <!-- 截图历史：大标题与「启动与通知」「文件与存储」严格对齐；
+                                     默认关闭——收集会往磁盘写入图片副本，属磁盘写入行为，不擅自默认开。 -->
                                 <controls:ContinuousBorder Classes="card">
-                                    <StackPanel Spacing="10">
+                                    <StackPanel Spacing="14">
+                                        <TextBlock Text="截图历史" Classes="sectionTitle" />
+
                                         <Grid Classes="fieldRow" ColumnDefinitions="*,Auto">
                                             <StackPanel Classes="fieldInfo" Grid.Column="0" VerticalAlignment="Center">
-                                                <TextBlock Text="截图历史" Classes="fieldLabel" />
-                                                <TextBlock Text="产出图片留本机副本，在托盘菜单「截图历史」里回看与再次使用。" Classes="fieldHint" />
+                                                <TextBlock Text="自动保存历史" Classes="fieldLabel" />
+                                                <TextBlock Text="产出图片自动留存本机副本，在托盘菜单「截图历史」里回看与再次使用。" Classes="fieldHint" />
                                             </StackPanel>
                                             <controls:ContinuousBorder Grid.Column="1" Classes="segmentedGroup">
                                                 <StackPanel Orientation="Horizontal">
@@ -1362,6 +1364,100 @@
                                                 </StackPanel>
                                             </controls:ContinuousBorder>
                                         </Grid>
+
+                                        <!-- 开启后展开的详细配置：收集内容 / 保留上限 / 保存目录 / 文件名模板 -->
+                                        <StackPanel x:Name="PnlHistoryDetails" Spacing="14" IsVisible="False">
+                                            <controls:ContinuousBorder Classes="softDivider" />
+
+                                            <Grid Classes="fieldRow" ColumnDefinitions="*,Auto">
+                                                <StackPanel Classes="fieldInfo" Grid.Column="0" VerticalAlignment="Center">
+                                                    <TextBlock Text="收集内容" Classes="fieldLabel" />
+                                                    <TextBlock Text="自由勾选要自动留存的类型，按对应子文件夹分类存放。" Classes="fieldHint" />
+                                                </StackPanel>
+                                                <controls:ContinuousBorder Grid.Column="1" Classes="segmentedGroup">
+                                                    <StackPanel Orientation="Horizontal">
+                                                        <ToggleButton x:Name="TglHistoryScreenshots" Classes="segmented" Content="截图" />
+                                                        <Rectangle Classes="segmentedDivider" />
+                                                        <ToggleButton x:Name="TglHistoryStickers" Classes="segmented" Content="贴图" />
+                                                        <Rectangle Classes="segmentedDivider" />
+                                                        <ToggleButton x:Name="TglHistoryLongScroll" Classes="segmented" Content="长截图" />
+                                                    </StackPanel>
+                                                </controls:ContinuousBorder>
+                                            </Grid>
+
+                                            <controls:ContinuousBorder Classes="softDivider" />
+
+                                            <StackPanel Spacing="10">
+                                                <Grid Classes="fieldRow" ColumnDefinitions="*,Auto">
+                                                    <StackPanel Classes="fieldInfo" Grid.Column="0" VerticalAlignment="Center">
+                                                        <TextBlock Text="保留上限" Classes="fieldLabel" />
+                                                        <TextBlock Text="默认 200 张 / 800 MB，超限时从最旧记录删起。" Classes="fieldHint" />
+                                                    </StackPanel>
+                                                    <controls:ContinuousBorder Grid.Column="1" Classes="segmentedGroup">
+                                                        <StackPanel Orientation="Horizontal">
+                                                            <RadioButton x:Name="RadHistoryLimitDefault" GroupName="GrpHistoryLimit" Classes="segmented" Content="默认" />
+                                                            <Rectangle Classes="segmentedDivider" />
+                                                            <RadioButton x:Name="RadHistoryLimitCustom" GroupName="GrpHistoryLimit" Classes="segmented" Content="自定义" />
+                                                            <Rectangle Classes="segmentedDivider" />
+                                                            <RadioButton x:Name="RadHistoryLimitUnlimited" GroupName="GrpHistoryLimit" Classes="segmented" Content="无上限" />
+                                                        </StackPanel>
+                                                    </controls:ContinuousBorder>
+                                                </Grid>
+
+                                                <!-- 自定义上限：对称双栏内嵌面板（与 PnlElementDwell 同一视觉语系） -->
+                                                <controls:ContinuousBorder x:Name="PnlHistoryLimitCustom" IsVisible="False"
+                                                                           Background="{DynamicResource SctSubtleBrush}"
+                                                                           BorderBrush="{DynamicResource SctSoftBorderBrush}"
+                                                                           BorderThickness="1"
+                                                                           CornerRadius="{DynamicResource SctRadiusControl}"
+                                                                           Padding="14,10">
+                                                    <StackPanel Spacing="8">
+                                                        <Grid ColumnDefinitions="*,16,*">
+                                                            <StackPanel Grid.Column="0" Spacing="6">
+                                                                <TextBlock Text="条数上限（张）" Classes="secondary" />
+                                                                <TextBox x:Name="TxtHistoryMaxCount" Background="{DynamicResource SctCardFillBrush}" Watermark="0 表示不限条数" />
+                                                            </StackPanel>
+                                                            <StackPanel Grid.Column="2" Spacing="6">
+                                                                <TextBlock Text="容量上限（MB）" Classes="secondary" />
+                                                                <TextBox x:Name="TxtHistoryMaxMb" Background="{DynamicResource SctCardFillBrush}" Watermark="0 表示不限容量" />
+                                                            </StackPanel>
+                                                        </Grid>
+                                                        <TextBlock Text="任一项填 0 或留空表示该项不限制（条数最小 20 张，容量最小 50 MB）。" Classes="fieldHint" />
+                                                    </StackPanel>
+                                                </controls:ContinuousBorder>
+
+                                                <!-- 无上限提示条 -->
+                                                <controls:ContinuousBorder x:Name="TxtHistoryLimitUnlimitedHint" IsVisible="False"
+                                                                           Background="{DynamicResource SctSubtleBrush}"
+                                                                           BorderBrush="{DynamicResource SctSoftBorderBrush}"
+                                                                           BorderThickness="1"
+                                                                           CornerRadius="{DynamicResource SctRadiusControl}"
+                                                                           Padding="14,10">
+                                                    <TextBlock Text="不限制条数与总容量，历史记录将永久保留；建议将保存目录设置到非系统盘并留意剩余空间。"
+                                                               Classes="fieldHint" />
+                                                </controls:ContinuousBorder>
+                                            </StackPanel>
+
+                                            <controls:ContinuousBorder Classes="softDivider" />
+
+                                            <StackPanel Spacing="12">
+                                                <StackPanel Spacing="6">
+                                                    <TextBlock Text="保存目录" Classes="secondary" />
+                                                    <Grid ColumnDefinitions="*,Auto,Auto">
+                                                        <TextBox x:Name="TxtHistorySaveDir" Grid.Column="0" Watermark="留空则使用默认目录（%APPDATA%\yuSnip\history）" />
+                                                        <Button x:Name="BtnBrowseHistoryDir" Grid.Column="1" Content="浏览…" MinWidth="76" Margin="8,0,0,0" Classes="secondary" Click="OnBrowseHistoryDirClick" />
+                                                        <Button Grid.Column="2" Content="打开" MinWidth="76" Margin="8,0,0,0" Classes="secondary" Click="OnOpenHistoryDirClick" />
+                                                    </Grid>
+                                                </StackPanel>
+
+                                                <StackPanel Spacing="6">
+                                                    <TextBlock Text="文件名模板" Classes="secondary" />
+                                                    <TextBox x:Name="TxtHistoryFileNameTemplate" Watermark="留空沿用默认命名，例如：{type}_{yyyyMMdd_HHmmss}" />
+                                                    <TextBlock x:Name="TxtHistoryFileNamePreview" Text="支持 {yyyyMMdd_HHmmss}、{yyyy}、{MM}、{dd}、{HH}、{mm}、{ss}、{type}（截图/贴图/长截图）。" Classes="fieldHint" />
+                                                </StackPanel>
+                                            </StackPanel>
+                                        </StackPanel>
+
                                         <controls:ContinuousBorder Classes="softDivider" />
 
                                         <Grid Classes="fieldRow" ColumnDefinitions="*,Auto">
@@ -1382,12 +1478,12 @@
 
                                         <Grid Classes="fieldRow" ColumnDefinitions="*,Auto">
                                             <StackPanel Classes="fieldInfo" Grid.Column="0" VerticalAlignment="Center">
-                                                <TextBlock Text="历史存储" Classes="fieldLabel" />
+                                                <TextBlock Text="当前占用" Classes="fieldLabel" />
                                                 <TextBlock x:Name="TxtHistoryUsage" Classes="fieldHint" />
                                             </StackPanel>
                                             <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                                                <Button x:Name="BtnHistoryOpen" Content="查看历史" MinWidth="88" Click="OnHistoryOpenClick" />
-                                                <Button x:Name="BtnHistoryClear" Content="清空历史" MinWidth="88" Click="OnHistoryClearClick" />
+                                                <Button x:Name="BtnHistoryOpen" Content="查看历史" MinWidth="88" Classes="secondary" Click="OnHistoryOpenClick" />
+                                                <Button x:Name="BtnHistoryClear" Content="清空历史" MinWidth="88" Classes="secondary" Click="OnHistoryClearClick" />
                                             </StackPanel>
                                         </Grid>
                                     </StackPanel>

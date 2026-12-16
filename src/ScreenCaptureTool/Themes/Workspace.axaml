@@ -16,6 +16,7 @@
         <SolidColorBrush x:Key="SctTitleBarBrush" Color="{DynamicResource SctWorkspaceCanvasColor}" />
         <SolidColorBrush x:Key="SctPanelBrush" Color="{DynamicResource SctWorkspaceCanvasColor}" />
         <SolidColorBrush x:Key="SctCardFillBrush" Color="{DynamicResource SctWorkspaceCardColor}" />
+        <SolidColorBrush x:Key="SctSubtleBrush" Color="{DynamicResource SctWorkspaceCanvasColor}" />
         <SolidColorBrush x:Key="SctCardBorderBrush" Color="{DynamicResource SctWorkspaceBorderColor}" />
         <Thickness x:Key="SctCardBorderThickness">1</Thickness>
         <SolidColorBrush x:Key="SctBorderBrush" Color="{DynamicResource SctWorkspaceBorderColor}" />

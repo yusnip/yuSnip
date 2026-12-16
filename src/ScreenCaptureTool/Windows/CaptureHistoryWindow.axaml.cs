@@ -134,6 +134,20 @@ namespace ScreenCaptureTool.Windows;
 
 
 
+/// <summary>按日期分组的截图历史数据块（今天 / 昨天 / 近 7 天 / 更早）。</summary>
+public sealed class HistoryDateGroup
+{
+    public HistoryDateGroup(string title, List<HistoryCardItem> items)
+    {
+        Title = title;
+        Items = items;
+    }
+
+    public string Title { get; }
+    public List<HistoryCardItem> Items { get; }
+    public string CountText => Items.Count.ToString(CultureInfo.InvariantCulture) + " 张";
+}
+
 public sealed class HistoryCardItem : INotifyPropertyChanged
 
 
@@ -207,121 +221,46 @@ public sealed class HistoryCardItem : INotifyPropertyChanged
 
 
     public string TimeText
-
-
-
     {
-
-
-
         get
-
-
-
         {
-
-
-
             DateTime t = Source.CapturedAt;
-
-
-
             if (t.Date == DateTime.Today) return "今天 " + t.ToString("HH:mm:ss", CultureInfo.InvariantCulture);
-
-
-
             if (t.Date == DateTime.Today.AddDays(-1)) return "昨天 " + t.ToString("HH:mm:ss", CultureInfo.InvariantCulture);
-
-
-
             return t.ToString("MM-dd HH:mm", CultureInfo.InvariantCulture);
-
-
-
         }
-
-
-
     }
 
-
-
-
-
-
+    /// <summary>卡片底部简短时间（日期分组头已标明今天/昨天，卡片内只留时分更干净）。</summary>
+    public string ShortTimeText
+    {
+        get
+        {
+            DateTime t = Source.CapturedAt;
+            if (t.Date == DateTime.Today || t.Date == DateTime.Today.AddDays(-1))
+                return t.ToString("HH:mm", CultureInfo.InvariantCulture);
+            return t.ToString("MM-dd HH:mm", CultureInfo.InvariantCulture);
+        }
+    }
 
     public string SizeText => Source.Width + "×" + Source.Height;
 
-
-
-
-
-
-
     public string SourceText => Source.SourceDisplayName;
 
+    public bool IsSticker => Source.Source == CaptureHistorySource.Sticker;
 
+    public bool HasSummary => !string.IsNullOrWhiteSpace(Source.Text);
 
-
-
-
-
-    /// <summary>
-
-
-
-    /// 卡片第三行：可搜文本摘要。只取首行（一行宽、末尾由 XAML 省略号截断，命中位置在行外时
-
-
-
-    /// 看不到高亮是设计稿 §06 已认下的代价）。没有文字的记录回「尚未识别」占住这一行 ——
-
-
-
-    /// 留空会让同屏卡片有的三行有的两行，网格看着就是坏的。
-
-
-
-    /// </summary>
-
-
-
+    /// <summary>卡片底部可选识别文字摘要；无文字时留空并隐藏，避免“尚未识别”刷屏。</summary>
     public string SummaryText
-
-
-
     {
-
-
-
         get
-
-
-
         {
-
-
-
             string text = Source.Text ?? "";
-
-
-
-            if (string.IsNullOrWhiteSpace(text)) return "尚未识别";
-
-
-
+            if (string.IsNullOrWhiteSpace(text)) return "";
             int cut = text.IndexOfAny(LineBreakChars);
-
-
-
             return (cut >= 0 ? text.Substring(0, cut) : text).Trim();
-
-
-
         }
-
-
-
     }
 
 
@@ -407,17 +346,10 @@ public sealed class HistoryCardItem : INotifyPropertyChanged
 
 
         Raise(nameof(SizeText));
-
-
-
         Raise(nameof(SummaryText));
-
-
-
+        Raise(nameof(HasSummary));
         Raise(nameof(SourceText));
-
-
-
+        Raise(nameof(IsSticker));
     }
 
 
@@ -566,11 +498,21 @@ public partial class CaptureHistoryWindow : Window
 
 
 
-    /// <summary>当前筛选后展示的记录，绑到 ItemsControl。</summary>
+    /// <summary>响应式卡片宽度：随画廊可用宽度自动平分列宽，避免右侧留出大块空白。</summary>
+    public static readonly StyledProperty<double> CardWidthProperty =
+        AvaloniaProperty.Register<CaptureHistoryWindow, double>(nameof(CardWidth), 206.0);
 
+    public double CardWidth
+    {
+        get => GetValue(CardWidthProperty);
+        set => SetValue(CardWidthProperty, value);
+    }
 
-
+    /// <summary>当前筛选后展示的记录（平铺顺序，供查看器翻页与键盘导航使用）。</summary>
     private readonly ObservableCollection<HistoryCardItem> _visibleItems = new ObservableCollection<HistoryCardItem>();
+
+    /// <summary>按日期分组后的展示列表，绑到外层 ItemsHistory。</summary>
+    private readonly ObservableCollection<HistoryDateGroup> _visibleGroups = new ObservableCollection<HistoryDateGroup>();
 
 
 
@@ -714,24 +656,12 @@ public partial class CaptureHistoryWindow : Window
 
 
 
-        ItemsHistory.ItemsSource = _visibleItems;
-
-
-
-        // 网格水平对齐自适应（2026-09-10 迭代 5）：内容距铺满不到一列宽 → 居中（零头对称分摊）；
-        // 差得多（如搜索只剩一两张）→ 贴左，单张卡片悬在窗口正中很怪。垂直固定顶对齐（XAML）。
-        // 三处触发覆盖缩放窗口 / 滚动条增减 / 条目增减；只写枚举且有差值守卫，无布局循环。
-        ScrollCards.SizeChanged += (_, _) => UpdateGridHorizontalAlignment();
-
-        ScrollCards.ScrollChanged += (_, _) => UpdateGridHorizontalAlignment();
-
-        ItemsHistory.LayoutUpdated += (_, _) => UpdateGridHorizontalAlignment();
-
-
-
-
-
-
+        ItemsHistory.ItemsSource = _visibleGroups;
+        ScrollCards.SizeChanged += (_, _) => UpdateResponsiveCardWidth();
+        ScrollCards.PropertyChanged += (_, ev) =>
+        {
+            if (ev.Property == ScrollViewer.ViewportProperty) UpdateResponsiveCardWidth();
+        };
 
         RadFilterAll.IsCheckedChanged += OnFilterChanged;
 
@@ -1906,46 +1836,73 @@ public partial class CaptureHistoryWindow : Window
 
 
         if (!same || termChanged)
-
-
-
         {
-
-
-
             double keepOffset = ScrollCards.Offset.Y;
-
-
-
             _visibleItems.Clear();
-
-
-
+        _visibleGroups.Clear();
             foreach (HistoryCardItem card in next) _visibleItems.Add(card);
+            RebuildVisibleGroups(next);
             if (next.Count > 0)
             {
                 string? firstPath = CaptureHistoryStore.ResolveExistingImagePath(next[0].Source.Id);
                 HistoryImageViewerWindow.PreloadBoxes(firstPath);
             }
-
-
-
             RestoreScrollOffset(keepOffset);
-
-
-
         }
 
-
-
-
-
-
-
+        UpdateFilterCounts();
         UpdateEmptyState();
+    }
 
+    private void RebuildVisibleGroups(List<HistoryCardItem> items)
+    {
+        _visibleGroups.Clear();
+        if (items.Count == 0) return;
 
+        DateTime today = DateTime.Today;
+        DateTime yesterday = today.AddDays(-1);
+        DateTime weekAgo = today.AddDays(-7);
 
+        string currentTitle = "";
+        List<HistoryCardItem>? currentList = null;
+
+        for (int i = 0; i < items.Count; i++)
+        {
+            DateTime d = items[i].Source.CapturedAt.Date;
+            string title = d == today ? "今天"
+                : d == yesterday ? "昨天"
+                : d >= weekAgo ? "近 7 天"
+                : "更早";
+
+            if (currentList == null || !string.Equals(title, currentTitle, StringComparison.Ordinal))
+            {
+                currentTitle = title;
+                currentList = new List<HistoryCardItem>();
+                _visibleGroups.Add(new HistoryDateGroup(title, currentList));
+            }
+            currentList.Add(items[i]);
+        }
+    }
+
+    private void UpdateFilterCounts()
+    {
+        int all = 0, capture = 0, sticker = 0, longScroll = 0;
+        for (int i = 0; i < _allItems.Count; i++)
+        {
+            var src = _allItems[i].Source;
+            if (!_query.Matches(src)) continue;
+            all++;
+            switch (src.Source)
+            {
+                case CaptureHistorySource.Sticker: sticker++; break;
+                case CaptureHistorySource.LongScroll: longScroll++; break;
+                default: capture++; break;
+            }
+        }
+        if (RadFilterAll != null) RadFilterAll.Content = all > 0 ? $"全部 {all}" : "全部";
+        if (RadFilterCapture != null) RadFilterCapture.Content = capture > 0 ? $"截图 {capture}" : "截图";
+        if (RadFilterSticker != null) RadFilterSticker.Content = sticker > 0 ? $"贴图 {sticker}" : "贴图";
+        if (RadFilterLong != null) RadFilterLong.Content = longScroll > 0 ? $"长截图 {longScroll}" : "长截图";
     }
 
 
@@ -1953,6 +1910,31 @@ public partial class CaptureHistoryWindow : Window
 
 
 
+
+    private void UpdateResponsiveCardWidth()
+    {
+        try
+        {
+            double viewport = ScrollCards.Viewport.Width;
+            if (viewport <= 1) viewport = ScrollCards.Bounds.Width;
+            if (viewport <= 1) return;
+
+            // ItemsHistory 左边距 20、右边距 8，每张卡片自带右边距 12（末列卡片也带 12，视觉右边距 = 12 + 8 = 20 与左对齐）。
+            // WrapPanel 实际可用宽 = viewport - 28（留 2px 防 DPI 亚像素折行），n 列总宽 = n * (cardW + 12) <= wrapW。
+            const double gap = 12.0;
+            const double minSlotWidth = 204.0; // 192 卡片 + 12 右距
+            double wrapW = viewport - 20.0 - 8.0 - 2.0;
+            if (wrapW < minSlotWidth) return;
+
+            int cols = Math.Max(2, (int)Math.Floor(wrapW / minSlotWidth));
+            double next = Math.Floor(wrapW / cols) - gap;
+            next = Math.Clamp(next, 168.0, 340.0);
+
+            if (Math.Abs(CardWidth - next) >= 1.0)
+                CardWidth = next;
+        }
+        catch { }
+    }
 
     // -------------------- 网格自适应对齐 --------------------
     // （2026-09-10 同日迭代 5）水平对齐二态自适应：贴左 ↔ 居中。判据是"内容距铺满内容区还差多少"：
@@ -3162,13 +3144,8 @@ public partial class CaptureHistoryWindow : Window
 
 
         try
-
-
-
         {
-
-
-
+            if (e.Source is Visual srcVisual && srcVisual.FindAncestorOfType<Button>() != null) return;
             if (sender is not Control ctrl || ctrl.DataContext is not HistoryCardItem item) return;
 
 
@@ -3320,7 +3297,7 @@ public partial class CaptureHistoryWindow : Window
 
             // 详情栏默认收起，点选卡片后才展开（2026-09-10 需求：打开历史不再常驻右侧详情栏）。
             // 收起时 PnlDetailCounts / TxtDetailPlaceholder 一并隐藏——命中数在底部状态栏仍可见。
-            GridMain.ColumnDefinitions = new ColumnDefinitions(has ? "*,1,300" : "*,0,0");
+            GridMain.ColumnDefinitions = new ColumnDefinitions(has ? "*,1,316" : "*,0,0");
             SepDetail.IsVisible = has;
             PnlDetail.IsVisible = has;
 
@@ -3399,89 +3376,30 @@ public partial class CaptureHistoryWindow : Window
 
 
             TxtDetailTime.Text = src.CapturedAt.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
-
-
-
             TxtDetailSize.Text = src.Width + " × " + src.Height + " px";
-
-
-
             TxtDetailSource.Text = src.SourceDisplayName;
-
-
-
             TxtDetailBytes.Text = FormatBytes(src.FileBytes);
-
-
-
-
-
-
+            if (TxtDetailPreviewBadge != null) TxtDetailPreviewBadge.Text = src.Width + " × " + src.Height + " · PNG";
+            if (TxtDetailFileName != null) TxtDetailFileName.Text = string.IsNullOrWhiteSpace(src.FileName) ? src.Id + ".png" : src.FileName;
 
             RowDetailPath.IsVisible = !string.IsNullOrWhiteSpace(src.SavedPath);
-
-
-
             TxtDetailPath.Text = src.SavedPath;
 
-
-
-
-
-
-
             string ocrText = (src.Text ?? "").Trim();
-
-
-
             TxtDetailText.IsVisible = ocrText.Length > 0;
-
-
+            if (BtnCopyDetailText != null) BtnCopyDetailText.IsVisible = ocrText.Length > 0;
 
             if (ocrText.Length > 0)
-
-
-
             {
-
-
-
                 TxtDetailTextMeta.Text = ocrText.Length + " 字";
-
-
-
                 TxtDetailText.Text = ocrText;
-
-
-
                 ApplyHighlight(TxtDetailText, ocrText);
-
-
-
             }
-
-
-
             else
-
-
-
             {
-
-
-
-                TxtDetailTextMeta.Text = "尚未识别";
-
-
-
+                TxtDetailTextMeta.Text = "无文字";
                 TxtDetailText.Text = "";
-
-
-
                 TxtDetailText.Inlines = null;
-
-
-
             }
 
 
@@ -3883,26 +3801,46 @@ public partial class CaptureHistoryWindow : Window
 
 
             long bytes = 0;
-
-
-
             for (int i = 0; i < _allItems.Count; i++) bytes += _allItems[i].Source.FileBytes;
 
+            var settings = AppSettings.Current;
+            int maxCount = AppSettings.NormalizeCaptureHistoryMaxCount(settings.CaptureHistoryMaxCount);
+            int maxMb = AppSettings.NormalizeCaptureHistoryMaxMegabytes(settings.CaptureHistoryMaxMegabytes);
+            bool unlimited = maxCount <= 0 && maxMb <= 0;
 
+            if (TxtTitleDirHint != null)
+            {
+                string customDir = (settings.CaptureHistoryDirectory ?? "").Trim();
+                TxtTitleDirHint.Text = string.IsNullOrWhiteSpace(customDir) ? "" : CaptureHistoryStore.HistoryDirectory;
+            }
 
-            TxtStatusUsage.Text = "占用 " + FormatBytes(bytes);
+            if (unlimited)
+            {
+                TxtStatusUsage.Text = "占用 " + FormatBytes(bytes);
+                if (PnlStatusQuotaBar != null) PnlStatusQuotaBar.IsVisible = false;
+                if (BadgeStatusUnlimited != null) BadgeStatusUnlimited.IsVisible = true;
+            }
+            else if (maxMb > 0)
+            {
+                TxtStatusUsage.Text = "占用 " + FormatBytes(bytes) + " / " + maxMb + " MB";
+                if (BadgeStatusUnlimited != null) BadgeStatusUnlimited.IsVisible = false;
+                if (PnlStatusQuotaBar != null && BarStatusQuotaFill != null)
+                {
+                    PnlStatusQuotaBar.IsVisible = true;
+                    double ratio = bytes <= 0 ? 0 : (double)bytes / ((long)maxMb * 1024L * 1024L);
+                    BarStatusQuotaFill.Width = bytes <= 0 ? 0 : Math.Clamp(ratio, 0.05, 1.0) * 72.0;
+                }
+            }
+            else
+            {
+                TxtStatusUsage.Text = "占用 " + FormatBytes(bytes) + " · 上限 " + maxCount + " 张";
+                if (PnlStatusQuotaBar != null) PnlStatusQuotaBar.IsVisible = false;
+                if (BadgeStatusUnlimited != null) BadgeStatusUnlimited.IsVisible = false;
+            }
 
-
-
-
-
-
-
-            TxtStatusHint.Text = searching ? "Enter 跳到下一个命中 · Esc 清空搜索"
-
-
-
-                : (_selected == null ? "" : "已选择 1 张");
+            TxtStatusHint.Text = searching
+                ? "Enter 跳到下一个命中 · Esc 清空搜索"
+                : "双击查看大图 · Enter 复制 · Del 删除 · Esc 关闭";
 
 
 
@@ -4611,6 +4549,73 @@ public partial class CaptureHistoryWindow : Window
 
 
     private void OnCtxOpenLocationClick(object? sender, RoutedEventArgs e) { SelectFromMenu(sender); OpenLocationCurrent(); }
+
+    private void OnDetailOpenLocationClick(object? sender, RoutedEventArgs e) => OpenLocationCurrent();
+
+    private void OnCloseDetailClick(object? sender, RoutedEventArgs e) => SelectItem(null);
+
+    private void OnOpenHistoryDirClick(object? sender, RoutedEventArgs e)
+    {
+        try
+        {
+            string dir = CaptureHistoryStore.HistoryDirectory;
+            if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
+            Process.Start(new ProcessStartInfo("explorer.exe", "\"" + dir + "\"") { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("CaptureHistoryWindow.OnOpenHistoryDirClick 失败：" + ex.Message);
+            ShowToast("打开目录失败");
+        }
+    }
+
+    private async void OnCopyDetailTextClick(object? sender, RoutedEventArgs e)
+    {
+        string text = (_selected?.Source.Text ?? "").Trim();
+        if (string.IsNullOrEmpty(text)) return;
+        try
+        {
+            if (Clipboard != null)
+            {
+                await Clipboard.SetTextAsync(text);
+                ShowToast("已复制识别文字");
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("CaptureHistoryWindow.OnCopyDetailTextClick 失败：" + ex.Message);
+        }
+    }
+
+    private void OnCardQuickCopyClick(object? sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        if (sender is Control c && c.DataContext is HistoryCardItem item)
+        {
+            SelectItem(item);
+            CopyCurrent();
+        }
+    }
+
+    private void OnCardQuickStickerClick(object? sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        if (sender is Control c && c.DataContext is HistoryCardItem item)
+        {
+            SelectItem(item);
+            StickerCurrent();
+        }
+    }
+
+    private void OnCardQuickDeleteClick(object? sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        if (sender is Control c && c.DataContext is HistoryCardItem item)
+        {
+            SelectItem(item);
+            DeleteCurrent();
+        }
+    }
 
 
 
@@ -5519,6 +5524,7 @@ public partial class CaptureHistoryWindow : Window
 
 
         _visibleItems.Clear();
+        _visibleGroups.Clear();
 
 
 

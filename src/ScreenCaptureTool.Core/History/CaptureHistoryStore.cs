@@ -58,8 +58,14 @@ namespace ScreenCaptureTool.Core.History
         /// <summary>是否已从索引文件加载过（懒加载）。</summary>
         private static bool _loaded;
 
+        /// <summary>当前已加载索引对应的历史根目录（用于检测用户切换自定义目录后自动重载）。</summary>
+        private static string? _loadedDirectory;
+
         /// <summary>本进程是否已把子目录化之前平铺在根目录的图片搬进类型子目录（一次性）。</summary>
         private static bool _layoutMigrated;
+
+        private static string? _cachedConfiguredDir;
+        private static string? _cachedResolvedDir;
 
         /// <summary>内存索引，按时间**升序**（最旧在前，裁剪从头删）。</summary>
         private static readonly List<CaptureHistoryItem> _items = new List<CaptureHistoryItem>();
@@ -84,10 +90,201 @@ namespace ScreenCaptureTool.Core.History
 
         // -------------------- 路径 --------------------
 
-        /// <summary>历史根目录（<c>%APPDATA%/yuSnip/history</c>）。</summary>
+        /// <summary>历史根目录（留空配置时为 <c>%APPDATA%/yuSnip/history</c>，否则为用户自定义目录）。</summary>
         public static string HistoryDirectory
         {
-            get { return Path.Combine(AppSettings.SettingsDirectory, "history"); }
+            get
+            {
+                string configured = (AppSettings.Current?.CaptureHistoryDirectory ?? "").Trim();
+                if (string.IsNullOrEmpty(configured))
+                    return AppSettings.DefaultCaptureHistoryDirectory;
+
+                if (string.Equals(_cachedConfiguredDir, configured, StringComparison.Ordinal)
+                    && !string.IsNullOrEmpty(_cachedResolvedDir))
+                {
+                    return _cachedResolvedDir!;
+                }
+
+                string resolved = AppSettings.ResolveCaptureHistoryDirectory(configured);
+                if (!string.Equals(resolved, AppSettings.DefaultCaptureHistoryDirectory, StringComparison.OrdinalIgnoreCase)
+                    && !CanUseHistoryDirectory(resolved))
+                {
+                    AppLogger.Warn("CaptureHistoryStore: 自定义历史目录不可用，已回退默认目录：" + resolved);
+                    resolved = AppSettings.DefaultCaptureHistoryDirectory;
+                }
+
+                _cachedConfiguredDir = configured;
+                _cachedResolvedDir = resolved;
+                return resolved;
+            }
+        }
+
+        /// <summary>清空自定义目录解析缓存并强制下次读取时重新加载索引（切换目录后调用）。</summary>
+        public static void InvalidateDirectoryCache()
+        {
+            lock (_lock)
+            {
+                _cachedConfiguredDir = null;
+                _cachedResolvedDir = null;
+                _loaded = false;
+                _loadedDirectory = null;
+                _layoutMigrated = false;
+                _items.Clear();
+            }
+        }
+
+        private static bool CanUseHistoryDirectory(string dir)
+        {
+            try
+            {
+                if (string.IsNullOrWhiteSpace(dir)) return false;
+                string? root = Path.GetPathRoot(dir);
+                if (string.IsNullOrWhiteSpace(root) || !Directory.Exists(root)) return false;
+                if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
+                return Directory.Exists(dir);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        /// <summary>将内部索引文件或辅助子目录设为 Windows 隐藏属性（不影响读写、移动与删除）。</summary>
+        public static void TrySetHidden(string? path)
+        {
+            if (string.IsNullOrWhiteSpace(path)) return;
+            try
+            {
+                if (Directory.Exists(path) || File.Exists(path))
+                {
+                    FileAttributes attrs = File.GetAttributes(path);
+                    if ((attrs & FileAttributes.Hidden) == 0)
+                        File.SetAttributes(path, attrs | FileAttributes.Hidden);
+                }
+            }
+            catch { }
+        }
+
+        /// <summary>确保历史根目录下的所有内部索引与辅助目录都标为隐藏，仅保留「截图/贴图/长截图」可见。</summary>
+        public static void EnsureInternalMetadataHidden(string? historyDir = null)
+        {
+            string root = string.IsNullOrWhiteSpace(historyDir) ? HistoryDirectory : historyDir!;
+            TrySetHidden(Path.Combine(root, "index.ini"));
+            TrySetHidden(Path.Combine(root, "thumbs"));
+            TrySetHidden(Path.Combine(root, "clean"));
+            TrySetHidden(Path.Combine(root, "ocr"));
+            TrySetHidden(Path.Combine(root, "贴图存档"));
+            TrySetHidden(Path.Combine(root, "active_stickers_session.json"));
+            TrySetHidden(Path.Combine(root, "ocr_tried.txt"));
+        }
+
+        /// <summary>
+        /// 将历史目录从 <paramref name="oldDir"/> 迁移到 <paramref name="newDir"/>（按现有目录结构原样搬移）。
+        /// 目标处已存在同名文件时跳过以避免覆盖；迁移完成后刷新内部缓存并保持元数据隐藏属性。
+        /// </summary>
+        public static (int MovedFiles, int FailedFiles) MigrateDirectory(string oldDir, string newDir)
+        {
+            int moved = 0;
+            int failed = 0;
+            if (string.IsNullOrWhiteSpace(oldDir) || string.IsNullOrWhiteSpace(newDir))
+                return (0, 0);
+
+            string srcRoot = Path.GetFullPath(oldDir);
+            string dstRoot = Path.GetFullPath(newDir);
+            if (string.Equals(srcRoot, dstRoot, StringComparison.OrdinalIgnoreCase))
+                return (0, 0);
+
+            lock (_lock)
+            {
+                try
+                {
+                    if (!Directory.Exists(srcRoot)) return (0, 0);
+                    Directory.CreateDirectory(dstRoot);
+
+                    string[] subdirs = { SubdirScreenshots, SubdirLong, SubdirSticker, "thumbs", "clean", "ocr", "贴图存档" };
+                    foreach (string sub in subdirs)
+                    {
+                        string srcSub = Path.Combine(srcRoot, sub);
+                        if (!Directory.Exists(srcSub)) continue;
+                        string dstSub = Path.Combine(dstRoot, sub);
+                        MoveDirectoryTree(srcSub, dstSub, ref moved, ref failed);
+                    }
+
+                    string[] rootFiles = { "index.ini", "active_stickers_session.json", "ocr_tried.txt" };
+                    foreach (string name in rootFiles)
+                    {
+                        string srcFile = Path.Combine(srcRoot, name);
+                        if (!File.Exists(srcFile)) continue;
+                        string dstFile = Path.Combine(dstRoot, name);
+                        MoveFileSafe(srcFile, dstFile, overwrite: false, ref moved, ref failed);
+                    }
+
+                    EnsureInternalMetadataHidden(dstRoot);
+                }
+                catch (Exception ex)
+                {
+                    AppLogger.Warn("CaptureHistoryStore.MigrateDirectory 失败：" + ex.Message);
+                    failed++;
+                }
+                finally
+                {
+                    _cachedConfiguredDir = null;
+                    _cachedResolvedDir = null;
+                    _loaded = false;
+                    _loadedDirectory = null;
+                    _layoutMigrated = false;
+                    _items.Clear();
+                }
+            }
+
+            AppLogger.Info($"CaptureHistoryStore: 历史目录迁移完成 {srcRoot} -> {dstRoot}（成功 {moved}，跳过/失败 {failed}）");
+            return (moved, failed);
+        }
+
+        private static void MoveDirectoryTree(string srcDir, string dstDir, ref int moved, ref int failed)
+        {
+            Directory.CreateDirectory(dstDir);
+            foreach (string file in Directory.GetFiles(srcDir))
+            {
+                string dstFile = Path.Combine(dstDir, Path.GetFileName(file));
+                MoveFileSafe(file, dstFile, overwrite: false, ref moved, ref failed);
+            }
+            foreach (string sub in Directory.GetDirectories(srcDir))
+            {
+                string dstSub = Path.Combine(dstDir, Path.GetFileName(sub));
+                MoveDirectoryTree(sub, dstSub, ref moved, ref failed);
+            }
+            try
+            {
+                if (Directory.GetFileSystemEntries(srcDir).Length == 0)
+                    Directory.Delete(srcDir, false);
+            }
+            catch { }
+        }
+
+        private static void MoveFileSafe(string srcFile, string dstFile, bool overwrite, ref int moved, ref int failed)
+        {
+            try
+            {
+                if (!overwrite && File.Exists(dstFile)) return;
+                EnsureParentDirectory(dstFile);
+                try
+                {
+                    File.Move(srcFile, dstFile, overwrite);
+                }
+                catch (IOException)
+                {
+                    // 跨盘符移动时兜底：复制后删源
+                    File.Copy(srcFile, dstFile, overwrite);
+                    File.Delete(srcFile);
+                }
+                moved++;
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Warn("CaptureHistoryStore.MoveFileSafe 失败 " + srcFile + "：" + ex.Message);
+                failed++;
+            }
         }
 
         /// <summary>缩略图子目录（其下再按来源分层）。</summary>
@@ -154,10 +351,30 @@ namespace ScreenCaptureTool.Core.History
             }
         }
 
-        /// <summary>指定记录全图 PNG 的**写入**路径（按来源派生类型子目录）。读取请用 <see cref="ResolveExistingImagePath"/>。</summary>
-        public static string GetFullImagePath(string id, CaptureHistorySource source)
+        /// <summary>指定记录全图 PNG 的**写入**路径（按来源派生类型子目录；若提供自定义文件名则采用自定义名）。读取请用 <see cref="ResolveExistingImagePath"/>。</summary>
+        public static string GetFullImagePath(string id, CaptureHistorySource source, string? fileName = null)
         {
-            return Path.Combine(HistoryDirectory, SubdirOf(source), (id ?? "") + ".png");
+            string actualName = string.IsNullOrWhiteSpace(fileName) ? (id ?? "") + ".png" : fileName!;
+            return Path.Combine(HistoryDirectory, SubdirOf(source), actualName);
+        }
+
+        /// <summary>按自定义文件名模板在对应类型子目录内分配不撞名的 PNG 文件名（返回空串表示沿用默认 ID 命名）。</summary>
+        private static string ResolveCustomFileName(string id, CaptureHistorySource source, DateTime capturedAt, string? template)
+        {
+            string baseName = AppSettings.FormatHistoryFileNameBase(template, capturedAt, SubdirOf(source));
+            if (string.IsNullOrEmpty(baseName)) return "";
+
+            string dir = Path.Combine(HistoryDirectory, SubdirOf(source));
+            string candidate = baseName + ".png";
+            if (!File.Exists(Path.Combine(dir, candidate))) return candidate;
+
+            for (int i = 1; i < 1000; i++)
+            {
+                string numbered = baseName + "_" + i.ToString(CultureInfo.InvariantCulture) + ".png";
+                if (!File.Exists(Path.Combine(dir, numbered))) return numbered;
+            }
+
+            return baseName + "_" + id + ".png";
         }
 
         /// <summary>指定记录缩略图的**写入**路径。读取请用 <see cref="ResolveExistingThumbPath"/>。</summary>
@@ -176,7 +393,46 @@ namespace ScreenCaptureTool.Core.History
         /// </summary>
         public static string? ResolveExistingImagePath(string id)
         {
+            if (string.IsNullOrWhiteSpace(id)) return null;
+            string? customFileName = null;
+            CaptureHistorySource customSource = CaptureHistorySource.Save;
+            lock (_lock)
+            {
+                EnsureLoadedNoLock();
+                for (int i = 0; i < _items.Count; i++)
+                {
+                    if (string.Equals(_items[i].Id, id, StringComparison.Ordinal))
+                    {
+                        if (!string.IsNullOrWhiteSpace(_items[i].FileName))
+                        {
+                            customFileName = _items[i].FileName;
+                            customSource = _items[i].Source;
+                        }
+                        break;
+                    }
+                }
+            }
+            if (!string.IsNullOrWhiteSpace(customFileName))
+            {
+                string primary = Path.Combine(HistoryDirectory, SubdirOf(customSource), customFileName!);
+                if (File.Exists(primary)) return primary;
+                string? fallback = FirstExisting(CandidatePathsByName(HistoryDirectory, customFileName!));
+                if (fallback != null) return fallback;
+            }
             return FirstExisting(FullImageCandidates(id));
+        }
+
+        /// <summary>锁内快速解析已有条目的全图路径（优先匹配自定义文件名，再回退旧版 {id}.png）。</summary>
+        private static string? ResolveExistingImagePathNoLock(CaptureHistoryItem item)
+        {
+            if (!string.IsNullOrWhiteSpace(item.FileName))
+            {
+                string primary = Path.Combine(HistoryDirectory, SubdirOf(item.Source), item.FileName);
+                if (File.Exists(primary)) return primary;
+                string? fallback = FirstExisting(CandidatePathsByName(HistoryDirectory, item.FileName));
+                if (fallback != null) return fallback;
+            }
+            return FirstExisting(FullImageCandidates(item.Id));
         }
 
         /// <summary>找一条记录已存在的缩略图路径，没有则返回 null（历史窗口据此退化为占位图）。</summary>
@@ -222,6 +478,7 @@ namespace ScreenCaptureTool.Core.History
             {
                 string dir = CleanDirectory;
                 if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
+                TrySetHidden(dir);
                 string path = Path.Combine(dir, id + ".png");
                 string tmp = path + ".tmp";
                 cleanBitmap.Save(tmp, ImageFormat.Png);
@@ -250,10 +507,15 @@ namespace ScreenCaptureTool.Core.History
         private static IEnumerable<string> CandidatePaths(string root, string id, string extension)
         {
             string name = (id ?? "") + extension;
-            yield return Path.Combine(root, SubdirScreenshots, name);
-            yield return Path.Combine(root, SubdirLong, name);
-            yield return Path.Combine(root, SubdirSticker, name);
-            yield return Path.Combine(root, name); // 旧布局：直接平铺在根目录
+            return CandidatePathsByName(root, name);
+        }
+
+        private static IEnumerable<string> CandidatePathsByName(string root, string fileName)
+        {
+            yield return Path.Combine(root, SubdirScreenshots, fileName);
+            yield return Path.Combine(root, SubdirLong, fileName);
+            yield return Path.Combine(root, SubdirSticker, fileName);
+            yield return Path.Combine(root, fileName); // 旧布局：直接平铺在根目录
         }
 
         private static string? FirstExisting(IEnumerable<string> candidates)
@@ -303,8 +565,8 @@ namespace ScreenCaptureTool.Core.History
                 {
                     CaptureHistoryItem it = _items[i];
                     // 用户手工清理过历史目录：索引自愈，去掉这条僵尸记录。
-                    // 判存必须走多候选回退（见 ResolveExistingImagePath），单一路径判断会在这里误删记录。
-                    if (ResolveExistingImagePath(it.Id) == null)
+                    // 判存必须走多候选回退（见 ResolveExistingImagePathNoLock），单一路径判断会在这里误删记录。
+                    if (ResolveExistingImagePathNoLock(it) == null)
                     {
                         _items.RemoveAt(i);
                         needRewrite = true;
@@ -328,7 +590,17 @@ namespace ScreenCaptureTool.Core.History
         {
             if (settings == null) return false;
             string mode = AppSettings.NormalizeCaptureHistoryMode(settings.CaptureHistoryMode);
-            return string.Equals(mode, "On", StringComparison.Ordinal);
+            if (!string.Equals(mode, "On", StringComparison.Ordinal)) return false;
+
+            switch (source)
+            {
+                case CaptureHistorySource.Sticker:
+                    return settings.CaptureHistoryIncludeStickers;
+                case CaptureHistorySource.LongScroll:
+                    return settings.CaptureHistoryIncludeLongScroll;
+                default:
+                    return settings.CaptureHistoryIncludeScreenshots;
+            }
         }
 
         // -------------------- 录入 --------------------
@@ -376,15 +648,17 @@ namespace ScreenCaptureTool.Core.History
                 }
 
                 int maxCount = AppSettings.NormalizeCaptureHistoryMaxCount(settings.CaptureHistoryMaxCount);
-                long maxBytes = (long)AppSettings.NormalizeCaptureHistoryMaxMegabytes(settings.CaptureHistoryMaxMegabytes) * 1024L * 1024L;
+                int maxMb = AppSettings.NormalizeCaptureHistoryMaxMegabytes(settings.CaptureHistoryMaxMegabytes);
+                long maxBytes = maxMb > 0 ? (long)maxMb * 1024L * 1024L : 0L;
                 string pathCopy = savedPath ?? "";
                 string textCopy = ClampText(text);
+                string fileNameTemplate = settings.CaptureHistoryFileNameTemplate ?? "";
 
                 Task.Run(() =>
                 {
                     try
                     {
-                        WriteEntry(clone, id, source, pathCopy, w, h, maxCount, maxBytes, textCopy);
+                        WriteEntry(clone, id, source, pathCopy, w, h, maxCount, maxBytes, textCopy, fileNameTemplate);
                     }
                     catch (Exception ex)
                     {
@@ -422,15 +696,19 @@ namespace ScreenCaptureTool.Core.History
 
                 string id = NextId();
                 int maxCount = AppSettings.NormalizeCaptureHistoryMaxCount(settings.CaptureHistoryMaxCount);
-                long maxBytes = (long)AppSettings.NormalizeCaptureHistoryMaxMegabytes(settings.CaptureHistoryMaxMegabytes) * 1024L * 1024L;
+                int maxMb = AppSettings.NormalizeCaptureHistoryMaxMegabytes(settings.CaptureHistoryMaxMegabytes);
+                long maxBytes = maxMb > 0 ? (long)maxMb * 1024L * 1024L : 0L;
                 string src = sourcePath!;
+                string fileNameTemplate = settings.CaptureHistoryFileNameTemplate ?? "";
 
                 Task.Run(() =>
                 {
                     try
                     {
                         EnsureDirectories();
-                        string dest = GetFullImagePath(id, source);
+                        DateTime now = DateTime.Now;
+                        string customFileName = ResolveCustomFileName(id, source, now, fileNameTemplate);
+                        string dest = GetFullImagePath(id, source, customFileName);
                         // File.Copy 与 GDI+ 的 Save 都不会自建目录，父目录必须显式保证
                         EnsureParentDirectory(dest);
                         File.Copy(src, dest, true);
@@ -443,6 +721,7 @@ namespace ScreenCaptureTool.Core.History
                             h = img.Height;
                             string thumbPath = GetThumbPath(id, source);
                             EnsureParentDirectory(thumbPath);
+                            TrySetHidden(ThumbDirectory);
                             SaveThumbnail(img, thumbPath);
                         }
                         catch (Exception ex)
@@ -457,12 +736,13 @@ namespace ScreenCaptureTool.Core.History
                         var item = new CaptureHistoryItem
                         {
                             Id = id,
-                            CapturedAt = DateTime.Now,
+                            CapturedAt = now,
                             Width = w,
                             Height = h,
                             Source = source,
                             SavedPath = src,
                             FileBytes = bytes,
+                            FileName = customFileName,
                         };
 
                         lock (_lock)
@@ -547,6 +827,7 @@ namespace ScreenCaptureTool.Core.History
                     try
                     {
                         EnsureParentDirectory(destThumb);
+                        TrySetHidden(ThumbDirectory);
                         string tmpThumb = destThumb + ".tmp";
                         SaveThumbnail(clone, tmpThumb);
                         File.Move(tmpThumb, destThumb, overwrite: true);
@@ -710,6 +991,7 @@ namespace ScreenCaptureTool.Core.History
                 };
                 string path = GetOcrBoxPath(id);
                 EnsureParentDirectory(path);
+                TrySetHidden(OcrBoxDirectory);
                 string tmp = path + ".tmp";
                 File.WriteAllText(tmp, JsonSerializer.Serialize(file, OcrBoxJsonContext.Default.OcrBoxFile));
                 File.Move(tmp, path, true);
@@ -808,11 +1090,13 @@ namespace ScreenCaptureTool.Core.History
 
         /// <summary>后台线程：编码全图 PNG 与缩略图、写索引、按双闸裁剪。<c>text</c> 已由调用侧 ClampText 截断。</summary>
         private static void WriteEntry(Bitmap image, string id, CaptureHistorySource source, string savedPath,
-            int width, int height, int maxCount, long maxBytes, string text)
+            int width, int height, int maxCount, long maxBytes, string text, string fileNameTemplate)
         {
             EnsureDirectories();
 
-            string pngPath = GetFullImagePath(id, source);
+            DateTime now = DateTime.Now;
+            string customFileName = ResolveCustomFileName(id, source, now, fileNameTemplate);
+            string pngPath = GetFullImagePath(id, source, customFileName);
             EnsureParentDirectory(pngPath);
             image.Save(pngPath, ImageFormat.Png);
 
@@ -820,6 +1104,7 @@ namespace ScreenCaptureTool.Core.History
             {
                 string thumbPath = GetThumbPath(id, source);
                 EnsureParentDirectory(thumbPath);
+                TrySetHidden(ThumbDirectory);
                 SaveThumbnail(image, thumbPath);
             }
             catch (Exception ex) { AppLogger.Warn("CaptureHistoryStore: 生成缩略图失败。" + ex.Message); }
@@ -830,12 +1115,13 @@ namespace ScreenCaptureTool.Core.History
             var item = new CaptureHistoryItem
             {
                 Id = id,
-                CapturedAt = DateTime.Now,
+                CapturedAt = now,
                 Width = width,
                 Height = height,
                 Source = source,
                 SavedPath = savedPath,
                 FileBytes = bytes,
+                FileName = customFileName,
                 Text = text,
             };
 
@@ -941,16 +1227,25 @@ namespace ScreenCaptureTool.Core.History
         // -------------------- 内部：裁剪 --------------------
 
         /// <summary>
-        /// 双闸裁剪（须在 <see cref="_lock"/> 内调用）：条数或总字节任一超限就从最旧删起。
+        /// 双闸裁剪（须在 <see cref="_lock"/> 内调用）：条数（maxCount > 0）或总字节（maxBytes > 0）任一超限就从最旧删起。
+        /// 两者均为 0 时表示无上限，不执行裁剪。
         /// **保底留住最新一条**——单张图本身就超字节上限时不能把历史裁成空的。
         /// </summary>
         private static void TrimNoLock(int maxCount, long maxBytes)
         {
+            if (maxCount <= 0 && maxBytes <= 0) return;
+
             while (_items.Count > 1)
             {
-                long total = 0;
-                for (int i = 0; i < _items.Count; i++) total += _items[i].FileBytes;
-                if (_items.Count <= maxCount && total <= maxBytes) break;
+                bool countOver = maxCount > 0 && _items.Count > maxCount;
+                bool bytesOver = false;
+                if (maxBytes > 0)
+                {
+                    long total = 0;
+                    for (int i = 0; i < _items.Count; i++) total += _items[i].FileBytes;
+                    bytesOver = total > maxBytes;
+                }
+                if (!countOver && !bytesOver) break;
 
                 CaptureHistoryItem oldest = _items[0];
                 DeleteFilesNoLock(oldest);
@@ -965,6 +1260,10 @@ namespace ScreenCaptureTool.Core.History
         /// </summary>
         private static void DeleteFilesNoLock(CaptureHistoryItem item)
         {
+            if (!string.IsNullOrWhiteSpace(item.FileName))
+            {
+                foreach (string p in CandidatePathsByName(HistoryDirectory, item.FileName)) TryDeleteFile(p);
+            }
             foreach (string p in FullImageCandidates(item.Id)) TryDeleteFile(p);
             foreach (string t in ThumbCandidates(item.Id)) TryDeleteFile(t);
             // 存档必须跟着条目一起走：条目没了存档还在，"恢复上次关闭的贴图"就会恢复出
@@ -1044,10 +1343,17 @@ namespace ScreenCaptureTool.Core.History
         /// <summary>须在 <see cref="_lock"/> 内调用。读取失败按空表起算，不反复重试。</summary>
         private static void EnsureLoadedNoLock()
         {
-            if (_loaded) return;
+            string currentDir = HistoryDirectory;
+            if (_loaded && string.Equals(_loadedDirectory, currentDir, StringComparison.OrdinalIgnoreCase)) return;
+
+            _items.Clear();
             _loaded = true;
+            _loadedDirectory = currentDir;
+            _layoutMigrated = false;
+
             try
             {
+                EnsureInternalMetadataHidden(currentDir);
                 if (!File.Exists(IndexPath)) return;
                 string[] lines = File.ReadAllLines(IndexPath);
                 for (int i = 0; i < lines.Length; i++)
@@ -1057,8 +1363,8 @@ namespace ScreenCaptureTool.Core.History
                     if (line.StartsWith("#", StringComparison.Ordinal)) continue;
 
                     string[] parts = line.Split('\t');
-                    // item \t id \t unixMs \t w \t h \t source \t savedPath \t bytes [\t text]
-                    // 第 9 列 text 是 v2 才加的：只有前 8 列的旧行照样能读，按"没识别过"起算
+                    // item \t id \t unixMs \t w \t h \t source \t savedPath \t bytes [\t text [\t fileName]]
+                    // 第 9 列 text（v2）与第 10 列 fileName（v3）均为可选：旧行照样能读
                     if (parts.Length < 8) continue;
                     if (!string.Equals(parts[0], "item", StringComparison.Ordinal)) continue;
 
@@ -1080,6 +1386,8 @@ namespace ScreenCaptureTool.Core.History
                         FileBytes = bytes,
                         // 第 9 列可能不存在（v1 旧行）；读侧也夹一次，防手工编辑出的超长列污染内存表
                         Text = parts.Length > 8 ? ClampText(Unescape(parts[8])) : "",
+                        // 第 10 列可能不存在（v1/v2 旧行）；为空表示沿用 {id}.png
+                        FileName = parts.Length > 9 ? Unescape(parts[9]) : "",
                     });
                 }
                 // 索引理应已按时间升序，但手工编辑或异常写入可能乱序，统一兜一次
@@ -1098,8 +1406,8 @@ namespace ScreenCaptureTool.Core.History
             {
                 EnsureDirectories();
                 var sb = new StringBuilder();
-                sb.Append("# yuSnip capture history v2 — 截图历史索引（本机数据，不参与云同步与导出）。请勿手工编辑。\n");
-                sb.Append("# 列为 id/时间/宽高/来源/原路径/字节数；v2 新增第 9 列可搜文本（文本类贴图＝源文本，图片贴图＝OCR 识别文字，制表符与换行已转义）。\n");
+                sb.Append("# yuSnip capture history v3 — 截图历史索引（本机数据，不参与云同步与导出）。请勿手工编辑。\n");
+                sb.Append("# 列为 id/时间/宽高/来源/原路径/字节数/可搜文本(v2)/自定义文件名(v3，空为 {id}.png)。\n");
                 for (int i = 0; i < _items.Count; i++)
                 {
                     CaptureHistoryItem it = _items[i];
@@ -1111,13 +1419,15 @@ namespace ScreenCaptureTool.Core.History
                         .Append(it.Source.ToString()).Append('\t')
                         .Append(Escape(it.SavedPath)).Append('\t')
                         .Append(it.FileBytes.ToString(CultureInfo.InvariantCulture)).Append('\t')
-                        .Append(Escape(it.Text)).Append('\n');
+                        .Append(Escape(it.Text)).Append('\t')
+                        .Append(Escape(it.FileName)).Append('\n');
                 }
 
                 string tmp = IndexPath + ".tmp";
                 File.WriteAllText(tmp, sb.ToString(), new UTF8Encoding(false));
                 if (File.Exists(IndexPath)) File.Delete(IndexPath);
                 File.Move(tmp, IndexPath);
+                TrySetHidden(IndexPath);
             }
             catch (Exception ex)
             {

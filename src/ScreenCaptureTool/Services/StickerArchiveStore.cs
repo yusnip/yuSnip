@@ -197,6 +197,7 @@ public static class StickerArchiveStore
             }
             File.WriteAllBytes(tmpFile, stream.ToArray());
             File.Move(tmpFile, sessionFile, overwrite: true);
+            CaptureHistoryStore.TrySetHidden(sessionFile);
             AppLogger.Info($"StickerArchiveStore.SaveActiveSession: 已保存 {list.Count} 张活跃贴图会话");
         }
         catch (Exception ex)
@@ -258,6 +259,7 @@ public static class StickerArchiveStore
             if (archive == null || string.IsNullOrEmpty(archive.HistoryId)) return;
             string path = PathOf(archive.HistoryId);
             Directory.CreateDirectory(CaptureHistoryStore.StickerArchiveDirectory);
+            CaptureHistoryStore.TrySetHidden(CaptureHistoryStore.StickerArchiveDirectory);
 
             var stream = new MemoryStream();
             using (var w = new Utf8JsonWriter(stream))

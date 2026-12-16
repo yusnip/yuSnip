@@ -176,20 +176,37 @@ namespace ScreenCaptureTool.Core
         public string StickerRestoreSortMode = "ClosedAt";
 
         // 截图历史
+        public const int DefaultCaptureHistoryMaxCount = 200;
+        public const int DefaultCaptureHistoryMaxMegabytes = 800;
+
         /// <summary>
         /// 截图历史收集开关：Off 关闭（默认）/ On 开启。
-        /// 开启后全量留存产出图片的本机副本（含普通截图、贴图、长截图）。
-        /// 默认关闭——历史收集会往 %APPDATA% 写入图片副本，属磁盘写入行为，不擅自默认开启。
+        /// 开启后按所选收集内容（普通截图、贴图、长截图）留存产出图片的本机副本。
+        /// 默认关闭——历史收集会往磁盘写入图片副本，属磁盘写入行为，不擅自默认开启。
         /// </summary>
         public string CaptureHistoryMode = "Off";
-        /// <summary>截图历史保留条数上限（默认 200，合法区间 20~2000）。超限从最旧删起。</summary>
-        public int CaptureHistoryMaxCount = 200;
+        /// <summary>截图历史是否收集普通截图（保存与复制到剪贴板，默认开启）。</summary>
+        public bool CaptureHistoryIncludeScreenshots = true;
+        /// <summary>截图历史是否收集贴图（默认开启）。</summary>
+        public bool CaptureHistoryIncludeStickers = true;
+        /// <summary>截图历史是否收集长截图（默认开启）。</summary>
+        public bool CaptureHistoryIncludeLongScroll = true;
         /// <summary>
-        /// 截图历史保留总容量上限（MB，默认 800，合法区间 100~8000）。
-        /// 与条数上限构成**双闸**：任一超限即裁剪——仅按条数裁剪时，4K 全屏 PNG 单张 5~10MB，
-        /// 200 张最坏可达 1~2GB，对 %APPDATA% 不可接受。
+        /// 截图历史自定义保存根目录；留空时使用默认目录（%APPDATA%/yuSnip/history）。
         /// </summary>
-        public int CaptureHistoryMaxMegabytes = 800;
+        public string CaptureHistoryDirectory = "";
+        /// <summary>
+        /// 截图历史图片自定义文件名模板（不含扩展名）；留空时沿用默认内部 ID 命名。
+        /// 支持 {yyyyMMdd_HHmmss}、{yyyy}、{MM}、{dd}、{HH}、{mm}、{ss}、{fff}、{type}。
+        /// </summary>
+        public string CaptureHistoryFileNameTemplate = "";
+        /// <summary>截图历史保留条数上限（默认 200；0 表示不限条数，正数合法区间 20~100000）。超限从最旧删起。</summary>
+        public int CaptureHistoryMaxCount = DefaultCaptureHistoryMaxCount;
+        /// <summary>
+        /// 截图历史保留总容量上限（MB，默认 800；0 表示不限容量，正数合法区间 50~1048576）。
+        /// 与条数上限构成**双闸**：任一启用的上限超限即裁剪；两者均为 0 时完全无上限。
+        /// </summary>
+        public int CaptureHistoryMaxMegabytes = DefaultCaptureHistoryMaxMegabytes;
         /// <summary>截图历史记录窗口记忆宽度（默认 1000）。</summary>
         public double CaptureHistoryWindowWidth = 1000;
         /// <summary>截图历史记录窗口记忆高度（默认 680）。</summary>
@@ -1152,6 +1169,11 @@ namespace ScreenCaptureTool.Core
             lines.Add("OcrToastSeconds=" + NormalizeOcrToastSeconds(OcrToastSeconds));
             // 截图历史
             lines.Add("CaptureHistoryMode=" + NormalizeCaptureHistoryMode(CaptureHistoryMode));
+            lines.Add("CaptureHistoryIncludeScreenshots=" + CaptureHistoryIncludeScreenshots.ToString());
+            lines.Add("CaptureHistoryIncludeStickers=" + CaptureHistoryIncludeStickers.ToString());
+            lines.Add("CaptureHistoryIncludeLongScroll=" + CaptureHistoryIncludeLongScroll.ToString());
+            lines.Add("CaptureHistoryDirectory=" + (CaptureHistoryDirectory ?? ""));
+            lines.Add("CaptureHistoryFileNameTemplate=" + (CaptureHistoryFileNameTemplate ?? ""));
             lines.Add("CaptureHistoryMaxCount=" + NormalizeCaptureHistoryMaxCount(CaptureHistoryMaxCount));
             lines.Add("CaptureHistoryMaxMegabytes=" + NormalizeCaptureHistoryMaxMegabytes(CaptureHistoryMaxMegabytes));
             lines.Add("CaptureHistoryWindowWidth=" + (CaptureHistoryWindowWidth > 0 ? CaptureHistoryWindowWidth : 1000).ToString(System.Globalization.CultureInfo.InvariantCulture));
@@ -1424,6 +1446,11 @@ namespace ScreenCaptureTool.Core
             OcrToastSeconds = NormalizeOcrToastSeconds(other.OcrToastSeconds);
             // 截图历史
             CaptureHistoryMode = NormalizeCaptureHistoryMode(other.CaptureHistoryMode);
+            CaptureHistoryIncludeScreenshots = other.CaptureHistoryIncludeScreenshots;
+            CaptureHistoryIncludeStickers = other.CaptureHistoryIncludeStickers;
+            CaptureHistoryIncludeLongScroll = other.CaptureHistoryIncludeLongScroll;
+            CaptureHistoryDirectory = (other.CaptureHistoryDirectory ?? "").Trim();
+            CaptureHistoryFileNameTemplate = (other.CaptureHistoryFileNameTemplate ?? "").Trim();
             CaptureHistoryMaxCount = NormalizeCaptureHistoryMaxCount(other.CaptureHistoryMaxCount);
             CaptureHistoryMaxMegabytes = NormalizeCaptureHistoryMaxMegabytes(other.CaptureHistoryMaxMegabytes);
             CaptureHistoryWindowWidth = other.CaptureHistoryWindowWidth > 0 ? other.CaptureHistoryWindowWidth : 1000;
@@ -1839,6 +1866,20 @@ namespace ScreenCaptureTool.Core
             }
             // 截图历史
             else if (string.Equals(key, "CaptureHistoryMode", StringComparison.OrdinalIgnoreCase)) CaptureHistoryMode = NormalizeCaptureHistoryMode(value);
+            else if (string.Equals(key, "CaptureHistoryIncludeScreenshots", StringComparison.OrdinalIgnoreCase))
+            {
+                if (bool.TryParse(value, out bool b)) CaptureHistoryIncludeScreenshots = b;
+            }
+            else if (string.Equals(key, "CaptureHistoryIncludeStickers", StringComparison.OrdinalIgnoreCase))
+            {
+                if (bool.TryParse(value, out bool b)) CaptureHistoryIncludeStickers = b;
+            }
+            else if (string.Equals(key, "CaptureHistoryIncludeLongScroll", StringComparison.OrdinalIgnoreCase))
+            {
+                if (bool.TryParse(value, out bool b)) CaptureHistoryIncludeLongScroll = b;
+            }
+            else if (string.Equals(key, "CaptureHistoryDirectory", StringComparison.OrdinalIgnoreCase)) CaptureHistoryDirectory = (value ?? "").Trim();
+            else if (string.Equals(key, "CaptureHistoryFileNameTemplate", StringComparison.OrdinalIgnoreCase)) CaptureHistoryFileNameTemplate = (value ?? "").Trim();
             else if (string.Equals(key, "CaptureHistoryMaxCount", StringComparison.OrdinalIgnoreCase))
             {
                 if (int.TryParse(value, out int histMax)) CaptureHistoryMaxCount = NormalizeCaptureHistoryMaxCount(histMax);
@@ -2612,22 +2653,84 @@ namespace ScreenCaptureTool.Core
             return "Off";
         }
 
-        /// <summary>规范化截图历史保留条数上限：夹取到 20~2000，非正值回默认 200。</summary>
+        /// <summary>规范化截图历史保留条数上限：0 表示不限条数；负值回默认 200；正数夹取到 20~100000。</summary>
         public static int NormalizeCaptureHistoryMaxCount(int value)
         {
-            if (value <= 0) return 200;
+            if (value == 0) return 0;
+            if (value < 0) return DefaultCaptureHistoryMaxCount;
             if (value < 20) return 20;
-            if (value > 2000) return 2000;
+            if (value > 100000) return 100000;
             return value;
         }
 
-        /// <summary>规范化截图历史保留总容量上限（MB）：夹取到 100~8000，非正值回默认 800。</summary>
+        /// <summary>规范化截图历史保留总容量上限（MB）：0 表示不限容量；负值回默认 800；正数夹取到 50~1048576。</summary>
         public static int NormalizeCaptureHistoryMaxMegabytes(int value)
         {
-            if (value <= 0) return 800;
-            if (value < 100) return 100;
-            if (value > 8000) return 8000;
+            if (value == 0) return 0;
+            if (value < 0) return DefaultCaptureHistoryMaxMegabytes;
+            if (value < 50) return 50;
+            if (value > 1048576) return 1048576;
             return value;
+        }
+
+        /// <summary>默认截图历史根目录（<c>%APPDATA%/yuSnip/history</c>）。</summary>
+        public static string DefaultCaptureHistoryDirectory => Path.Combine(SettingsDirectory, "history");
+
+        /// <summary>解析截图历史生效根目录：留空时使用默认目录。</summary>
+        public static string ResolveCaptureHistoryDirectory(string configured)
+        {
+            string trimmed = (configured ?? "").Trim();
+            if (string.IsNullOrWhiteSpace(trimmed)) return DefaultCaptureHistoryDirectory;
+            try
+            {
+                return Path.GetFullPath(trimmed);
+            }
+            catch
+            {
+                return DefaultCaptureHistoryDirectory;
+            }
+        }
+
+        /// <summary>
+        /// 按历史文件名模板展开基础文件名（不含扩展名），非法字符会被清洗为下划线。
+        /// 模板为空或展开后无有效字符时返回空串，由调用方回退到默认 ID。
+        /// </summary>
+        public static string FormatHistoryFileNameBase(string template, DateTime timestamp, string typeLabel)
+        {
+            string raw = (template ?? "").Trim();
+            if (string.IsNullOrEmpty(raw)) return "";
+
+            string expanded = raw
+                .Replace("{yyyyMMdd_HHmmss}", timestamp.ToString("yyyyMMdd_HHmmss", System.Globalization.CultureInfo.InvariantCulture))
+                .Replace("{yyyy}", timestamp.ToString("yyyy", System.Globalization.CultureInfo.InvariantCulture))
+                .Replace("{MM}", timestamp.ToString("MM", System.Globalization.CultureInfo.InvariantCulture))
+                .Replace("{dd}", timestamp.ToString("dd", System.Globalization.CultureInfo.InvariantCulture))
+                .Replace("{HH}", timestamp.ToString("HH", System.Globalization.CultureInfo.InvariantCulture))
+                .Replace("{mm}", timestamp.ToString("mm", System.Globalization.CultureInfo.InvariantCulture))
+                .Replace("{ss}", timestamp.ToString("ss", System.Globalization.CultureInfo.InvariantCulture))
+                .Replace("{fff}", timestamp.ToString("fff", System.Globalization.CultureInfo.InvariantCulture))
+                .Replace("{type}", string.IsNullOrWhiteSpace(typeLabel) ? "截图" : typeLabel);
+
+            // 若用户写了 .png 后缀则去掉，避免拼出 .png.png
+            if (expanded.EndsWith(".png", StringComparison.OrdinalIgnoreCase))
+            {
+                expanded = expanded.Substring(0, expanded.Length - 4);
+            }
+
+            char[] invalid = Path.GetInvalidFileNameChars();
+            var sb = new System.Text.StringBuilder(expanded.Length);
+            for (int i = 0; i < expanded.Length; i++)
+            {
+                char c = expanded[i];
+                if (c == '/' || c == '\\' || Array.IndexOf(invalid, c) >= 0)
+                    sb.Append('_');
+                else
+                    sb.Append(c);
+            }
+
+            string clean = sb.ToString().Trim().TrimEnd('.');
+            if (clean.Length > 120) clean = clean.Substring(0, 120).TrimEnd('.', ' ');
+            return clean;
         }
     }
 }

@@ -162,7 +162,10 @@ internal static class StickerTextBackfillService
 
             var sb = new StringBuilder(keep.Count * 26);
             for (int i = 0; i < keep.Count; i++) sb.Append(keep[i]).Append('\n');
-            File.WriteAllText(TriedPath, sb.ToString());
+            string tmp = TriedPath + ".tmp";
+            File.WriteAllText(tmp, sb.ToString());
+            File.Move(tmp, TriedPath, overwrite: true);
+            CaptureHistoryStore.TrySetHidden(TriedPath);
         }
         catch (Exception ex)
         {
@@ -176,7 +179,11 @@ internal static class StickerTextBackfillService
     {
         try
         {
-            lock (_writeLock) File.AppendAllText(TriedPath, id + "\n");
+            lock (_writeLock)
+            {
+                File.AppendAllText(TriedPath, id + "\n");
+                CaptureHistoryStore.TrySetHidden(TriedPath);
+            }
         }
         catch (Exception ex)
         {
