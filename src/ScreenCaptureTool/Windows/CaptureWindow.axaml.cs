@@ -1323,13 +1323,20 @@ public partial class CaptureWindow : Window
             CapturedCursorPreview.IsVisible = false;
             return;
         }
-        double scale = dpiScale > 0 ? dpiScale : SafeScaling;
+        double logicalW = Bounds.Width > 1 ? Bounds.Width : (!double.IsNaN(Width) && Width > 1 ? Width : 0);
+        double logicalH = Bounds.Height > 1 ? Bounds.Height : (!double.IsNaN(Height) && Height > 1 ? Height : 0);
+        double scaleX = logicalW > 1 && virtualScreenRect.Width > 0
+            ? virtualScreenRect.Width / logicalW
+            : (dpiScale > 0 ? dpiScale : SafeScaling);
+        double scaleY = logicalH > 1 && virtualScreenRect.Height > 0
+            ? virtualScreenRect.Height / logicalH
+            : scaleX;
         var avBmp = Utils.BitmapConversion.ToAvaloniaBitmap(cursorBmp);
         CapturedCursorPreview.Source = avBmp;
-        CapturedCursorPreview.Width = cursorBmp.Width / scale;
-        CapturedCursorPreview.Height = cursorBmp.Height / scale;
-        Canvas.SetLeft(CapturedCursorPreview, (cursorScreenPos.X - virtualScreenRect.X) / scale);
-        Canvas.SetTop(CapturedCursorPreview, (cursorScreenPos.Y - virtualScreenRect.Y) / scale);
+        CapturedCursorPreview.Width = cursorBmp.Width / scaleX;
+        CapturedCursorPreview.Height = cursorBmp.Height / scaleY;
+        Canvas.SetLeft(CapturedCursorPreview, (cursorScreenPos.X - virtualScreenRect.X) / scaleX);
+        Canvas.SetTop(CapturedCursorPreview, (cursorScreenPos.Y - virtualScreenRect.Y) / scaleY);
         CapturedCursorPreview.IsVisible = _captureCursorChecked;
     }
 

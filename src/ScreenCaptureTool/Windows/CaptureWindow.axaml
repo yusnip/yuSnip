@@ -280,6 +280,9 @@
                 VerticalAlignment="Stretch"
                 IsHitTestVisible="False">
             <Image x:Name="CapturedCursorPreview"
+                   Stretch="Fill"
+                   RenderOptions.BitmapInterpolationMode="HighQuality"
+                   UseLayoutRounding="False"
                    IsVisible="False"
                    IsHitTestVisible="False" />
         </Canvas>

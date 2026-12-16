@@ -5253,16 +5253,28 @@ public sealed class CaptureSession
             if (mode != InteractionMode.Idle) return;
             if (longScrollStarting) return;
 
-            if (activeAnnotationTool == AnnotationTool.Mosaic && GetSelectedBlurShape() is BlurShape selectedBlur)
+            if (activeAnnotationTool == AnnotationTool.Mosaic && !drawingMosaic)
             {
                 int deltaLevel = e.Delta.Y > 0 ? 1 : -1;
-                int nextLevel = BlurIntensityMapper.ClampUiLevel(selectedBlur.UiLevel + deltaLevel);
-                if (nextLevel != selectedBlur.UiLevel)
+                if (GetSelectedBlurShape() is BlurShape selectedBlur)
                 {
-                    captureHistory.CommitSnapshot();
-                    ReplaceSelectedBlurShape(selectedBlur.WithUiLevel(nextLevel));
-                    window.SyncBlurToolState(selectedBlur.Mode, nextLevel);
-                    if (AppLogger.DetailedLoggingEnabled) AppLogger.Debug("CaptureSession.BlurWheel: 调整图层强度，id=" + selectedBlur.Id + ", level=" + nextLevel + ", mode=" + selectedBlur.Mode);
+                    int nextLevel = BlurIntensityMapper.ClampUiLevel(selectedBlur.UiLevel + deltaLevel);
+                    if (nextLevel != selectedBlur.UiLevel)
+                    {
+                        captureHistory.CommitSnapshot();
+                        ReplaceSelectedBlurShape(selectedBlur.WithUiLevel(nextLevel));
+                        window.SyncBlurToolState(selectedBlur.Mode, nextLevel);
+                        if (AppLogger.DetailedLoggingEnabled) AppLogger.Debug("CaptureSession.BlurWheel: 调整图层强度，id=" + selectedBlur.Id + ", level=" + nextLevel + ", mode=" + selectedBlur.Mode);
+                    }
+                }
+                else
+                {
+                    int nextLevel = BlurIntensityMapper.ClampUiLevel(window.SelectedBlurUiLevel + deltaLevel);
+                    if (nextLevel != window.SelectedBlurUiLevel)
+                    {
+                        window.SliderMosaicBlockSize.Value = nextLevel;
+                        if (AppLogger.DetailedLoggingEnabled) AppLogger.Debug("CaptureSession.BlurWheel: 调整默认马赛克强度，level=" + nextLevel);
+                    }
                 }
                 e.Handled = true;
                 return;
@@ -5410,7 +5422,27 @@ public sealed class CaptureSession
                 return;
             }
 
-            if (activeAnnotationTool != AnnotationTool.None || drawingStroke || drawingArrow || drawingRectangle || drawingMosaic || drawingSpotlight) return;
+            // 序号工具（未选中具体序号时）：滚轮调整默认半径，与贴图/录屏标注保持一致
+            if (activeAnnotationTool == AnnotationTool.Counter && !draggingCounterTail)
+            {
+                double step = e.KeyModifiers.HasFlag(KeyModifiers.Shift) ? 8.0 : 2.0;
+                double nextRadius = Math.Clamp(window.SliderCounterRadius.Value + (e.Delta.Y > 0 ? step : -step),
+                    window.SliderCounterRadius.Minimum, window.SliderCounterRadius.Maximum);
+                window.SliderCounterRadius.Value = nextRadius;
+                if (AppLogger.DetailedLoggingEnabled) AppLogger.Debug($"CaptureSession.CounterDefaultWheel: 调整默认序号半径={nextRadius:F0}");
+                e.Handled = true;
+                return;
+            }
+
+            // 以下场景允许滚轮缩放截图选区：
+            // 1) 未启用任何标注工具；
+            // 2) 聚光灯工具已选中，但画布上尚未绘制任何聚光灯；
+            // 3) 橡皮擦矩形档（无笔触大小参数，不占用滚轮）。
+            bool allowSelectionWheel =
+                activeAnnotationTool == AnnotationTool.None
+                || (activeAnnotationTool == AnnotationTool.Spotlight && !annotations.Shapes.OfType<SpotlightShape>().Any())
+                || (activeAnnotationTool == AnnotationTool.Eraser && window.SelectedEraserMode == EraserGestureMode.Rectangle);
+            if (!allowSelectionWheel || drawingStroke || drawingArrow || drawingRectangle || drawingMosaic || drawingSpotlight) return;
 
             int delta = e.Delta.Y > 0 ? 1 : -1;
             Rectangle next = InflateSelection(selection.Region, delta);

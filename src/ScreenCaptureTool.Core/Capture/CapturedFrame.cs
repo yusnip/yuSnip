@@ -24,13 +24,19 @@ namespace ScreenCaptureTool.Core.Capture
         /// <summary>截屏时机的高精度时间戳，便于性能分析与日志。</summary>
         public DateTime CapturedAt { get; }
 
-        /// <summary>截屏时捕获到的鼠标光标句柄（由本对象持有，Dispose 时销毁）。</summary>
+        /// <summary>截屏时捕获到的鼠标光标句柄（仅用于黑白 XOR 光标回退绘制，由本对象持有并在 Dispose 时销毁）。</summary>
         public IntPtr CursorHandle { get; }
 
-        /// <summary>截屏时鼠标光标左上角在屏幕物理坐标系中的位置（已减去热点偏移）。</summary>
+        /// <summary>无损提取并按屏幕真实物理尺寸对齐后的 32bpp ARGB 光标位图（预览与最终出图共用，避免糊边与尺寸偏差）。</summary>
+        public Bitmap? CursorBitmap { get; }
+
+        /// <summary>截屏时鼠标光标左上角在屏幕物理坐标系中的位置（已按最终显示尺寸扣除热点偏移）。</summary>
         public Point CursorScreenPos { get; }
 
-        public bool HasCursor => !_disposed && CursorHandle != IntPtr.Zero;
+        /// <summary>光标在屏幕上的真实物理像素显示尺寸（用于 XOR 回退绘制时保持一致尺寸）。</summary>
+        public Size CursorDisplaySize { get; }
+
+        public bool HasCursor => !_disposed && (CursorBitmap != null || CursorHandle != IntPtr.Zero);
 
         private readonly IntPtr _hBitmap;
         private readonly IntPtr _opaqueDibPixels;
@@ -38,7 +44,8 @@ namespace ScreenCaptureTool.Core.Capture
         private bool _disposed;
 
         public CapturedFrame(Bitmap fullScreen, Rectangle virtualScreenRect, double dpiScale, IntPtr hBitmap = default,
-            IntPtr opaqueDibPixels = default, IntPtr cursorHandle = default, Point cursorScreenPos = default)
+            IntPtr opaqueDibPixels = default, IntPtr cursorHandle = default, Point cursorScreenPos = default,
+            Bitmap? cursorBitmap = null, Size cursorDisplaySize = default)
         {
             FullScreen = fullScreen ?? throw new ArgumentNullException(nameof(fullScreen));
             VirtualScreenRect = virtualScreenRect;
@@ -46,7 +53,9 @@ namespace ScreenCaptureTool.Core.Capture
             CapturedAt = DateTime.UtcNow;
             _hBitmap = hBitmap;
             CursorHandle = cursorHandle;
+            CursorBitmap = cursorBitmap;
             CursorScreenPos = cursorScreenPos;
+            CursorDisplaySize = cursorDisplaySize;
             // 仅 ScreenCapturer 的自有、正步长、32 位不透明 DIB 可以走此通路。
             if (hBitmap != IntPtr.Zero && opaqueDibPixels != IntPtr.Zero &&
                 FullScreen.PixelFormat == System.Drawing.Imaging.PixelFormat.Format32bppRgb)
@@ -85,27 +94,51 @@ namespace ScreenCaptureTool.Core.Capture
         /// <summary>将截屏瞬间捕获的光标绘制到目标裁剪位图上（按目标位图对应的屏幕矩形偏移）。</summary>
         public void DrawCursor(Bitmap target, Rectangle targetScreenRect)
         {
-            if (_disposed || CursorHandle == IntPtr.Zero || target == null) return;
-            using var g = Graphics.FromImage(target);
-            IntPtr hdc = g.GetHdc();
-            try
+            if (_disposed || target == null) return;
+            int dx = CursorScreenPos.X - targetScreenRect.X;
+            int dy = CursorScreenPos.Y - targetScreenRect.Y;
+
+            // 优先使用无损提取的 32bpp ARGB 位图：保留完整平滑抗锯齿与阴影透明通道，
+            // 且与遮罩层预览 100% 像素一致，彻底避免 GDI DrawIconEx 的糊边、错尺寸与 Alpha 穿孔。
+            if (CursorBitmap != null)
             {
-                ScreenCaptureTool.Platform.NativeMethods.DrawIconEx(
-                    hdc,
-                    CursorScreenPos.X - targetScreenRect.X,
-                    CursorScreenPos.Y - targetScreenRect.Y,
-                    CursorHandle, 0, 0, 0, 0, 3);
+                using var g = Graphics.FromImage(target);
+                g.CompositingMode = System.Drawing.Drawing2D.CompositingMode.SourceOver;
+                g.CompositingQuality = System.Drawing.Drawing2D.CompositingQuality.HighQuality;
+                g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.NearestNeighbor;
+                g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.Half;
+                g.DrawImage(CursorBitmap, dx, dy, CursorBitmap.Width, CursorBitmap.Height);
+                return;
             }
-            finally
+
+            if (CursorHandle == IntPtr.Zero) return;
+            using (var g = Graphics.FromImage(target))
             {
-                g.ReleaseHdc(hdc);
+                IntPtr hdc = g.GetHdc();
+                try
+                {
+                    int w = CursorDisplaySize.Width > 0 ? CursorDisplaySize.Width : 0;
+                    int h = CursorDisplaySize.Height > 0 ? CursorDisplaySize.Height : 0;
+                    ScreenCaptureTool.Platform.NativeMethods.DrawIconEx(
+                        hdc, dx, dy, CursorHandle, w, h, 0, 0, 3);
+                }
+                finally
+                {
+                    g.ReleaseHdc(hdc);
+                }
             }
         }
 
-        /// <summary>生成用于遮罩层实时预览的光标位图（调用方负责释放）。</summary>
+        /// <summary>生成用于遮罩层实时预览的光标位图副本（调用方负责释放）。</summary>
         public Bitmap? CreateCursorPreviewBitmap()
         {
-            if (_disposed || CursorHandle == IntPtr.Zero) return null;
+            if (_disposed) return null;
+            if (CursorBitmap != null)
+            {
+                try { return (Bitmap)CursorBitmap.Clone(); }
+                catch { }
+            }
+            if (CursorHandle == IntPtr.Zero) return null;
             try
             {
                 using var icon = Icon.FromHandle(CursorHandle);
@@ -122,6 +155,7 @@ namespace ScreenCaptureTool.Core.Capture
             if (_disposed) return;
             _disposed = true;
             try { FullScreen.Dispose(); } catch { /* 资源释放不向上抛 */ }
+            try { CursorBitmap?.Dispose(); } catch { }
             if (CursorHandle != IntPtr.Zero)
             {
                 try { ScreenCaptureTool.Platform.NativeMethods.DestroyIcon(CursorHandle); } catch { }

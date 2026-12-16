@@ -42,14 +42,21 @@ internal sealed partial class AnnotationEditSession
         KeyModifiers mods = e.KeyModifiers;
         int dir = e.Delta.Y > 0 ? 1 : -1;
 
-        // ① 马赛克工具 + 选中模糊图元：改这块的强度并回灌工具滑杆（截图同档也是"改图元 + Sync"两条动作）
-        if (tool == ToolMode.Blur && selected is BlurShape blur)
+        // ① 马赛克工具：选中模糊图元改该块强度并回灌滑杆；未选中时改工具默认强度（与画笔/文字/序号一致）
+        if (tool == ToolMode.Blur)
         {
-            int nextLevel = BlurIntensityMapper.ClampUiLevel(blur.UiLevel + dir);
-            if (nextLevel == blur.UiLevel) return Consume("马赛克强度已到边界 level=" + blur.UiLevel);
-            ReplaceSelectedShapeByWheel(blur.WithUiLevel(nextLevel));
-            tb.BlurLevelSlider.Value = nextLevel;
-            return Consume("马赛克强度→" + nextLevel);
+            if (selected is BlurShape blur)
+            {
+                int nextLevel = BlurIntensityMapper.ClampUiLevel(blur.UiLevel + dir);
+                if (nextLevel == blur.UiLevel) return Consume("马赛克强度已到边界 level=" + blur.UiLevel);
+                ReplaceSelectedShapeByWheel(blur.WithUiLevel(nextLevel));
+                tb.BlurLevelSlider.Value = nextLevel;
+                return Consume("马赛克强度→" + nextLevel);
+            }
+            int curLevel = BlurIntensityMapper.ClampUiLevel((int)Math.Round(tb.BlurLevelSlider.Value));
+            int defaultNext = BlurIntensityMapper.ClampUiLevel(curLevel + dir);
+            if (defaultNext != curLevel) tb.BlurLevelSlider.Value = defaultNext;
+            return Consume("马赛克默认强度→" + defaultNext);
         }
 
         // ② 聚光工具：滚轮只写滑杆，落地交给参数条那一条报点通路（StylePartChanged→SpotlightSettings→分派表）。

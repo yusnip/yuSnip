@@ -46,6 +46,34 @@ public static partial class NativeMethods
     [DllImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool DestroyIcon(nint hIcon);
+    [DllImport("gdi32.dll", EntryPoint = "GetObjectW", SetLastError = true)]
+    public static extern int GetBitmapObject(nint hgdiobj, int cbBuffer, out GdiBitmap lpvObject);
+    [DllImport("gdi32.dll", SetLastError = true)]
+    public static extern int GetDIBits(nint hdc, nint hbmp, uint uStartScan, uint cScanLines,
+        [Out] byte[]? lpvBits, ref BITMAPINFO lpbi, uint uUsage);
+    [DllImport("user32.dll")]
+    public static extern int GetSystemMetricsForDpi(int nIndex, uint dpi);
+    [DllImport("user32.dll")]
+    public static extern nint MonitorFromPoint(POINT pt, uint dwFlags);
+    [DllImport("shcore.dll")]
+    public static extern int GetDpiForMonitor(nint hmonitor, int dpiType, out uint dpiX, out uint dpiY);
+
+    public const int SM_CXCURSOR = 13;
+    public const int SM_CYCURSOR = 14;
+    public const uint MONITOR_DEFAULTTONEAREST = 2;
+    public const int MDT_EFFECTIVE_DPI = 0;
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct GdiBitmap
+    {
+        public int Type;
+        public int Width;
+        public int Height;
+        public int WidthBytes;
+        public ushort Planes;
+        public ushort BitsPixel;
+        public nint Bits;
+    }
     [StructLayout(LayoutKind.Sequential)]
     public struct RecordingCursorInfo
     {
