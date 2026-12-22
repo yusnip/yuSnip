@@ -7,7 +7,7 @@ $repository = 'yusnip/yuSnip'
 $api = "https://api.github.com/repos/$repository"
 $releaseBase = "https://github.com/$repository/releases"
 $headers = @{ Accept = 'application/vnd.github+json'; 'User-Agent' = 'yuSnip-release' }
-$assetNames = @('yuSnip.exe', 'version.json', 'deps.json')
+$assetNames = @('version.json', 'deps.json')
 
 function Get-GitHub($url, $requestHeaders = $headers) {
     Invoke-RestMethod -Uri $url -Headers $requestHeaders -UseBasicParsing -TimeoutSec 30
@@ -41,6 +41,12 @@ function Assert-ReleaseAssets($release) {
         $asset = @($release.assets | Where-Object { $_.name -eq $name -and $_.state -eq 'uploaded' -and $_.size -gt 0 })
         if ($asset.Count -ne 1) { throw "公开 Release $($release.tag_name) 的附件 $name 缺失或不完整。" }
     }
+    $setup = @($release.assets | Where-Object { $_.name -like 'yuSnip-*-Setup.exe' -and $_.state -eq 'uploaded' -and $_.size -gt 0 })
+    $portable = @($release.assets | Where-Object { $_.name -like 'yuSnip-*-Portable.zip' -and $_.state -eq 'uploaded' -and $_.size -gt 0 })
+    $legacy = @($release.assets | Where-Object { $_.name -eq 'yuSnip.exe' -and $_.state -eq 'uploaded' -and $_.size -gt 0 })
+    if (($setup.Count -ne 1 -or $portable.Count -ne 1) -and $legacy.Count -ne 1) {
+        throw "公开 Release $($release.tag_name) 缺少完整的双发包（Setup.exe + Portable.zip）或旧版单文件附件。"
+    }
 }
 
 function Build-GitHubPackage($commit, $work, $expectedVersion) {
@@ -55,30 +61,16 @@ function Build-GitHubPackage($commit, $work, $expectedVersion) {
         throw '公开源码压缩包中的版本与发布版本不同。'
     }
 
-    $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
-    $studio = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-    if (-not $studio) { throw '构建公开版需要 Visual Studio 的 x64 C++ 工具链。' }
-    $vcvars = Join-Path $studio 'VC/Auxiliary/Build/vcvars64.bat'
-    $output = Join-Path $work 'build'
-    # 公开仓库保留原有源码目录名，也兼容以后独立迁移为 src。
-    $source = Join-Path $root '01_源码'
-    if (-not (Test-Path -LiteralPath $source -PathType Container)) { $source = Join-Path $root 'src' }
-    Push-Location -LiteralPath $source
-    try {
-        $command = 'call "' + $vcvars + '" && dotnet publish "ScreenCaptureTool/ScreenCaptureTool.csproj" -c Release -r win-x64 -p:Platform=x64 -p:YuSnipDistributionChannel=GitHub -p:EmbedNativeForSingleExe=true -p:DebugType=None -p:DebugSymbols=false -p:UseSharedCompilation=false -m:1 --nologo -o "' + $output + '"'
-        & cmd.exe /d /c $command | Out-Host
-        if ($LASTEXITCODE -ne 0) { throw '公开版 NativeAOT 构建失败。' }
-    } finally { Pop-Location }
-    $exe = Get-Item -LiteralPath (Join-Path $output 'yuSnip.exe')
-    if ($exe.VersionInfo.FileVersion -ne "$expectedVersion.0") { throw '公开版 EXE 的文件版本不正确。' }
-
-    $logFile = Join-Path $root '更新记录.txt'
-    if (-not (Test-Path -LiteralPath $logFile)) { $logFile = Join-Path $root 'CHANGELOG.md' }
-    $log = Get-Content -LiteralPath $logFile -Encoding UTF8 -Raw
-    $entries = [regex]::Matches($log, '(?m)^### 更新日志[^\r\n]*')
-    if ($entries.Count -eq 0) { throw '公开更新记录缺少发布说明。' }
-    $end = if ($entries.Count -gt 1) { $entries[1].Index } else { $log.Length }
-    return @{ Exe = $exe.FullName; Notes = $log.Substring($entries[0].Index, $end - $entries[0].Index).Trim() }
+    $output = Join-Path $work 'dist'
+    $buildScript = Join-Path $PSScriptRoot 'BuildDistribution.ps1'
+    $dist = & $buildScript -Channel GitHub -SourceRoot $root -OutputDir $output
+    return @{
+        SetupExe       = $dist.SetupExe
+        SetupSha256    = $dist.SetupSha256
+        PortableZip    = $dist.PortableZip
+        PortableSha256 = $dist.PortableSha256
+        Notes          = $dist.Notes
+    }
 }
 
 function Add-ReleaseAsset($release, $path, $contentType, $requestHeaders) {
@@ -134,11 +126,10 @@ try {
     }
     if ($CheckOnly) { return }
 
-    if (-not $existing -and (-not $draft -or @($draft.assets).Count -lt $assetNames.Count)) {
+    if (-not $existing -and (-not $draft -or @($draft.assets).Count -lt 4)) {
         $work = Join-Path ([IO.Path]::GetTempPath()) ('yuSnip-public-' + [Guid]::NewGuid().ToString('N'))
         [void](New-Item -ItemType Directory -Path $work)
         $package = Build-GitHubPackage $commit $work $version
-        Copy-Item -LiteralPath $package.Exe -Destination (Join-Path $projectRoot 'yuSnip.exe') -Force
         $deps = Join-Path $work 'deps.json'
         $publicDeps = $latest.assets | Where-Object name -eq 'deps.json' | Select-Object -First 1
         Invoke-WebRequest -Uri "$releaseBase/download/$($latest.tag_name)/deps.json" -OutFile $deps -UseBasicParsing -TimeoutSec 30
@@ -148,27 +139,52 @@ try {
     }
 
     if (-not $existing -and $work) {
+        $setupName = [IO.Path]::GetFileName($package.SetupExe)
+        $portableName = [IO.Path]::GetFileName($package.PortableZip)
         if (-not $draft) {
-            $body = @{ tag_name = $tag; target_commitish = $commit; name = "yuSnip $tag（Windows x64 GitHub 版）"; draft = $true; body = "$($package.Notes)`n`n$marker" }
+            $pkgNote = "**安装包说明**`n- **安装版（推荐）**：``$setupName``（支持自定义路径、开机自启与旧版单文件平滑迁移）`n- **便携版**：``$portableName``（解压即用，配置与组件随目录保存）"
+            $body = @{ tag_name = $tag; target_commitish = $commit; name = "yuSnip $tag（Windows x64 GitHub 版）"; draft = $true; body = "$pkgNote`n`n$($package.Notes)`n`n$marker" }
             $draft = Invoke-RestMethod -Uri "$api/releases" -Method Post -Headers $publishHeaders -Body ([Text.Encoding]::UTF8.GetBytes(($body | ConvertTo-Json))) -ContentType 'application/json; charset=utf-8' -UseBasicParsing -TimeoutSec 30
         }
-        $exeAsset = $draft.assets | Where-Object name -eq 'yuSnip.exe' | Select-Object -First 1
-        if ($exeAsset) {
-            if ($exeAsset.state -ne 'uploaded' -or $exeAsset.digest -notmatch '^sha256:[a-f0-9]{64}$') { throw '草稿中的 yuSnip.exe 附件不完整。' }
-            $exeHash = $exeAsset.digest.Substring(7)
+        $setupAsset = $draft.assets | Where-Object name -eq $setupName | Select-Object -First 1
+        if ($setupAsset) {
+            if ($setupAsset.state -ne 'uploaded' -or $setupAsset.digest -notmatch '^sha256:[a-f0-9]{64}$') { throw "草稿中的 $setupName 附件不完整。" }
+            $setupHash = $setupAsset.digest.Substring(7)
         } else {
-            $exeHash = Add-ReleaseAsset $draft $package.Exe 'application/octet-stream' $publishHeaders
+            $setupHash = Add-ReleaseAsset $draft $package.SetupExe 'application/octet-stream' $publishHeaders
+        }
+        $portableAsset = $draft.assets | Where-Object name -eq $portableName | Select-Object -First 1
+        if ($portableAsset) {
+            if ($portableAsset.state -ne 'uploaded' -or $portableAsset.digest -notmatch '^sha256:[a-f0-9]{64}$') { throw "草稿中的 $portableName 附件不完整。" }
+            $portableHash = $portableAsset.digest.Substring(7)
+        } else {
+            $portableHash = Add-ReleaseAsset $draft $package.PortableZip 'application/zip' $publishHeaders
         }
         if (-not ($draft.assets | Where-Object name -eq 'deps.json')) {
             [void](Add-ReleaseAsset $draft $deps 'application/json' $publishHeaders)
         }
         if (-not ($draft.assets | Where-Object name -eq 'version.json')) {
             $v = [version]$version
-            $manifest = @{ name='yuSnip'; version=$version; build=$v.Major * 10000 + $v.Minor * 100 + $v.Build; channel='github'
-                download_url="$releaseBase/download/$tag/yuSnip.exe"; sha256=$exeHash; updated_at=(Get-Date -Format 'yyyy-MM-dd')
-                changelog=$package.Notes; force_update=$false }
+            $setupUrl = "$releaseBase/download/$tag/$setupName"
+            $portableUrl = "$releaseBase/download/$tag/$portableName"
+            $manifest = [ordered]@{
+                name             = 'yuSnip'
+                version          = $version
+                build            = $v.Major * 10000 + $v.Minor * 100 + $v.Build
+                channel          = 'github'
+                download_url     = $setupUrl
+                sha256           = $setupHash
+                installer_url    = $setupUrl
+                installer_sha256 = $setupHash
+                portable_url     = $portableUrl
+                portable_sha256  = $portableHash
+                updated_at       = (Get-Date -Format 'yyyy-MM-dd')
+                changelog        = $package.Notes
+                force_update     = $false
+            }
             $file = Join-Path $work 'version.json'
-            [IO.File]::WriteAllText($file, ($manifest | ConvertTo-Json))
+            $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+            [IO.File]::WriteAllText($file, ($manifest | ConvertTo-Json -Depth 4), $utf8NoBom)
             [void](Add-ReleaseAsset $draft $file 'application/json' $publishHeaders)
         }
     }

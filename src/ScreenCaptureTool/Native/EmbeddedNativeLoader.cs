@@ -93,6 +93,28 @@ namespace ScreenCaptureTool.Native
 
             try
             {
+                // 0. 优先检测多文件目录布局（app\native\）：存在则直接平铺加载，跳过 GZip 解压落盘。
+                string localNativeDir = Path.Combine(AppContext.BaseDirectory, "native");
+                if (Directory.Exists(localNativeDir)
+                    && (File.Exists(Path.Combine(localNativeDir, "vcruntime140.dll"))
+                        || File.Exists(Path.Combine(localNativeDir, "libSkiaSharp.dll"))))
+                {
+                    _extractDir = localNativeDir;
+                    if (!NativeMethods.SetDllDirectoryW(_extractDir))
+                    {
+                        AppLogger.Warn("EmbeddedNativeLoader: SetDllDirectoryW 失败，LastError=" + Marshal.GetLastWin32Error());
+                    }
+                    foreach (string crt in VcRuntimeFileNames)
+                    {
+                        PreLoadFromDisk(crt);
+                    }
+                    PreLoadFromDisk("av_libglesv2.dll");
+                    PreLoadFromDisk("onnxruntime.dll");
+                    InstallResolvers();
+                    AppLogger.Info("EmbeddedNativeLoader 初始化完成（平铺目录）=" + _extractDir);
+                    return;
+                }
+
                 var assembly = Assembly.GetExecutingAssembly();
                 _extractDir = ResolveExtractDirectory();
 

@@ -171,5 +171,24 @@
     </ItemGroup>
     <Message Text="EmbeddedNativeLoader: 已压缩并内嵌 native dll（含 VC++ 运行库 6 件，共 @(EmbeddedResource->Count()) 项）" Importance="high" />
   </Target>
+
+  <!--
+    多文件目录版发布专用（安装版 + 便携版共用）：
+    把 5 个第三方 native dll 与版本一致的 6 个 VC++ CRT 直接平铺复制到 $(PublishDir)native\，
+    不再打进 EmbeddedResource，启动时免解压直接加载，主程序体积由 ~76 MB 降至 ~20 MB。
+    用 $(StageNativeForDirDist) 开关门控——不影响日常 Debug 构建与旧版单文件发布。
+  -->
+  <Target Name="StageNativeDllsForDirectoryDist"
+          AfterTargets="Publish"
+          Condition="'$(StageNativeForDirDist)' == 'true'">
+    <PropertyGroup>
+      <VcRuntimeMinVersion Condition="'$(VcRuntimeMinVersion)' == ''">14.30</VcRuntimeMinVersion>
+      <_NativeOutDir>$(PublishDir)native</_NativeOutDir>
+    </PropertyGroup>
+    <MakeDir Directories="$(_NativeOutDir)" />
+    <WriteLinesToFile File="$(IntermediateOutputPath)dir-native-paths.txt" Lines="@(ReferenceCopyLocalPaths)" Overwrite="true" Encoding="utf-8" />
+    <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -Command &quot;$ErrorActionPreference='Stop'; $pubDir='$(PublishDir.Replace('\', '\\'))'; $outDir='$(_NativeOutDir.Replace('\', '\\'))'; $crt='vcruntime140.dll','vcruntime140_1.dll','vcruntime140_threads.dll','msvcp140.dll','msvcp140_1.dll','msvcp140_codecvt_ids.dll'; $cand=@(); if ('$(VcRuntimeDir)') { $cand += '$(VcRuntimeDir)' }; $cand += Get-ChildItem ($env:SystemDrive + '\Program Files\Microsoft Visual Studio\*\*\VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT') -Directory -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName; $cand += Get-ChildItem ($env:SystemDrive + '\Program Files (x86)\Microsoft Visual Studio\*\*\VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT') -Directory -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName; $cand += $env:SystemRoot + '\System32'; $best=$null; $bestVer=[version]'0.0'; foreach ($d in $cand) { if (-not $d) { continue }; if (-not (Test-Path ($d + '\msvcp140.dll'))) { continue }; $miss=$false; foreach ($f in $crt) { if (-not (Test-Path ($d + '\' + $f))) { $miss=$true } }; if ($miss) { continue }; $vi=(Get-Item ($d + '\msvcp140.dll')).VersionInfo; $v=[version]($vi.FileMajorPart.ToString() + '.' + $vi.FileMinorPart.ToString() + '.' + $vi.FileBuildPart.ToString() + '.' + $vi.FilePrivatePart.ToString()); if ($v -gt $bestVer) { $best=$d; $bestVer=$v } }; if (-not $best) { throw 'VC++ runtime CRT set not found: pass -p:VcRuntimeDir=&lt;dir&gt; containing the 6 CRT dlls' }; if ($bestVer -lt [version]'$(VcRuntimeMinVersion)') { throw ('VC++ runtime version ' + $bestVer + ' is below the required minimum $(VcRuntimeMinVersion)') }; foreach ($f in $crt) { Copy-Item -LiteralPath (Join-Path $best $f) -Destination (Join-Path $outDir $f) -Force }; Write-Host 'VC runtime staged from' $best 'version=' $bestVer; $tp='libSkiaSharp.dll','libHarfBuzzSharp.dll','av_libglesv2.dll','OpenCvSharpExtern.dll','onnxruntime.dll'; $refPaths=Get-Content -Encoding UTF8 '$(IntermediateOutputPath.Replace('\', '\\'))dir-native-paths.txt' -ErrorAction SilentlyContinue; foreach ($name in $tp) { $inPub=Join-Path $pubDir $name; $dest=Join-Path $outDir $name; if (Test-Path -LiteralPath $inPub) { Move-Item -LiteralPath $inPub -Destination $dest -Force } else { $match=$refPaths | Where-Object { $_ -and ($_ -match ('runtimes[/\\]win-x64[/\\]native[/\\]' + [regex]::Escape($name) + '$')) } | Select-Object -First 1; if (-not $match) { throw ('Required native dll not found: ' + $name) }; Copy-Item -LiteralPath $match -Destination $dest -Force } }; foreach ($extra in @('onnxruntime_providers_shared.dll')) { $ep=Join-Path $pubDir $extra; if (Test-Path -LiteralPath $ep) { Remove-Item -LiteralPath $ep -Force } }&quot;" />
+    <Message Text="StageNativeDllsForDirectoryDist: 已平铺输出 11 个原生库到 $(_NativeOutDir)" Importance="high" />
+  </Target>
 </Project>
 

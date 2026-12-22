@@ -139,20 +139,11 @@ namespace ScreenCaptureTool.Core
             }
         }
 
-        /// <summary>解析当前程序 exe 完整路径（NativeAOT 单文件下 Environment.ProcessPath 优先）。</summary>
+        /// <summary>解析当前程序 exe 完整路径（目录布局下优先指向外层 yuSnip.exe 启动壳）。</summary>
         private static string? ResolveExecutablePath()
         {
-            try
-            {
-                string? p = Environment.ProcessPath;
-                if (!string.IsNullOrEmpty(p)) return p;
-            }
-            catch { }
-            try
-            {
-                return Process.GetCurrentProcess().MainModule?.FileName;
-            }
-            catch { return null; }
+            string p = AppPaths.LauncherExecutablePath;
+            return string.IsNullOrEmpty(p) ? null : p;
         }
     }
 }

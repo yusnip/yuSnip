@@ -18,6 +18,7 @@ def parse_changelog_txt(txt_path: str) -> list[dict]:
         lines = f.read().splitlines()
 
     releases: list[dict] = []
+    seen_ids: set[str] = set()
     cur_rel = None
     cur_cat = None
     cur_item = None
@@ -37,9 +38,21 @@ def parse_changelog_txt(txt_path: str) -> list[dict]:
             ds = dm.group(1) or dm.group(3)
             ver = dm.group(2)
             title = f"更新日志（{ds}）" + (f" · {ver}" if ver else "")
+            base_id = "v-" + ds.replace("-", "")
+            rel_id = base_id
+            if rel_id in seen_ids:
+                suffix = ver.lstrip("v").replace(".", "") if ver else ""
+                if suffix and f"{base_id}-{suffix}" not in seen_ids:
+                    rel_id = f"{base_id}-{suffix}"
+                else:
+                    n = 2
+                    while f"{base_id}-{n}" in seen_ids:
+                        n += 1
+                    rel_id = f"{base_id}-{n}"
+            seen_ids.add(rel_id)
             cur_rel = {
                 "date": ds,
-                "id": "v-" + ds.replace("-", ""),
+                "id": rel_id,
                 "title": title,
                 "categories": [],
             }

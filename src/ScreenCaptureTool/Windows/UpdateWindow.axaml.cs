@@ -22,7 +22,8 @@ public partial class UpdateWindow : Window
     private readonly bool _silentAutoCheck;
     private UpdateInfo? _pending;
     private CancellationTokenSource? _cts;
-    private string? _downloadedNewExe;
+    private string? _preparedUpdatePath;
+    private UpdatePackageKind _preparedKind;
 
     public UpdateWindow() : this(silentAutoCheck: false) { }
 
@@ -31,7 +32,7 @@ public partial class UpdateWindow : Window
         _silentAutoCheck = silentAutoCheck;
         _pending = known;
         InitializeComponent();
-        TxtCurrentVersion.Text = "当前版本 v" + UpdateService.CurrentVersionStr;
+        TxtCurrentVersion.Text = "当前版本 v" + UpdateService.CurrentVersionStr + " · " + AppPaths.EditionDisplayName;
 
         this.PropertyChanged += (s, e) =>
         {
@@ -126,16 +127,19 @@ public partial class UpdateWindow : Window
         var info = _pending;
         ShowDownloading();
         string? tmpPath = null;
+        bool keepTmpPath = false;
 
         try
         {
-            string? exePath = Environment.ProcessPath;
-            if (string.IsNullOrEmpty(exePath))
+            var pkg = UpdateService.ResolvePackage(info);
+            string ext = pkg.Kind == UpdatePackageKind.PortableZip ? ".zip" : ".exe";
+            string launcherExe = AppPaths.LauncherExecutablePath;
+            if (string.IsNullOrEmpty(launcherExe))
             {
                 throw new InvalidOperationException("无法定位当前程序路径。");
             }
 
-            tmpPath = Path.Combine(Path.GetTempPath(), $"yusnip_update_{ReleaseChannel.Name}_{Guid.NewGuid():N}.exe");
+            tmpPath = Path.Combine(Path.GetTempPath(), $"yusnip_update_{ReleaseChannel.Name}_{Guid.NewGuid():N}{ext}");
             var sw = Stopwatch.StartNew();
             var progress = new Progress<(long read, long total)>(p =>
             {
@@ -155,11 +159,35 @@ public partial class UpdateWindow : Window
             });
 
             _cts = new CancellationTokenSource();
-            await UpdateService.DownloadAsync(info, tmpPath, progress, _cts.Token);
+            await UpdateService.DownloadAsync(pkg.Url, pkg.Sha256, tmpPath, progress, _cts.Token);
 
-            string newExe = exePath + ".new";
-            File.Copy(tmpPath, newExe, overwrite: true);
-            _downloadedNewExe = newExe;
+            if (pkg.Kind == UpdatePackageKind.Installer)
+            {
+                _preparedUpdatePath = tmpPath;
+                _preparedKind = UpdatePackageKind.Installer;
+                keepTmpPath = true;
+            }
+            else if (pkg.Kind == UpdatePackageKind.PortableZip)
+            {
+                string stagingDir = Path.Combine(Path.GetTempPath(), $"yusnip_portable_stage_{Guid.NewGuid():N}");
+                Directory.CreateDirectory(stagingDir);
+                System.IO.Compression.ZipFile.ExtractToDirectory(tmpPath, stagingDir, overwriteFiles: true);
+                if (!File.Exists(Path.Combine(stagingDir, "yuSnip.exe"))
+                    || !File.Exists(Path.Combine(stagingDir, "app", "yuSnip.Core.exe")))
+                {
+                    try { Directory.Delete(stagingDir, recursive: true); } catch { }
+                    throw new InvalidDataException("便携版更新包结构不完整。");
+                }
+                _preparedUpdatePath = stagingDir;
+                _preparedKind = UpdatePackageKind.PortableZip;
+            }
+            else
+            {
+                string newExe = launcherExe + ".new";
+                File.Copy(tmpPath, newExe, overwrite: true);
+                _preparedUpdatePath = newExe;
+                _preparedKind = UpdatePackageKind.LegacySingleExe;
+            }
 
             // 下载完成：无需多余提示与二次确认，直接自动重启软件完成更新
             BtnCancel.IsVisible = false;
@@ -182,7 +210,7 @@ public partial class UpdateWindow : Window
         }
         finally
         {
-            if (tmpPath != null)
+            if (tmpPath != null && !keepTmpPath)
             {
                 try { File.Delete(tmpPath); } catch { }
             }
@@ -195,15 +223,24 @@ public partial class UpdateWindow : Window
 
     private void RestartAndApplyUpdate()
     {
-        if (_downloadedNewExe == null) return;
+        if (_preparedUpdatePath == null) return;
         App.IsShuttingDown = true;
         try
         {
             Services.StickerArchiveStore.SaveActiveSession();
-            string? exePath = Environment.ProcessPath;
-            if (!string.IsNullOrEmpty(exePath))
+            string launcherExe = AppPaths.LauncherExecutablePath;
+            string installDir = AppPaths.InstallDirectory;
+            if (_preparedKind == UpdatePackageKind.Installer)
             {
-                UpdateService.LaunchSelfReplace(exePath);
+                UpdateService.LaunchInstallerUpdate(_preparedUpdatePath, installDir);
+            }
+            else if (_preparedKind == UpdatePackageKind.PortableZip)
+            {
+                UpdateService.LaunchPortableReplace(_preparedUpdatePath, installDir, launcherExe, Environment.ProcessId);
+            }
+            else if (!string.IsNullOrEmpty(launcherExe))
+            {
+                UpdateService.LaunchSelfReplace(launcherExe);
             }
         }
         catch (Exception ex)

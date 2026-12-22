@@ -28,6 +28,7 @@ public partial class App : Application
     private System.Collections.Generic.List<ActionDefinition> _actions = new();
     private int _nextActionHotKeyId = 0x5350; // 动作热键 ID 起点（0x5343/0x5344 为历史遗留）
     private SettingsWindow? _settingsWindow;
+    private Windows.UpdateWindow? _updateWindow;
     internal CloudAutoSyncService? AutoCloudSync { get; private set; }
     internal string AutoCloudSyncError { get; private set; } = "";
     private int _runningScripts;
@@ -106,6 +107,7 @@ public partial class App : Application
         if (header.StartsWith("主题颜色")) return OcrIconGeometry.TrayPalette;
         if (header.StartsWith("设置")) return OcrIconGeometry.TraySettings;
         if (header.StartsWith("运行日志")) return OcrIconGeometry.TrayLog;
+        if (header.StartsWith("检查更新")) return OcrIconGeometry.TrayUpdate;
         if (header.StartsWith("管理员模式")) return OcrIconGeometry.TrayAdmin;
         if (header.StartsWith("重新启动程序")) return OcrIconGeometry.TrayRestart;
         if (header.StartsWith("退出")) return OcrIconGeometry.TrayExit;
@@ -1682,6 +1684,20 @@ public partial class App : Application
         LogWindow.ShowLogs();
     }
 
+    private void OnMenuCheckUpdateClick(object? sender, EventArgs e)
+    {
+        AppLogger.Info("App.OnMenuCheckUpdateClick: 托盘请求检查更新");
+        if (_updateWindow != null)
+        {
+            WindowPresentationHelper.BringToForeground(_updateWindow);
+            return;
+        }
+
+        _updateWindow = new Windows.UpdateWindow(silentAutoCheck: false);
+        _updateWindow.Closed += (_, _) => _updateWindow = null;
+        WindowPresentationHelper.ShowSmoothly(_updateWindow);
+    }
+
     private void OnMenuUsageStatsClick(object? sender, EventArgs e)
     {
         AppLogger.Info("App.OnMenuUsageStatsClick: 打开使用统计");
@@ -2188,6 +2204,12 @@ public partial class App : Application
                 Dispatcher.UIThread.Post(() =>
                 {
                     if (IsShuttingDown) return;
+                    if (string.Equals(message.Trim(), "__yusnip_shutdown__", StringComparison.Ordinal))
+                    {
+                        AppLogger.Info("IPC: 收到安装程序退出请求，正在保存会话并优雅退出");
+                        _ = ShutdownAfterTrayClose();
+                        return;
+                    }
                     AppLogger.Info($"IPC: 派发命令，UI 排队={queued.ElapsedMilliseconds}ms");
                     if (message.StartsWith(Program.ActionMessagePrefix, StringComparison.Ordinal))
                         RunAction(message.Substring(Program.ActionMessagePrefix.Length));

@@ -63,30 +63,16 @@ function Build-WebsitePackage([string]$commit, [string]$work, [string]$expectedV
         throw '公开源码压缩包中的版本与发布版本不同。'
     }
 
-    $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
-    $studio = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-    if (-not $studio) { throw '构建官网版需要 Visual Studio 的 x64 C++ 工具链。' }
-    $vcvars = Join-Path $studio 'VC/Auxiliary/Build/vcvars64.bat'
-    $output = Join-Path $work 'build'
-    $source = Join-Path $root '01_源码'
-    if (-not (Test-Path -LiteralPath $source -PathType Container)) { $source = Join-Path $root 'src' }
-    Push-Location -LiteralPath $source
-    try {
-        $command = 'call "' + $vcvars + '" && dotnet publish "ScreenCaptureTool/ScreenCaptureTool.csproj" -c Release -r win-x64 -p:Platform=x64 -p:YuSnipDistributionChannel=Website -p:EmbedNativeForSingleExe=true -p:DebugType=None -p:DebugSymbols=false -p:UseSharedCompilation=false -m:1 --nologo -o "' + $output + '"'
-        & cmd.exe /d /c $command | Out-Host
-        if ($LASTEXITCODE -ne 0) { throw '官网版 NativeAOT 构建失败。' }
-    } finally { Pop-Location }
-
-    $exe = Get-Item -LiteralPath (Join-Path $output 'yuSnip.exe')
-    if ($exe.VersionInfo.FileVersion -ne "$expectedVersion.0") { throw '官网版 EXE 的文件版本不正确。' }
-
-    $logFile = Join-Path $root '更新记录.txt'
-    if (-not (Test-Path -LiteralPath $logFile)) { $logFile = Join-Path $root 'CHANGELOG.md' }
-    $log = Get-Content -LiteralPath $logFile -Encoding UTF8 -Raw
-    $entries = [regex]::Matches($log, '(?m)^### 更新日志[^\r\n]*')
-    if ($entries.Count -eq 0) { throw '更新记录缺少发布说明。' }
-    $end = if ($entries.Count -gt 1) { $entries[1].Index } else { $log.Length }
-    return @{ Exe = $exe.FullName; Notes = $log.Substring($entries[0].Index, $end - $entries[0].Index).Trim() }
+    $output = Join-Path $work 'dist'
+    $buildScript = Join-Path $PSScriptRoot 'BuildDistribution.ps1'
+    $dist = & $buildScript -Channel Website -SourceRoot $root -OutputDir $output
+    return @{
+        SetupExe       = $dist.SetupExe
+        SetupSha256    = $dist.SetupSha256
+        PortableZip    = $dist.PortableZip
+        PortableSha256 = $dist.PortableSha256
+        Notes          = $dist.Notes
+    }
 }
 
 $version = (Get-Content -LiteralPath (Join-Path $projectRoot '版本号.txt') -Raw).Trim()
@@ -126,34 +112,47 @@ try {
     if ($needBinary) {
         Write-Host "[官网软件本体] 正在构建 Website 渠道 v$version ..."
         $pkg = Build-WebsitePackage $commit $work $version
-        $exeHash = Get-ReleaseSha256 -LiteralPath $pkg.Exe
+        $setupHash = $pkg.SetupSha256
+        $portableHash = $pkg.PortableSha256
+        $setupFile = "yuSnip-$version-Setup.exe"
+        $portableFile = "yuSnip-$version-Portable.zip"
         $v = [version]$version
         $manifest = [ordered]@{
-            name         = 'yuSnip'
-            version      = $version
-            build        = $v.Major * 10000 + $v.Minor * 100 + $v.Build
-            channel      = 'website'
-            download_url = "$publicBaseUrl/yusnip/yuSnip-$version.exe"
-            sha256       = $exeHash
-            updated_at   = (Get-Date -Format 'yyyy-MM-dd')
-            changelog    = $pkg.Notes
-            force_update = $false
+            name             = 'yuSnip'
+            version          = $version
+            build            = $v.Major * 10000 + $v.Minor * 100 + $v.Build
+            channel          = 'website'
+            download_url     = "$publicBaseUrl/yusnip/$setupFile"
+            sha256           = $setupHash
+            installer_url    = "$publicBaseUrl/yusnip/$setupFile"
+            installer_sha256 = $setupHash
+            portable_url     = "$publicBaseUrl/yusnip/$portableFile"
+            portable_sha256  = $portableHash
+            updated_at       = (Get-Date -Format 'yyyy-MM-dd')
+            changelog        = $pkg.Notes
+            force_update     = $false
         }
         $manifestFile = Join-Path $work 'version.json'
         $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
         [IO.File]::WriteAllText($manifestFile, ($manifest | ConvertTo-Json -Depth 4), $utf8NoBom)
 
-        $remoteTmpExe = "/tmp/yuSnip-$version.exe"
+        $remoteTmpSetup = "/tmp/$setupFile"
+        $remoteTmpPortable = "/tmp/$portableFile"
         $remoteTmpVer = "/tmp/yusnip-version-$version.json"
-        Write-Host "[官网软件本体] 正在上传 yuSnip-$version.exe 与 version.json ..."
-        Invoke-ScpUpload $pkg.Exe $remoteTmpExe
+        Write-Host "[官网软件本体] 正在上传 $setupFile、$portableFile 与 version.json ..."
+        Invoke-ScpUpload $pkg.SetupExe $remoteTmpSetup
+        Invoke-ScpUpload $pkg.PortableZip $remoteTmpPortable
         Invoke-ScpUpload $manifestFile $remoteTmpVer
 
         $deployBinCmd = @(
-            "sudo mv -f '$remoteTmpExe' '$yusnipDir/yuSnip-$version.exe'",
-            "sudo chmod 644 '$yusnipDir/yuSnip-$version.exe'",
-            "sudo chown www-data:www-data '$yusnipDir/yuSnip-$version.exe'",
-            "sudo ln -f '$yusnipDir/yuSnip-$version.exe' '$yusnipDir/yuSnip.exe'",
+            "sudo mv -f '$remoteTmpSetup' '$yusnipDir/$setupFile'",
+            "sudo chmod 644 '$yusnipDir/$setupFile'",
+            "sudo chown www-data:www-data '$yusnipDir/$setupFile'",
+            "sudo ln -f '$yusnipDir/$setupFile' '$yusnipDir/yuSnip-Setup.exe'",
+            "sudo mv -f '$remoteTmpPortable' '$yusnipDir/$portableFile'",
+            "sudo chmod 644 '$yusnipDir/$portableFile'",
+            "sudo chown www-data:www-data '$yusnipDir/$portableFile'",
+            "sudo ln -f '$yusnipDir/$portableFile' '$yusnipDir/yuSnip-Portable.zip'",
             "sudo mv -f '$remoteTmpVer' '$yusnipDir/version.json'",
             "sudo chmod 644 '$yusnipDir/version.json'",
             "sudo chown www-data:www-data '$yusnipDir/version.json'"
@@ -161,10 +160,10 @@ try {
         [void](Invoke-Ssh $deployBinCmd)
 
         $verified = Invoke-RestMethod -Uri "$publicBaseUrl/yusnip/version.json" -UseBasicParsing -TimeoutSec 15
-        if ($verified.version -ne $version -or $verified.sha256 -ne $exeHash) {
+        if ($verified.version -ne $version -or $verified.installer_sha256 -ne $setupHash -or $verified.portable_sha256 -ne $portableHash) {
             throw "官网 version.json 校验失败：线上版本=$($verified.version)，预期=$version"
         }
-        Write-Host "[官网软件本体] 已更新至 v$version：$($verified.download_url)"
+        Write-Host "[官网软件本体] 已更新至 v$version：$($verified.installer_url) / $($verified.portable_url)"
     } else {
         Write-Host "[官网软件本体] 线上已是 v$version，跳过重复编译与上传。"
     }

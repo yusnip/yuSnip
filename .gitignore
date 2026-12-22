@@ -19,4 +19,6 @@ shortcuts.ini
 /log/
 /.local-private/
 /yuSnip.exe
+/yuSnip-*-Setup.exe
+/yuSnip-*-Portable.zip
 /yuSnip 开发版.lnk

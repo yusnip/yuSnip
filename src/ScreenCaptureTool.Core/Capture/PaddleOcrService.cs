@@ -256,7 +256,7 @@ public class PaddleOcrService : IDisposable
             if (ymlContent == null)
             {
                 // 尝试从临时目录读取
-                string tempYml = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "YuSnip", "ocr", "inference.yml");
+                string tempYml = Path.Combine(AppSettings.SettingsDirectory, "ocr", "inference.yml");
                 if (File.Exists(tempYml))
                     ymlContent = File.ReadAllText(tempYml, Encoding.UTF8);
             }

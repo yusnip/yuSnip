@@ -195,6 +195,17 @@ namespace ScreenCaptureTool.Core.Capture
                             (int targetW, int targetH) = ResolveCursorDisplaySize(
                                 nativeW, nativeH, expectedPx, primarySmCx, cursorBaseSize, primaryDpi, cursorDpi);
 
+                            if (HighDpiCursorLoader.TryLoadHighDpiCursor(
+                                info.Cursor, nativeBmp, targetW, targetH,
+                                out Bitmap? hdBmp, out int hdHotX, out int hdHotY) && hdBmp != null)
+                            {
+                                nativeBmp.Dispose();
+                                cursorBitmap = hdBmp;
+                                cursorDisplaySize = new Size(targetW, targetH);
+                                cursorScreenPos = new Point(info.X - hdHotX, info.Y - hdHotY);
+                                return;
+                            }
+
                             int scaledHotX = (int)Math.Round(hotX * (double)targetW / nativeW);
                             int scaledHotY = (int)Math.Round(hotY * (double)targetH / nativeH);
 
@@ -321,8 +332,11 @@ namespace ScreenCaptureTool.Core.Capture
                 }
             }
 
-            var bmp = new Bitmap(width, height, PixelFormat.Format32bppArgb);
-            BitmapData data = bmp.LockBits(new Rectangle(0, 0, width, height), ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
+            // 预乘 Alpha 后再写入 Format32bppPArgb，防止缩放和合成时透明像素 RGB 渗边形成黑边或锯齿。
+            HighDpiCursorLoader.PremultiplyBgraInPlace(colorBits);
+
+            var bmp = new Bitmap(width, height, PixelFormat.Format32bppPArgb);
+            BitmapData data = bmp.LockBits(new Rectangle(0, 0, width, height), ImageLockMode.WriteOnly, PixelFormat.Format32bppPArgb);
             try
             {
                 int rowBytes = width * 4;
@@ -338,9 +352,9 @@ namespace ScreenCaptureTool.Core.Capture
             return bmp;
         }
 
-        private static Bitmap ResampleCursorHighQuality(Bitmap source, int targetW, int targetH)
+        internal static Bitmap ResampleCursorHighQuality(Bitmap source, int targetW, int targetH)
         {
-            var dst = new Bitmap(targetW, targetH, PixelFormat.Format32bppArgb);
+            var dst = new Bitmap(targetW, targetH, PixelFormat.Format32bppPArgb);
             using var g = Graphics.FromImage(dst);
             g.CompositingMode = System.Drawing.Drawing2D.CompositingMode.SourceCopy;
             g.CompositingQuality = System.Drawing.Drawing2D.CompositingQuality.HighQuality;

@@ -388,7 +388,7 @@ public partial class SettingsWindow : Window
         RadShowStartupNotificationOn.IsChecked = s.ShowStartupNotification;
         RadShowStartupNotificationOff.IsChecked = !s.ShowStartupNotification;
 
-        TxtAboutVersion.Text = "v" + Core.Update.UpdateService.CurrentVersionStr;
+        TxtAboutVersion.Text = "v" + Core.Update.UpdateService.CurrentVersionStr + " · " + AppPaths.EditionDisplayName;
         RadCheckUpdateOn.IsChecked = s.CheckUpdateOnStartup;
         RadCheckUpdateOff.IsChecked = !s.CheckUpdateOnStartup;
 
