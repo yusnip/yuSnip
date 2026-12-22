@@ -118,6 +118,14 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
 
 [使用统计与隐私](USER_GUIDE.md#sec-13-h6)
 
+### 贡献者
+
+感谢所有为 yuSnip 贡献代码与想法的开发者：
+
+<a href="https://github.com/yusnip/yuSnip/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=yusnip/yuSnip" alt="yuSnip 贡献者列表" />
+</a>
+
 ## 技术栈与第三方致谢
 
 | 用途 | 主要组件 |

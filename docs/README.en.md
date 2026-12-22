@@ -118,6 +118,14 @@ Bug reports, feature requests and pull requests are welcome. Redact private info
 
 [Usage statistics and privacy (Chinese)](USER_GUIDE.md#sec-13-h6)
 
+### Contributors
+
+Thanks to everyone who has contributed code and ideas to yuSnip:
+
+<a href="https://github.com/yusnip/yuSnip/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=yusnip/yuSnip" alt="yuSnip contributors" />
+</a>
+
 ## Technology stack and acknowledgments
 
 | Feature | Main components |
