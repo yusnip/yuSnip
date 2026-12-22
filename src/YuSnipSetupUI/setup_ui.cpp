@@ -234,6 +234,21 @@ static std::wstring TrimTrailingSlash(std::wstring p) {
     return p;
 }
 
+static std::wstring NormalizeLongPath(const std::wstring& path) {
+    if (path.empty()) return path;
+    DWORD needed = GetLongPathNameW(path.c_str(), nullptr, 0);
+    if (needed == 0) return TrimTrailingSlash(path);
+    std::wstring buf(needed, L'\0');
+    DWORD got = GetLongPathNameW(path.c_str(), buf.data(), needed);
+    if (got == 0 || got >= needed) return TrimTrailingSlash(path);
+    buf.resize(got);
+    return TrimTrailingSlash(buf);
+}
+
+static bool PathsEqualInsensitive(const std::wstring& a, const std::wstring& b) {
+    return _wcsicmp(NormalizeLongPath(a).c_str(), NormalizeLongPath(b).c_str()) == 0;
+}
+
 static std::wstring ToLowerCopy(std::wstring s) {
     CharLowerBuffW(s.data(), static_cast<DWORD>(s.size()));
     return s;
@@ -265,6 +280,17 @@ static std::wstring ShortDisplayPath(const std::wstring& full) {
 }
 
 static std::wstring DefaultInstallDir() {
+    HKEY hKey = nullptr;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\yuSnip", 0, KEY_READ, &hKey) == ERROR_SUCCESS) {
+        wchar_t val[MAX_PATH * 2] = {};
+        DWORD type = 0;
+        DWORD cb = sizeof(val) - sizeof(wchar_t);
+        LONG rc = RegQueryValueExW(hKey, L"InstallDir", nullptr, &type, reinterpret_cast<LPBYTE>(val), &cb);
+        RegCloseKey(hKey);
+        if (rc == ERROR_SUCCESS && (type == REG_SZ || type == REG_EXPAND_SZ) && val[0] != L'\0') {
+            return TrimTrailingSlash(val);
+        }
+    }
     wchar_t buf[MAX_PATH] = {};
     if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_LOCAL_APPDATA, nullptr, SHGFP_TYPE_CURRENT, buf))) {
         return std::wstring(buf) + L"\\yuSnip";
@@ -349,6 +375,39 @@ static bool HasFlag(const std::wstring& rawCmd, const wchar_t* flag) {
         pos += f.size();
     }
     return false;
+}
+
+static std::wstring ExtractFlagValue(const std::wstring& rawCmd, const wchar_t* prefix) {
+    std::wstring lower = ToLowerCopy(rawCmd);
+    std::wstring p = ToLowerCopy(prefix);
+    size_t pos = 0;
+    while ((pos = lower.find(p, pos)) != std::wstring::npos) {
+        bool leftOk = (pos == 0) || iswspace(lower[pos - 1]) || lower[pos - 1] == L'"';
+        if (leftOk) {
+            size_t valStart = pos + p.size();
+            if (valStart >= rawCmd.size()) return L"";
+            if (rawCmd[valStart] == L'"') {
+                size_t endQuote = rawCmd.find(L'"', valStart + 1);
+                if (endQuote == std::wstring::npos) return rawCmd.substr(valStart + 1);
+                return rawCmd.substr(valStart + 1, endQuote - valStart - 1);
+            }
+            size_t end = valStart;
+            while (end < rawCmd.size() && !iswspace(rawCmd[end])) ++end;
+            return rawCmd.substr(valStart, end - valStart);
+        }
+        pos += p.size();
+    }
+    return L"";
+}
+
+static bool IsProcessElevated() {
+    HANDLE token = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) return false;
+    TOKEN_ELEVATION elev{};
+    DWORD retLen = 0;
+    bool elevated = GetTokenInformation(token, TokenElevation, &elev, sizeof(elev), &retLen) && elev.TokenIsElevated != 0;
+    CloseHandle(token);
+    return elevated;
 }
 
 static std::wstring ExtractCmdArgsTail(const wchar_t* fullCmdLine) {
@@ -462,6 +521,8 @@ static std::wstring MakeUniqueTempFile(const wchar_t* stem, const wchar_t* ext) 
     return std::wstring(buf);
 }
 
+static void ScheduleDeleteSelf(const std::wstring& oldSelfPath);
+
 static int RunSilentPassthrough(const std::wstring& selfPath, const std::wstring& argsTail) {
     std::wstring enginePath = MakeUniqueTempFile(L"yusnip-engine", L".exe");
     std::wstring err;
@@ -469,29 +530,15 @@ static int RunSilentPassthrough(const std::wstring& selfPath, const std::wstring
         return 1;
     }
 
-    std::wstring cmdLine = L"\"" + enginePath + L"\"";
-    if (!argsTail.empty()) {
-        cmdLine += L" " + argsTail;
-    }
-    std::vector<wchar_t> mutableCmd(cmdLine.begin(), cmdLine.end());
-    mutableCmd.push_back(L'\0');
+    std::wstring dirArg = ExtractFlagValue(argsTail, L"/DIR=");
+    bool needAdmin = !dirArg.empty() && DirectoryRequiresElevation(dirArg) && !IsProcessElevated();
 
-    STARTUPINFOW si{};
-    si.cb = sizeof(si);
-    PROCESS_INFORMATION pi{};
     DWORD exitCode = 1;
-
-    if (CreateProcessW(enginePath.c_str(), mutableCmd.data(), nullptr, nullptr, FALSE,
-            CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
-        WaitForSingleObject(pi.hProcess, INFINITE);
-        GetExitCodeProcess(pi.hProcess, &exitCode);
-        CloseHandle(pi.hThread);
-        CloseHandle(pi.hProcess);
-    } else {
-        // Fallback via ShellExecuteExW if elevation is requested by caller
+    if (needAdmin) {
         SHELLEXECUTEINFOW sei{};
         sei.cbSize = sizeof(sei);
         sei.fMask = SEE_MASK_NOCLOSEPROCESS;
+        sei.lpVerb = L"runas";
         sei.lpFile = enginePath.c_str();
         sei.lpParameters = argsTail.c_str();
         sei.nShow = SW_HIDE;
@@ -499,6 +546,40 @@ static int RunSilentPassthrough(const std::wstring& selfPath, const std::wstring
             WaitForSingleObject(sei.hProcess, INFINITE);
             GetExitCodeProcess(sei.hProcess, &exitCode);
             CloseHandle(sei.hProcess);
+        } else {
+            DWORD e = GetLastError();
+            if (e != 0) exitCode = e;
+        }
+    } else {
+        std::wstring cmdLine = L"\"" + enginePath + L"\"";
+        if (!argsTail.empty()) {
+            cmdLine += L" " + argsTail;
+        }
+        std::vector<wchar_t> mutableCmd(cmdLine.begin(), cmdLine.end());
+        mutableCmd.push_back(L'\0');
+
+        STARTUPINFOW si{};
+        si.cb = sizeof(si);
+        PROCESS_INFORMATION pi{};
+
+        if (CreateProcessW(enginePath.c_str(), mutableCmd.data(), nullptr, nullptr, FALSE,
+                CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+            WaitForSingleObject(pi.hProcess, INFINITE);
+            GetExitCodeProcess(pi.hProcess, &exitCode);
+            CloseHandle(pi.hThread);
+            CloseHandle(pi.hProcess);
+        } else {
+            SHELLEXECUTEINFOW sei{};
+            sei.cbSize = sizeof(sei);
+            sei.fMask = SEE_MASK_NOCLOSEPROCESS;
+            sei.lpFile = enginePath.c_str();
+            sei.lpParameters = argsTail.c_str();
+            sei.nShow = SW_HIDE;
+            if (ShellExecuteExW(&sei) && sei.hProcess) {
+                WaitForSingleObject(sei.hProcess, INFINITE);
+                GetExitCodeProcess(sei.hProcess, &exitCode);
+                CloseHandle(sei.hProcess);
+            }
         }
     }
 
@@ -507,13 +588,24 @@ static int RunSilentPassthrough(const std::wstring& selfPath, const std::wstring
         if (DeleteFileW(enginePath.c_str()) || GetLastError() == ERROR_FILE_NOT_FOUND) break;
         Sleep(100);
     }
+
+    // Clean up temporary in-app update installer after successful silent upgrade
+    if (exitCode == 0) {
+        std::wstring tmpDir = TempDir();
+        std::wstring selfDir = GetDirectoryName(selfPath);
+        std::wstring selfName = GetFileNamePart(selfPath);
+        if (PathsEqualInsensitive(selfDir, tmpDir) && StartsWithInsensitive(selfName, L"yusnip_update_")) {
+            ScheduleDeleteSelf(selfPath);
+        }
+    }
     return static_cast<int>(exitCode);
 }
 
 // ---------------------------------------------------------------------------
 // Legacy Migration Cleanup (Scheme A)
 // ---------------------------------------------------------------------------
-static void UpdateStartupRunKeyIfLegacy(const std::wstring& oldSelfPath, const std::wstring& newLauncherPath) {
+static void UpdateStartupRunKeyIfLegacy(const std::wstring& origSelfPath, const std::wstring& newLauncherPath) {
+    if (origSelfPath.empty() || newLauncherPath.empty()) return;
     HKEY hKey = nullptr;
     if (RegOpenKeyExW(HKEY_CURRENT_USER,
             L"Software\\Microsoft\\Windows\\CurrentVersion\\Run",
@@ -521,22 +613,37 @@ static void UpdateStartupRunKeyIfLegacy(const std::wstring& oldSelfPath, const s
         return;
     }
 
-    wchar_t val[1024] = {};
-    DWORD type = 0;
-    DWORD cb = sizeof(val);
-    if (RegQueryValueExW(hKey, L"yuSnip", nullptr, &type, reinterpret_cast<LPBYTE>(val), &cb) == ERROR_SUCCESS &&
-        (type == REG_SZ || type == REG_EXPAND_SZ)) {
-        std::wstring current(val);
-        // Strip quotes
-        if (current.size() >= 2 && current.front() == L'"' && current.back() == L'"') {
-            current = current.substr(1, current.size() - 2);
+    std::wstring needleLower = ToLowerCopy(origSelfPath);
+    std::vector<std::wstring> toDelete;
+
+    DWORD idx = 0;
+    for (;;) {
+        wchar_t nameBuf[512] = {};
+        DWORD nameLen = 512;
+        DWORD type = 0;
+        wchar_t valBuf[2048] = {};
+        DWORD valBytes = sizeof(valBuf) - sizeof(wchar_t);
+        LONG rc = RegEnumValueW(hKey, idx++, nameBuf, &nameLen, nullptr, &type,
+            reinterpret_cast<LPBYTE>(valBuf), &valBytes);
+        if (rc == ERROR_NO_MORE_ITEMS) break;
+        if (rc != ERROR_SUCCESS) continue;
+        if (type != REG_SZ && type != REG_EXPAND_SZ) continue;
+
+        std::wstring name(nameBuf, nameLen);
+        std::wstring dataLower = ToLowerCopy(valBuf);
+        if (dataLower.find(needleLower) != std::wstring::npos) {
+            toDelete.push_back(name);
         }
-        if (_wcsicmp(current.c_str(), oldSelfPath.c_str()) == 0) {
-            std::wstring replacement = L"\"" + newLauncherPath + L"\"";
-            RegSetValueExW(hKey, L"yuSnip", 0, REG_SZ,
-                reinterpret_cast<const BYTE*>(replacement.c_str()),
-                static_cast<DWORD>((replacement.size() + 1) * sizeof(wchar_t)));
+    }
+
+    if (!toDelete.empty()) {
+        for (const auto& name : toDelete) {
+            RegDeleteValueW(hKey, name.c_str());
         }
+        std::wstring replacement = L"\"" + newLauncherPath + L"\"";
+        RegSetValueExW(hKey, L"yuSnip", 0, REG_SZ,
+            reinterpret_cast<const BYTE*>(replacement.c_str()),
+            static_cast<DWORD>((replacement.size() + 1) * sizeof(wchar_t)));
     }
     RegCloseKey(hKey);
 }
@@ -727,6 +834,7 @@ struct App {
     bool engineCleanupScheduled = false;
 
     std::wstring selfPath;
+    std::wstring origSelfPath;
     std::wstring installDir;
     bool dirRequiresAdmin = false;
     bool optDesktop = true;
@@ -1302,7 +1410,7 @@ struct App {
         SetColor(theme.rule);
         rt->DrawLine(D2D1::Point2F(CONTENT_X, kvTop), D2D1::Point2F(CONTENT_R, kvTop), brush, 1.0f);
 
-        std::wstring oldDisp = ShortDisplayPath(selfPath);
+        std::wstring oldDisp = ShortDisplayPath(origSelfPath);
         DrawTextStr(L"当前旧版", tfKvKey, D2D1::RectF(CONTENT_X, kvTop + 12.0f, CONTENT_X + 74.0f, kvTop + 32.0f), theme.muted);
         DrawTextStr(oldDisp, tfKvVal, D2D1::RectF(CONTENT_X + 74.0f, kvTop + 12.0f, CONTENT_R, kvTop + 30.0f), theme.ink);
         DrawTextStr(L"迁移完成后自动清理，不留残留文件", tfHint, D2D1::RectF(CONTENT_X + 74.0f, kvTop + 31.0f, CONTENT_R, kvTop + 50.0f), theme.subtle);
@@ -1644,8 +1752,20 @@ struct App {
         const bool autoStart = optAutostart;
         const bool needAdmin = dirRequiresAdmin;
         const bool preview = isPreviewOnly;
-        const std::wstring self = selfPath;
+        std::wstring self = selfPath;
         const bool hasPayload = !preview && HasValidPayload(self);
+
+        // Same-folder Scheme A migration: rename running legacy exe in-place so Inno can write the new launcher
+        if (isMigrate && !isPreviewMigrate && hasPayload) {
+            std::wstring selfDir = GetDirectoryName(self);
+            if (PathsEqualInsensitive(selfDir, dir)) {
+                std::wstring renamed = self + L".legacy.tmp";
+                if (MoveFileExW(self.c_str(), renamed.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+                    selfPath = renamed;
+                    self = renamed;
+                }
+            }
+        }
 
         worker = std::thread([this, dir, desk, addPath, autoStart, needAdmin, hasPayload, self]() {
             if (!hasPayload) {
@@ -1780,8 +1900,10 @@ struct App {
     void FinishAndClose(bool launchApp) {
         std::wstring launcherPath = TrimTrailingSlash(installDir) + L"\\yuSnip.exe";
         if (isMigrate && !isPreviewMigrate && !engineCleanupScheduled) {
-            UpdateStartupRunKeyIfLegacy(selfPath, launcherPath);
-            ScheduleDeleteSelf(selfPath);
+            UpdateStartupRunKeyIfLegacy(origSelfPath, launcherPath);
+            if (!PathsEqualInsensitive(selfPath, launcherPath)) {
+                ScheduleDeleteSelf(selfPath);
+            }
             engineCleanupScheduled = true;
         }
         if (launchApp && FileExists(launcherPath)) {
@@ -2042,7 +2164,13 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int) {
     App app;
     app.hInst = hInstance;
     app.selfPath = selfPath;
+    app.origSelfPath = selfPath;
     app.installDir = DefaultInstallDir();
+    std::wstring dirOverride = ExtractFlagValue(argsTail, L"--dir=");
+    if (dirOverride.empty()) dirOverride = ExtractFlagValue(argsTail, L"/DIR=");
+    if (!dirOverride.empty()) {
+        app.installDir = TrimTrailingSlash(dirOverride);
+    }
     app.dirRequiresAdmin = DirectoryRequiresElevation(app.installDir);
     app.dpiScale = GetSystemDpiScale();
 
