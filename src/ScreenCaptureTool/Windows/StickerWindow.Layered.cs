@@ -237,7 +237,7 @@ public partial class StickerWindow
             // 先让呈现窗出帧、再藏 Avalonia 的像素层：两者之间最多重叠一帧（同一张图叠同一张图），不会空一帧
             _pinActive = true;
             SetAvaloniaPixelLayersHidden(true);
-            WheelDiag("分层呈现：接管图片像素");
+            WheelDiag("分层呈现：接管图片像素 " + _pin.DescribeState());
         }
     }
 

@@ -9,6 +9,7 @@ $ProgressPreference = 'SilentlyContinue'
 $repository = 'yusnip/yuSnip'
 $api = "https://api.github.com/repos/$repository"
 $headers = @{ Accept = 'application/vnd.github+json'; 'User-Agent' = 'yuSnip-release' }
+if ($env:GH_TOKEN) { $headers.Authorization = "Bearer $env:GH_TOKEN" }
 
 $projectRoot = Split-Path -Parent $PSScriptRoot
 $privateDir = Join-Path $projectRoot '.local-private\website-deploy'

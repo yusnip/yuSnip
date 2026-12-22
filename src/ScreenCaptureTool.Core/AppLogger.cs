@@ -12,20 +12,19 @@ namespace ScreenCaptureTool.Core
     /// 简易追加式应用日志。线程安全（通过单一 SyncRoot 串行化写入）。
     ///
     /// 双通道记录：
-    /// 1. 内存环形缓冲（所有构建都开启）——供设置「日志」页查看，容量 2000 条；
-    /// 2. 文件落盘（仅 Debug 构建，即 开发运行.bat）——写到源码根目录 log/app.log；
-    ///    正式版（Release/NativeAOT 混淆发布）不写文件，避免在用户机器上产生日志目录。
-    ///
-    /// 日志目录优先定位到当前新项目根目录下的 log：
-    ///   10_Avalonia新项目/log/app.log
-    ///
-    /// 注意：这里不硬编码绝对路径，也不硬编码中文目录完整名称。
-    /// 查找方式是从 exe 目录向上找包含公开解决方案与版本号文件的目录。
-    /// 如果找不到（例如用户只单独拷走 portable 目录），则回退到 exe 目录下的 log。
+    /// 1. 内存环形缓冲（所有构建都开启）——供「日志」窗实时查看与导出，容量 2000 条；
+    /// 2. 按天滚动文件落盘（所有构建都开启，自动脱敏）：
+    ///    - Debug 构建：写到源码根目录 log/yusnip-yyyy-MM-dd.log；
+    ///    - Release 正式版：写到 %APPDATA%/yuSnip/log/yusnip-yyyy-MM-dd.log。
+    ///    每次启动自动清理超过 7 天或总容量超过 10 MB 的最旧日志文件。
     /// </summary>
     public static class AppLogger
     {
         private const int MemoryCapacity = 2000;
+        private const int RetentionDays = 7;
+        private const long MaxTotalLogBytes = 10L * 1024L * 1024L;
+        private const string DailyLogPrefix = "yusnip-";
+        private const string DailyLogPattern = "yusnip-*.log";
 
         private static readonly object SyncRoot = new object();
         private static readonly Lazy<string> LazyLogDirectory = new Lazy<string>(ResolveLogDirectory);
@@ -49,6 +48,8 @@ namespace ScreenCaptureTool.Core
         // 崩溃安全性与旧实现等价：AutoFlush 保证每条写完即进入 OS 文件缓存，进程崩溃不丢已写行。
         private static StreamWriter _fileWriter;
         private static string _cachedLogPath;
+        private static DateTime _cachedLogDate;
+        private static bool _cleanupDone;
         private static bool _fileWriterDisabled;
 
         /// <summary>细节诊断默认关闭；排查时在启动前设置 YUSNIP_VERBOSE_LOG=1，重启进程生效。</summary>
@@ -70,17 +71,10 @@ namespace ScreenCaptureTool.Core
             }
         }
 
-        /// <summary>是否写日志文件：仅 Debug 构建启用；正式版（Release/NativeAOT）只在内存记录。</summary>
+        /// <summary>是否写日志文件：Debug 与 Release 均启用按天滚动落盘（已脱敏，自动清理）。</summary>
         public static bool FileLoggingEnabled
         {
-            get
-            {
-#if DEBUG
-                return true;
-#else
-                return false;
-#endif
-            }
+            get { return true; }
         }
 
         public static string LogDirectory
@@ -90,7 +84,12 @@ namespace ScreenCaptureTool.Core
 
         public static string LogPath
         {
-            get { return Path.Combine(LogDirectory, "app.log"); }
+            get { return GetDailyLogPath(DateTime.Now); }
+        }
+
+        private static string GetDailyLogPath(DateTime time)
+        {
+            return Path.Combine(LogDirectory, DailyLogPrefix + time.ToString("yyyy-MM-dd") + ".log");
         }
 
         /// <summary>获取内存缓冲的线程安全快照（按时间顺序）。</summary>
@@ -183,7 +182,7 @@ namespace ScreenCaptureTool.Core
 
                     if (!FileLoggingEnabled) return;
 
-                    StreamWriter writer = EnsureFileWriter();
+                    StreamWriter writer = EnsureFileWriter(now);
                     if (writer == null) return;
 
                     try
@@ -215,23 +214,29 @@ namespace ScreenCaptureTool.Core
         /// 刻意不指定 Encoding：与旧实现 <c>new StreamWriter(path, true)</c> 保持同一默认
         /// （UTF-8 无 BOM），避免新建日志文件时多出一个 BOM 改变既有字节格式。
         /// </summary>
-        private static StreamWriter EnsureFileWriter()
+        private static StreamWriter EnsureFileWriter(DateTime now)
         {
-            if (_fileWriter != null) return _fileWriter;
             if (_fileWriterDisabled) return null;
+
+            DateTime today = now.Date;
+            if (_fileWriter != null && _cachedLogDate == today) return _fileWriter;
 
             try
             {
-                string path = _cachedLogPath;
-                if (path == null)
-                {
-                    // LogPath 每次访问都要 Path.Combine，缓存下来
-                    path = LogPath;
-                    _cachedLogPath = path;
-                }
+                CloseFileWriterNoLock();
+
+                string path = GetDailyLogPath(today);
+                _cachedLogPath = path;
+                _cachedLogDate = today;
 
                 string dir = Path.GetDirectoryName(path);
                 if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir)) Directory.CreateDirectory(dir);
+
+                if (!_cleanupDone)
+                {
+                    _cleanupDone = true;
+                    CleanupOldLogsNoLock(dir, today, path);
+                }
 
                 _fileWriter = new StreamWriter(path, true) { AutoFlush = true };
                 return _fileWriter;
@@ -240,6 +245,64 @@ namespace ScreenCaptureTool.Core
             {
                 _fileWriterDisabled = true;
                 return null;
+            }
+        }
+
+        /// <summary>清理过期或超出总容量上限的旧日志文件（调用方须已持有 SyncRoot，且异常一律吞掉）。</summary>
+        private static void CleanupOldLogsNoLock(string dir, DateTime today, string currentPath)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) return;
+
+                DateTime minDate = today.AddDays(-(RetentionDays - 1));
+                var files = new DirectoryInfo(dir).GetFiles(DailyLogPattern);
+                var kept = new List<FileInfo>(files.Length);
+
+                for (int i = 0; i < files.Length; i++)
+                {
+                    FileInfo f = files[i];
+                    if (string.Equals(f.FullName, currentPath, StringComparison.OrdinalIgnoreCase))
+                    {
+                        kept.Add(f);
+                        continue;
+                    }
+
+                    bool expired = f.LastWriteTime.Date < minDate;
+                    if (expired)
+                    {
+                        TryDeleteFile(f.FullName);
+                        continue;
+                    }
+                    kept.Add(f);
+                }
+
+                long totalBytes = 0;
+                for (int i = 0; i < kept.Count; i++) totalBytes += kept[i].Length;
+                if (totalBytes <= MaxTotalLogBytes) return;
+
+                kept.Sort((a, b) => a.LastWriteTimeUtc.CompareTo(b.LastWriteTimeUtc));
+                for (int i = 0; i < kept.Count && totalBytes > MaxTotalLogBytes; i++)
+                {
+                    FileInfo f = kept[i];
+                    if (string.Equals(f.FullName, currentPath, StringComparison.OrdinalIgnoreCase)) continue;
+                    long len = f.Length;
+                    if (TryDeleteFile(f.FullName)) totalBytes -= len;
+                }
+            }
+            catch { }
+        }
+
+        private static bool TryDeleteFile(string path)
+        {
+            try
+            {
+                File.Delete(path);
+                return true;
+            }
+            catch
+            {
+                return false;
             }
         }
 
@@ -253,6 +316,7 @@ namespace ScreenCaptureTool.Core
 
         private static string ResolveLogDirectory()
         {
+#if DEBUG
             try
             {
                 DirectoryInfo dir = new DirectoryInfo(AppContext.BaseDirectory);
@@ -273,6 +337,16 @@ namespace ScreenCaptureTool.Core
             }
 
             return Path.Combine(AppContext.BaseDirectory, "log");
+#else
+            try
+            {
+                return Path.Combine(AppSettings.SettingsDirectory, "log");
+            }
+            catch
+            {
+                return Path.Combine(AppContext.BaseDirectory, "log");
+            }
+#endif
         }
 
         private static int SafeGetProcessIdOnce()

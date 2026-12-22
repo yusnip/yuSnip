@@ -148,6 +148,7 @@ internal sealed class LayeredPinSurface : IDisposable
     private bool _hasLast;
     private bool _shown;
     private bool _ownerVisible = true;
+    private bool _firstFrameLogged;
     private bool _disposed;
 
     // —— 采证（由宿主汇总进"缩放段采证 / 拖拽段采证"那一行）——
@@ -477,6 +478,12 @@ internal sealed class LayeredPinSurface : IDisposable
         _last = lay;
         _hasLast = true;
         if (!_shown && _ownerVisible) ShowSurface();
+        if (!_firstFrameLogged)
+        {
+            _firstFrameLogged = true;
+            AppLogger.Info($"LayeredPinSurface: 首帧已提交 hwnd={_hwnd} rect=({lay.WinL},{lay.WinT}){lay.WinW}x{lay.WinH} "
+                + $"alpha={lay.Alpha} shadow={lay.ShadowOn} visible={NativeMethods.IsWindowVisible(_hwnd)} ownerVisible={_ownerVisible}");
+        }
 
         _statFrames++;
         _statDrawMs += drawMs; if (drawMs > _statDrawMax) _statDrawMax = drawMs;
@@ -714,6 +721,27 @@ internal sealed class LayeredPinSurface : IDisposable
         NativeMethods.ShowWindow(_hwnd, SW_SHOWNA);
         _shown = true;
         SyncZOrder();
+        bool actualVisible = NativeMethods.IsWindowVisible(_hwnd);
+        if (!actualVisible)
+        {
+            AppLogger.Warn($"LayeredPinSurface: ShowSurface 后仍不可见 hwnd={_hwnd} owner={_owner}");
+        }
+    }
+
+    /// <summary>输出呈现窗与交互窗当前的实际几何与可见性快照（用于排查隐形/错位贴图）。</summary>
+    public string DescribeState()
+    {
+        if (_disposed || _hwnd == IntPtr.Zero) return "disposed";
+        bool vis = NativeMethods.IsWindowVisible(_hwnd);
+        bool ownerVis = _owner != IntPtr.Zero && NativeMethods.IsWindowVisible(_owner);
+        string pinRect = NativeMethods.GetWindowRect(_hwnd, out var pr)
+            ? $"({pr.Left},{pr.Top}){pr.Right - pr.Left}x{pr.Bottom - pr.Top}"
+            : "?";
+        string ownerRect = _owner != IntPtr.Zero && NativeMethods.GetWindowRect(_owner, out var orr)
+            ? $"({orr.Left},{orr.Top}){orr.Right - orr.Left}x{orr.Bottom - orr.Top}"
+            : "?";
+        return $"hwnd={_hwnd} vis={vis} shown={_shown} ownerVis={ownerVis} alpha={(_hasLast ? _last.Alpha : -1)} "
+            + $"pinRect={pinRect} ownerRect={ownerRect}";
     }
 
     private void HideSurface()
