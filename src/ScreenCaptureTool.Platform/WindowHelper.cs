@@ -592,6 +592,100 @@ namespace ScreenCaptureTool.Platform
             }
         }
 
+        private sealed class CloakedCursorGuard
+        {
+            public required IntPtr PreviousWndProc { get; init; }
+            public required NativeMethods.WndProcDelegate WndProc { get; init; }
+            public required IntPtr WndProcPtr { get; init; }
+            public volatile bool Suppress;
+        }
+
+        private static readonly ConcurrentDictionary<IntPtr, CloakedCursorGuard> CloakedCursorGuards = new();
+
+        /// <summary>
+        /// 在窗口处于 DWM Cloak（首帧未呈现）期间拦截 WM_NCHITTEST / WM_SETCURSOR，
+        /// 防止系统在软件准星可见前就把硬件光标隐藏或切换成默认箭头导致闪烁。
+        /// 解除抑制时只清标志不强拆子类链，避免破坏 Show() 期间叠加其上的 EnforceTopmost；
+        /// 窗口关闭时由 <see cref="ReleaseCloakedCursorGuard"/> 在 StopEnforceTopmost 之后按 LIFO 还原。
+        /// </summary>
+        public static bool SetCloakedCursorSuppressed(IntPtr hwnd, bool suppress)
+        {
+            if (hwnd == IntPtr.Zero) return false;
+            try
+            {
+                if (!suppress)
+                {
+                    if (CloakedCursorGuards.TryGetValue(hwnd, out var existingOff))
+                        existingOff.Suppress = false;
+                    return true;
+                }
+
+                if (CloakedCursorGuards.TryGetValue(hwnd, out var existingOn))
+                {
+                    existingOn.Suppress = true;
+                    return true;
+                }
+
+                NativeMethods.WndProcDelegate? proc = null;
+                proc = (hWnd, msg, wParam, lParam) =>
+                {
+                    if (CloakedCursorGuards.TryGetValue(hWnd, out var state))
+                    {
+                        if (state.Suppress)
+                        {
+                            if (msg == NativeMethods.WM_NCHITTEST)
+                                return NativeMethods.HTTRANSPARENT;
+                            if (msg == NativeMethods.WM_SETCURSOR)
+                                return new IntPtr(1);
+                        }
+                        return NativeMethods.CallWindowProc(state.PreviousWndProc, hWnd, msg, wParam, lParam);
+                    }
+                    return NativeMethods.DefWindowProcW(hWnd, msg, wParam, lParam);
+                };
+
+                IntPtr procPtr = Marshal.GetFunctionPointerForDelegate(proc);
+                IntPtr previous = NativeMethods.SetWindowLongPtr(hwnd, NativeMethods.GWL_WNDPROC, procPtr);
+                if (previous == IntPtr.Zero) return false;
+
+                CloakedCursorGuards[hwnd] = new CloakedCursorGuard
+                {
+                    PreviousWndProc = previous,
+                    WndProc = proc,
+                    WndProcPtr = procPtr,
+                    Suppress = true,
+                };
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        /// <summary>窗口关闭时卸载首帧光标抑制子类化（须在 StopEnforceTopmost 之后调用）。</summary>
+        public static void ReleaseCloakedCursorGuard(IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero) return;
+            if (CloakedCursorGuards.TryRemove(hwnd, out var state))
+            {
+                state.Suppress = false;
+                if (NativeMethods.GetWindowLongPtr(hwnd, NativeMethods.GWL_WNDPROC) != state.WndProcPtr) return;
+                try { NativeMethods.SetWindowLongPtr(hwnd, NativeMethods.GWL_WNDPROC, state.PreviousWndProc); } catch { }
+            }
+        }
+
+        /// <summary>主动重发一次 WM_SETCURSOR，让解隐匿后的窗口立即生效当前 Cursor（无需等待鼠标移动）。</summary>
+        public static void RefreshWindowCursor(IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero) return;
+            try
+            {
+                nint lParam = (nint)(((uint)NativeMethods.WM_MOUSEMOVE << 16) | (uint)NativeMethods.HTCLIENT);
+                NativeMethods.SendMessageW(hwnd, NativeMethods.WM_SETCURSOR, hwnd, lParam);
+            }
+            catch { }
+        }
+
         /// <summary>
         /// 整窗鼠标穿透开关（<c>WS_EX_TRANSPARENT</c>）：系统在问「这一点归谁」<b>之前</b>就把本窗整体跳过，
         /// 比 <c>WM_NCHITTEST</c> 返回 <c>HTTRANSPARENT</c> 那条形而上的路硬——后者只答命中测试这一问，
