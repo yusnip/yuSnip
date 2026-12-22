@@ -173,18 +173,8 @@ namespace ScreenCaptureTool.Core
 
         private static string GetExecutablePath()
         {
-            try
-            {
-                string p = Environment.ProcessPath;
-                if (!string.IsNullOrEmpty(p)) return p;
-            }
-            catch { }
-
-            try
-            {
-                return System.Diagnostics.Process.GetCurrentProcess().MainModule.FileName;
-            }
-            catch { return null; }
+            string p = AppPaths.LauncherExecutablePath;
+            return string.IsNullOrEmpty(p) ? null : p;
         }
     }
 }

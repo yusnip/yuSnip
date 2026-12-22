@@ -738,7 +738,13 @@ namespace ScreenCaptureTool.Core
 
         public static string SettingsDirectory
         {
-            get { return _isolatedSettingsDirectory ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "yuSnip"); }
+            get
+            {
+                if (_isolatedSettingsDirectory != null) return _isolatedSettingsDirectory;
+                return AppPaths.IsPortable
+                    ? Path.Combine(AppPaths.InstallDirectory, "data")
+                    : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "yuSnip");
+            }
         }
 
         public static string SettingsPath
