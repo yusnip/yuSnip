@@ -2188,6 +2188,12 @@ public partial class App : Application
                 Dispatcher.UIThread.Post(() =>
                 {
                     if (IsShuttingDown) return;
+                    if (string.Equals(message.Trim(), "__yusnip_shutdown__", StringComparison.Ordinal))
+                    {
+                        AppLogger.Info("IPC: 收到安装程序退出请求，正在保存会话并优雅退出");
+                        _ = ShutdownAfterTrayClose();
+                        return;
+                    }
                     AppLogger.Info($"IPC: 派发命令，UI 排队={queued.ElapsedMilliseconds}ms");
                     if (message.StartsWith(Program.ActionMessagePrefix, StringComparison.Ordinal))
                         RunAction(message.Substring(Program.ActionMessagePrefix.Length));

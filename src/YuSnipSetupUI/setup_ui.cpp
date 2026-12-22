@@ -19,6 +19,7 @@
 #include <shlobj.h>
 #include <shlwapi.h>
 #include <objbase.h>
+#include <tlhelp32.h>
 #include <d2d1.h>
 #include <dwrite.h>
 #include <dwrite_1.h>
@@ -523,6 +524,89 @@ static std::wstring MakeUniqueTempFile(const wchar_t* stem, const wchar_t* ext) 
 
 static void ScheduleDeleteSelf(const std::wstring& oldSelfPath);
 
+enum class RunningCoreState {
+    None,
+    ClosableAtCurrentLevel,
+    RequiresElevation
+};
+
+static bool TrySendIpcShutdown() {
+    static constexpr wchar_t kPipeName[] = L"\\\\.\\pipe\\yuSnip_IPC_Pipe";
+    static constexpr char kCmd[] = "__yusnip_shutdown__";
+    HANDLE hPipe = CreateFileW(kPipeName, GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
+        SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, nullptr);
+    if (hPipe == INVALID_HANDLE_VALUE && GetLastError() == ERROR_PIPE_BUSY) {
+        if (WaitNamedPipeW(kPipeName, 150)) {
+            hPipe = CreateFileW(kPipeName, GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
+                SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, nullptr);
+        }
+    }
+    if (hPipe == INVALID_HANDLE_VALUE || hPipe == nullptr) return false;
+    DWORD written = 0;
+    bool ok = WriteFile(hPipe, kCmd, static_cast<DWORD>(sizeof(kCmd) - 1), &written, nullptr) &&
+              written == static_cast<DWORD>(sizeof(kCmd) - 1);
+    CloseHandle(hPipe);
+    return ok;
+}
+
+static RunningCoreState CheckAndCloseRunningCore(bool allowTerminate) {
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) return RunningCoreState::None;
+
+    PROCESSENTRY32W pe{};
+    pe.dwSize = sizeof(pe);
+    std::vector<DWORD> pids;
+    if (Process32FirstW(snap, &pe)) {
+        do {
+            if (_wcsicmp(pe.szExeFile, L"yuSnip.Core.exe") == 0) {
+                pids.push_back(pe.th32ProcessID);
+            }
+        } while (Process32NextW(snap, &pe));
+    }
+    CloseHandle(snap);
+
+    if (pids.empty()) return RunningCoreState::None;
+
+    bool sawAccessDenied = false;
+    for (DWORD pid : pids) {
+        HANDLE h = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, pid);
+        if (h) {
+            if (allowTerminate) {
+                TerminateProcess(h, 0);
+                WaitForSingleObject(h, 2500);
+            }
+            CloseHandle(h);
+        } else if (GetLastError() == ERROR_ACCESS_DENIED) {
+            sawAccessDenied = true;
+        }
+    }
+
+    if (sawAccessDenied) return RunningCoreState::RequiresElevation;
+    if (allowTerminate) {
+        Sleep(200);
+        if (CheckAndCloseRunningCore(false) == RunningCoreState::None) {
+            return RunningCoreState::None;
+        }
+    }
+    return RunningCoreState::ClosableAtCurrentLevel;
+}
+
+static void EnsureRunningCoreClosedOrNeedElevation(bool& outNeedElevate) {
+    outNeedElevate = false;
+    if (CheckAndCloseRunningCore(false) == RunningCoreState::None) return;
+
+    TrySendIpcShutdown();
+    for (int i = 0; i < 18; ++i) {
+        Sleep(100);
+        if (CheckAndCloseRunningCore(false) == RunningCoreState::None) return;
+    }
+
+    RunningCoreState st = CheckAndCloseRunningCore(true);
+    if (st == RunningCoreState::RequiresElevation && !IsProcessElevated()) {
+        outNeedElevate = true;
+    }
+}
+
 static int RunSilentPassthrough(const std::wstring& selfPath, const std::wstring& argsTail) {
     std::wstring enginePath = MakeUniqueTempFile(L"yusnip-engine", L".exe");
     std::wstring err;
@@ -531,16 +615,34 @@ static int RunSilentPassthrough(const std::wstring& selfPath, const std::wstring
     }
 
     std::wstring dirArg = ExtractFlagValue(argsTail, L"/DIR=");
-    bool needAdmin = !dirArg.empty() && DirectoryRequiresElevation(dirArg) && !IsProcessElevated();
+    bool needDirAdmin = !dirArg.empty() && DirectoryRequiresElevation(dirArg) && !IsProcessElevated();
+
+    // Wait briefly for in-app update parent to finish exiting; fall back to IPC/terminate/elevation
+    bool needCoreElevate = false;
+    if (CheckAndCloseRunningCore(false) != RunningCoreState::None) {
+        for (int i = 0; i < 30; ++i) {
+            Sleep(100);
+            if (CheckAndCloseRunningCore(false) == RunningCoreState::None) break;
+        }
+        EnsureRunningCoreClosedOrNeedElevation(needCoreElevate);
+    }
+
+    bool elevate = needDirAdmin || needCoreElevate;
+    std::wstring forwardArgs = argsTail;
+    if (needCoreElevate && !needDirAdmin &&
+        !HasFlag(forwardArgs, L"/CURRENTUSER") && !HasFlag(forwardArgs, L"/ALLUSERS")) {
+        if (!forwardArgs.empty()) forwardArgs += L" ";
+        forwardArgs += L"/CURRENTUSER";
+    }
 
     DWORD exitCode = 1;
-    if (needAdmin) {
+    if (elevate) {
         SHELLEXECUTEINFOW sei{};
         sei.cbSize = sizeof(sei);
         sei.fMask = SEE_MASK_NOCLOSEPROCESS;
         sei.lpVerb = L"runas";
         sei.lpFile = enginePath.c_str();
-        sei.lpParameters = argsTail.c_str();
+        sei.lpParameters = forwardArgs.c_str();
         sei.nShow = SW_HIDE;
         if (ShellExecuteExW(&sei) && sei.hProcess) {
             WaitForSingleObject(sei.hProcess, INFINITE);
@@ -552,8 +654,8 @@ static int RunSilentPassthrough(const std::wstring& selfPath, const std::wstring
         }
     } else {
         std::wstring cmdLine = L"\"" + enginePath + L"\"";
-        if (!argsTail.empty()) {
-            cmdLine += L" " + argsTail;
+        if (!forwardArgs.empty()) {
+            cmdLine += L" " + forwardArgs;
         }
         std::vector<wchar_t> mutableCmd(cmdLine.begin(), cmdLine.end());
         mutableCmd.push_back(L'\0');
@@ -573,7 +675,7 @@ static int RunSilentPassthrough(const std::wstring& selfPath, const std::wstring
             sei.cbSize = sizeof(sei);
             sei.fMask = SEE_MASK_NOCLOSEPROCESS;
             sei.lpFile = enginePath.c_str();
-            sei.lpParameters = argsTail.c_str();
+            sei.lpParameters = forwardArgs.c_str();
             sei.nShow = SW_HIDE;
             if (ShellExecuteExW(&sei) && sei.hProcess) {
                 WaitForSingleObject(sei.hProcess, INFINITE);
@@ -1810,10 +1912,19 @@ struct App {
             params += L" /TASKS=\"" + tasks + L"\"";
             params += L" /LOG=\"" + logPath + L"\"";
 
+            bool needCoreElevate = false;
+            EnsureRunningCoreClosedOrNeedElevation(needCoreElevate);
+            bool elevateEngine = needAdmin || needCoreElevate;
+            if (needAdmin) {
+                params += L" /ALLUSERS";
+            } else if (elevateEngine) {
+                params += L" /CURRENTUSER";
+            }
+
             HANDLE hProc = nullptr;
             bool canceled = false;
 
-            if (needAdmin) {
+            if (elevateEngine) {
                 SHELLEXECUTEINFOW sei{};
                 sei.cbSize = sizeof(sei);
                 sei.fMask = SEE_MASK_NOCLOSEPROCESS;
@@ -1891,7 +2002,10 @@ struct App {
                 Sleep(260);
                 PostMessageW(hwnd, WM_APP_DONE, 0, 0);
             } else {
-                auto* msg = new std::wstring(L"安装引擎返回错误码 " + std::to_wstring(exitCode) + L"，请查看日志了解详情。");
+                std::wstring errText = (exitCode == 5)
+                    ? L"检测到现有 yuSnip 进程正在运行且无法自动关闭，请先右键托盘退出 yuSnip 后重试。"
+                    : (L"安装引擎返回错误码 " + std::to_wstring(exitCode) + L"，请查看日志了解详情。");
+                auto* msg = new std::wstring(errText);
                 PostMessageW(hwnd, WM_APP_ERROR, 0, reinterpret_cast<LPARAM>(msg));
             }
         });
