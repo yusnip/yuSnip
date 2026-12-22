@@ -127,11 +127,11 @@ try {
     [IO.Compression.ZipFile]::CreateFromDirectory($portableStage, $portableZip, [IO.Compression.CompressionLevel]::Optimal, $false)
     $portableHash = Get-ReleaseSha256 -LiteralPath $portableZip
 
-    # 4. 使用 Inno Setup 6 编译安装版
+    # 4. 使用 Inno Setup 6 编译静默安装引擎 + 自绘原生 Direct2D 安装外壳（PE Overlay）
     $setupExe = $null
     $setupHash = $null
     if (-not $SkipInstaller) {
-        Write-Host "[4/4] 正在编译安装版 Setup.exe ..."
+        Write-Host "[4/4] 正在编译安装版 Setup.exe (原生 Direct2D 外壳 + Inno 引擎) ..."
         $issPath = Join-Path $projectRoot 'installer\yuSnip.iss'
         if (-not (Test-Path -LiteralPath $issPath)) {
             $issPath = Join-Path $scriptRepoRoot 'installer\yuSnip.iss'
@@ -150,11 +150,70 @@ try {
         if (-not $iscc) {
             throw '未找到 Inno Setup 6 (ISCC.exe)，请先安装 JRSoftware.InnoSetup。'
         }
+
+        $engineBase = 'yuSnip-engine'
+        $engineExe = Join-Path $work "$engineBase.exe"
+        & $iscc "/DAppVersion=$version" "/DSourceDir=$stagingDir" "/DOutputDir=$work" "/DOutputBaseFilename=$engineBase" $issPath | Out-Host
+        if ($LASTEXITCODE -ne 0) { throw 'Inno Setup 编译安装引擎失败。' }
+        if (-not (Test-Path -LiteralPath $engineExe)) { throw "未生成安装引擎：$engineExe" }
+
+        $setupUiDir = Join-Path $srcDir 'YuSnipSetupUI'
+        if (-not (Test-Path -LiteralPath $setupUiDir -PathType Container)) {
+            $setupUiDir = Join-Path $scriptRepoRoot 'src\YuSnipSetupUI'
+        }
+        if (-not (Test-Path -LiteralPath $setupUiDir -PathType Container)) {
+            throw "缺少自定义安装外壳源码目录：$setupUiDir"
+        }
+
+        $uiRes = Join-Path $work 'setup_ui.res'
+        $uiObj = Join-Path $work 'setup_ui.obj'
+        $uiExe = Join-Path $work 'YuSnipSetupUI.exe'
+        Push-Location -LiteralPath $setupUiDir
+        try {
+            $uiBat = Join-Path $work 'build-setup-ui.bat'
+            $uiBatContent = @(
+                '@echo off',
+                "call `"$vcvars`" || exit /b 1",
+                "rc.exe /nologo /d YUSNIP_VER_MAJOR=$verMajor /d YUSNIP_VER_MINOR=$verMinor /d YUSNIP_VER_PATCH=$verPatch /d YUSNIP_VER_STR=\`"$version.0\`" /fo `"$uiRes`" `"setup_ui.rc`" || exit /b 1",
+                "cl.exe /c /O2 /MT /EHsc /std:c++17 /utf-8 /nologo /DUNICODE /D_UNICODE /DYUSNIP_VERSION_STR=L\`"$version\`" /Fo`"$uiObj`" `"setup_ui.cpp`" || exit /b 1",
+                "link.exe /NOLOGO /SUBSYSTEM:WINDOWS /OPT:REF /OPT:ICF /OUT:`"$uiExe`" `"$uiObj`" `"$uiRes`" d2d1.lib dwrite.lib ole32.lib shell32.lib user32.lib gdi32.lib advapi32.lib kernel32.lib uuid.lib shlwapi.lib || exit /b 1"
+            ) -join "`r`n"
+            [IO.File]::WriteAllText($uiBat, $uiBatContent, [Text.Encoding]::Default)
+            & cmd.exe /d /c $uiBat | Out-Host
+            if ($LASTEXITCODE -ne 0) { throw '原生安装外壳编译失败。' }
+        } finally { Pop-Location }
+
+        # 拼接最终安装包：YuSnipSetupUI.exe + yuSnip-engine.exe + 24 字节 footer ("YSSETUP1" + LE uint64 offset + LE uint64 length)
         $baseName = "yuSnip-$version-Setup"
-        & $iscc "/DAppVersion=$version" "/DSourceDir=$stagingDir" "/DOutputDir=$OutputDir" "/DOutputBaseFilename=$baseName" $issPath | Out-Host
-        if ($LASTEXITCODE -ne 0) { throw 'Inno Setup 编译安装包失败。' }
         $setupExe = Join-Path $OutputDir "$baseName.exe"
+        $uiBytes = [IO.File]::ReadAllBytes($uiExe)
+        $payloadOffset = [uint64]$uiBytes.LongLength
+        $engineLen = [uint64](Get-Item -LiteralPath $engineExe).Length
+
+        $outStream = [IO.File]::Create($setupExe)
+        try {
+            $outStream.Write($uiBytes, 0, $uiBytes.Length)
+            $inStream = [IO.File]::OpenRead($engineExe)
+            try {
+                $inStream.CopyTo($outStream, 1048576)
+            } finally {
+                $inStream.Dispose()
+            }
+            $magicBytes = [Text.Encoding]::ASCII.GetBytes('YSSETUP1')
+            $offsetBytes = [BitConverter]::GetBytes($payloadOffset)
+            $lengthBytes = [BitConverter]::GetBytes($engineLen)
+            $outStream.Write($magicBytes, 0, 8)
+            $outStream.Write($offsetBytes, 0, 8)
+            $outStream.Write($lengthBytes, 0, 8)
+        } finally {
+            $outStream.Dispose()
+        }
+
         if (-not (Test-Path -LiteralPath $setupExe)) { throw "未生成安装包：$setupExe" }
+        $setupInfo = Get-Item -LiteralPath $setupExe
+        if ($setupInfo.VersionInfo.FileVersion -ne "$version.0") {
+            throw "安装包版本不匹配：$($setupInfo.VersionInfo.FileVersion)，预期=$version.0"
+        }
         $setupHash = Get-ReleaseSha256 -LiteralPath $setupExe
     }
 
