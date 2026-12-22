@@ -35,6 +35,8 @@ public static partial class NativeMethods
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool GetCursorInfo(ref RecordingCursorInfo info);
     [DllImport("user32.dll", SetLastError = true)]
+    public static extern nint LoadCursorW(nint hInstance, nint lpCursorName);
+    [DllImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool GetIconInfo(nint icon, out RecordingIconInfo info);
     [DllImport("user32.dll", SetLastError = true)]
