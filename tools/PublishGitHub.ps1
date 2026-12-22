@@ -139,11 +139,13 @@ try {
     }
 
     if (-not $existing -and $work) {
+        $setupName = [IO.Path]::GetFileName($package.SetupExe)
+        $portableName = [IO.Path]::GetFileName($package.PortableZip)
         if (-not $draft) {
-            $body = @{ tag_name = $tag; target_commitish = $commit; name = "yuSnip $tag（Windows x64 GitHub 版）"; draft = $true; body = "$($package.Notes)`n`n$marker" }
+            $pkgNote = "**安装包说明**`n- **安装版（推荐）**：``$setupName``（支持自定义路径、开机自启与旧版单文件平滑迁移）`n- **便携版**：``$portableName``（解压即用，配置与组件随目录保存）"
+            $body = @{ tag_name = $tag; target_commitish = $commit; name = "yuSnip $tag（Windows x64 GitHub 版）"; draft = $true; body = "$pkgNote`n`n$($package.Notes)`n`n$marker" }
             $draft = Invoke-RestMethod -Uri "$api/releases" -Method Post -Headers $publishHeaders -Body ([Text.Encoding]::UTF8.GetBytes(($body | ConvertTo-Json))) -ContentType 'application/json; charset=utf-8' -UseBasicParsing -TimeoutSec 30
         }
-        $setupName = [IO.Path]::GetFileName($package.SetupExe)
         $setupAsset = $draft.assets | Where-Object name -eq $setupName | Select-Object -First 1
         if ($setupAsset) {
             if ($setupAsset.state -ne 'uploaded' -or $setupAsset.digest -notmatch '^sha256:[a-f0-9]{64}$') { throw "草稿中的 $setupName 附件不完整。" }
@@ -151,7 +153,6 @@ try {
         } else {
             $setupHash = Add-ReleaseAsset $draft $package.SetupExe 'application/octet-stream' $publishHeaders
         }
-        $portableName = [IO.Path]::GetFileName($package.PortableZip)
         $portableAsset = $draft.assets | Where-Object name -eq $portableName | Select-Object -First 1
         if ($portableAsset) {
             if ($portableAsset.state -ne 'uploaded' -or $portableAsset.digest -notmatch '^sha256:[a-f0-9]{64}$') { throw "草稿中的 $portableName 附件不完整。" }
