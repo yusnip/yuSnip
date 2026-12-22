@@ -115,12 +115,586 @@ public static partial class ImageStitcher
     /// 取 top-2 峰做歧义检查，再用 24px 接缝窄带 2D 复核排除"亮度相同内容不同"。
     /// 整条路径亚毫秒级；任何一步不满足即返回 Unreliable，由调用方回退全引擎。
     /// </summary>
+    internal readonly record struct CrossAxisMask(int Start, int End)
+    {
+        public bool IsValid => End > Start;
+        public int Length => Math.Max(0, End - Start);
+        public static CrossAxisMask Full(int crossLength) => new(0, Math.Max(0, crossLength));
+        public CrossAxisMask Clamp(int crossLength)
+        {
+            if (crossLength <= 0) return new(0, 0);
+            int s = Math.Clamp(Start, 0, crossLength);
+            int e = Math.Clamp(End, s, crossLength);
+            return e - s >= 8 ? new(s, e) : Full(crossLength);
+        }
+    }
+
+    internal const int TileGridAlong = 8;
+    internal const int TileGridCross = 4;
+    internal const int TileCount = TileGridAlong * TileGridCross;
+
+    internal readonly record struct OverlapQuality(
+        double FullMad,
+        double SeamMad,
+        double EdgeMad,
+        double EdgeMismatchRatio,
+        int EdgeSamples,
+        double ChangedPixelRatio,
+        double FullRobustMad,
+        double BestHalfEdgeMad,
+        double BestHalfEdgeMismatchRatio,
+        double InlierTileRatio,
+        int TexturedTiles)
+    {
+        public static OverlapQuality Invalid => new(
+            double.PositiveInfinity,
+            double.PositiveInfinity,
+            double.PositiveInfinity,
+            1.0,
+            0,
+            1.0,
+            double.PositiveInfinity,
+            double.PositiveInfinity,
+            1.0,
+            0.0,
+            0);
+    }
+
+    internal static void SummarizeTileConsensus(
+        ReadOnlySpan<int> tileSamples,
+        ReadOnlySpan<long> tileLumSum,
+        ReadOnlySpan<int> tileEdgeSamples,
+        ReadOnlySpan<long> tileEdgeDiffSum,
+        ReadOnlySpan<int> tileEdgeMismatches,
+        double fallbackFullMad,
+        double fallbackEdgeMad,
+        double fallbackEdgeMis,
+        out double fullRobustMad,
+        out double bestHalfEdgeMad,
+        out double bestHalfEdgeMis,
+        out double inlierTileRatio,
+        out int texturedTiles)
+    {
+        Span<double> lumMads = stackalloc double[TileCount];
+        int lumCount = 0;
+        Span<double> edgeScores = stackalloc double[TileCount];
+        Span<double> edgeMads = stackalloc double[TileCount];
+        Span<double> edgeMisArr = stackalloc double[TileCount];
+        texturedTiles = 0;
+        int inlierTiles = 0;
+
+        for (int t = 0; t < TileCount; t++)
+        {
+            int samples = tileSamples[t];
+            if (samples >= 4)
+            {
+                double lm = tileLumSum[t] / (double)samples;
+                int ins = lumCount++;
+                while (ins > 0 && lumMads[ins - 1] > lm)
+                {
+                    lumMads[ins] = lumMads[ins - 1];
+                    ins--;
+                }
+                lumMads[ins] = lm;
+            }
+
+            int eSamples = tileEdgeSamples[t];
+            if (eSamples >= 4)
+            {
+                double tEdgeMad = tileEdgeDiffSum[t] / (double)eSamples;
+                double tEdgeMis = tileEdgeMismatches[t] / (double)eSamples;
+                double tLumMad = samples > 0 ? tileLumSum[t] / (double)samples : tEdgeMad;
+                if ((tEdgeMad <= 24.0 && tEdgeMis <= 0.22) || (tLumMad <= 5.0 && tEdgeMis <= 0.26))
+                    inlierTiles++;
+
+                double score = tEdgeMad + tEdgeMis * 80.0;
+                int ins = texturedTiles++;
+                while (ins > 0 && edgeScores[ins - 1] > score)
+                {
+                    edgeScores[ins] = edgeScores[ins - 1];
+                    edgeMads[ins] = edgeMads[ins - 1];
+                    edgeMisArr[ins] = edgeMisArr[ins - 1];
+                    ins--;
+                }
+                edgeScores[ins] = score;
+                edgeMads[ins] = tEdgeMad;
+                edgeMisArr[ins] = tEdgeMis;
+            }
+        }
+
+        if (lumCount > 0)
+        {
+            int keep = Math.Max(1, (int)Math.Ceiling(lumCount * 0.55));
+            double sum = 0.0;
+            for (int i = 0; i < keep; i++) sum += lumMads[i];
+            fullRobustMad = sum / keep;
+        }
+        else
+        {
+            fullRobustMad = fallbackFullMad;
+        }
+
+        if (texturedTiles > 0)
+        {
+            int keep = Math.Max(1, (int)Math.Ceiling(texturedTiles * 0.50));
+            double eMadSum = 0.0;
+            double eMisSum = 0.0;
+            for (int i = 0; i < keep; i++)
+            {
+                eMadSum += edgeMads[i];
+                eMisSum += edgeMisArr[i];
+            }
+            bestHalfEdgeMad = eMadSum / keep;
+            bestHalfEdgeMis = eMisSum / keep;
+            inlierTileRatio = inlierTiles / (double)texturedTiles;
+        }
+        else
+        {
+            bestHalfEdgeMad = fallbackEdgeMad;
+            bestHalfEdgeMis = fallbackEdgeMis;
+            inlierTileRatio = 1.0;
+        }
+    }
+
+    internal static double ComputeAlignmentCost(in OverlapQuality q)
+    {
+        if (!double.IsFinite(q.FullMad)) return double.PositiveInfinity;
+        if (q.TexturedTiles >= 4)
+            return q.FullRobustMad + q.BestHalfEdgeMad * 0.45 + q.BestHalfEdgeMismatchRatio * 40.0 + (1.0 - q.InlierTileRatio) * 18.0;
+        if (q.EdgeSamples >= 16)
+            return q.FullMad + q.EdgeMad * 0.45 + q.EdgeMismatchRatio * 40.0;
+        return q.FullMad;
+    }
+
+    internal static bool PassesStrictQuality(
+        in OverlapQuality q,
+        double maxSeamMad,
+        double maxFullMad = 16.0)
+    {
+        if (!double.IsFinite(q.FullMad)) return false;
+        if (q.TexturedTiles >= 4)
+        {
+            return q.FullRobustMad <= maxFullMad
+                && q.InlierTileRatio >= 0.35
+                && q.BestHalfEdgeMad <= 24.0
+                && q.BestHalfEdgeMismatchRatio <= 0.22;
+        }
+        if (q.SeamMad > maxSeamMad || q.FullMad > maxFullMad)
+            return false;
+        if (q.EdgeSamples >= 16 && (q.EdgeMad > 26.0 || q.EdgeMismatchRatio > 0.24))
+            return false;
+        return true;
+    }
+
+    private static unsafe int MaxChannelDiff(byte* a, byte* b)
+    {
+        int db = Math.Abs(a[0] - b[0]);
+        int dg = Math.Abs(a[1] - b[1]);
+        int dr = Math.Abs(a[2] - b[2]);
+        return Math.Max(db, Math.Max(dg, dr));
+    }
+
+    /// <summary>
+    /// 单次 LockBits 同时评估全重叠亮度 MAD、局部梯度边缘失配（防止白底稀释）、
+    /// 中部接缝窄带 MAD 与追加边缘 MAD。支持横向有效列掩膜排除悬浮窗静态边缘与滚动条。
+    /// </summary>
+    internal static unsafe OverlapQuality EvaluateOverlapQuality(
+        Bitmap previous,
+        Bitmap current,
+        ScrollAxis axis,
+        int delta,
+        int seamBand,
+        CrossAxisMask? crossMask = null)
+    {
+        bool vertical = axis == ScrollAxis.Vertical;
+        int alongPrev = vertical ? previous.Height : previous.Width;
+        int alongCur = vertical ? current.Height : current.Width;
+        int crossLen = vertical ? previous.Width : previous.Height;
+        int crossCur = vertical ? current.Width : current.Height;
+        if (alongPrev != alongCur || crossLen != crossCur || crossLen < 8 || alongPrev < 24)
+            return OverlapQuality.Invalid;
+
+        BitmapData pd = previous.LockBits(
+            new Rectangle(0, 0, previous.Width, previous.Height),
+            ImageLockMode.ReadOnly,
+            PixelFormat.Format32bppRgb);
+        BitmapData cd = current.LockBits(
+            new Rectangle(0, 0, current.Width, current.Height),
+            ImageLockMode.ReadOnly,
+            PixelFormat.Format32bppRgb);
+        try
+        {
+            return EvaluateOverlapQualityLocked(
+                pd, cd, previous.Width, previous.Height, axis, delta, seamBand, crossMask);
+        }
+        finally
+        {
+            previous.UnlockBits(pd);
+            current.UnlockBits(cd);
+        }
+    }
+
+    private static unsafe OverlapQuality EvaluateOverlapQualityLocked(
+        BitmapData pd,
+        BitmapData cd,
+        int width,
+        int height,
+        ScrollAxis axis,
+        int delta,
+        int seamBand,
+        CrossAxisMask? crossMask)
+    {
+        bool vertical = axis == ScrollAxis.Vertical;
+        int alongPrev = vertical ? height : width;
+        int crossLen = vertical ? width : height;
+        if (crossLen < 8 || alongPrev < 24)
+            return OverlapQuality.Invalid;
+
+        int overlapStart = Math.Max(0, delta);
+        int overlapEnd = Math.Min(alongPrev, alongPrev + Math.Min(0, delta));
+        int overlapLen = overlapEnd - overlapStart;
+        if (overlapLen < 24) return OverlapQuality.Invalid;
+
+        CrossAxisMask active = (crossMask ?? CrossAxisMask.Full(crossLen)).Clamp(crossLen);
+        int crossStart = active.Start;
+        int crossEnd = active.End;
+        int activeCross = crossEnd - crossStart;
+        if (activeCross < 8) return OverlapQuality.Invalid;
+
+        {
+            byte* pBase = (byte*)pd.Scan0;
+            byte* cBase = (byte*)cd.Scan0;
+            int pStride = pd.Stride;
+            int cStride = cd.Stride;
+
+            // 1) Full overlap luminance + edge-masked 8x4 tile-consensus quality
+            int stepAlong = Math.Max(1, overlapLen / 180);
+            int stepCross = Math.Max(1, activeCross / 96);
+            long fullMadSum = 0;
+            long fullSamples = 0;
+            long changedPixels = 0;
+            long edgeDiffSum = 0;
+            int edgeSamples = 0;
+            int edgeMismatches = 0;
+
+            Span<int> tileSamples = stackalloc int[TileCount];
+            Span<long> tileLumSum = stackalloc long[TileCount];
+            Span<int> tileEdgeSamples = stackalloc int[TileCount];
+            Span<long> tileEdgeDiffSum = stackalloc long[TileCount];
+            Span<int> tileEdgeMismatches = stackalloc int[TileCount];
+
+            for (int along = overlapStart; along < overlapEnd; along += stepAlong)
+            {
+                int curAlong = along - delta;
+                bool hasAlongPrev = along > overlapStart && curAlong > 0;
+                int tAlong = Math.Clamp((int)(((long)(along - overlapStart) * TileGridAlong) / overlapLen), 0, TileGridAlong - 1);
+                int tAlongBase = tAlong * TileGridCross;
+
+                for (int cross = crossStart; cross < crossEnd; cross += stepCross)
+                {
+                    int tCross = Math.Clamp((int)(((long)(cross - crossStart) * TileGridCross) / activeCross), 0, TileGridCross - 1);
+                    int tileIdx = tAlongBase + tCross;
+
+                    byte* a = vertical
+                        ? pBase + along * pStride + cross * 4
+                        : pBase + cross * pStride + along * 4;
+                    byte* b = vertical
+                        ? cBase + curAlong * cStride + cross * 4
+                        : cBase + cross * cStride + curAlong * 4;
+
+                    int la = (a[0] * 114 + a[1] * 587 + a[2] * 299) / 1000;
+                    int lb = (b[0] * 114 + b[1] * 587 + b[2] * 299) / 1000;
+                    int lDiff = Math.Abs(la - lb);
+                    fullMadSum += lDiff;
+                    fullSamples++;
+                    tileSamples[tileIdx]++;
+                    tileLumSum[tileIdx] += lDiff;
+
+                    int rgbDiff = MaxChannelDiff(a, b);
+                    if (rgbDiff > 22) changedPixels++;
+
+                    int gradA = 0;
+                    int gradB = 0;
+                    if (cross > crossStart)
+                    {
+                        byte* aCross = vertical ? a - 4 : a - pStride;
+                        byte* bCross = vertical ? b - 4 : b - cStride;
+                        gradA = MaxChannelDiff(a, aCross);
+                        gradB = MaxChannelDiff(b, bCross);
+                    }
+                    if (hasAlongPrev)
+                    {
+                        byte* aAlong = vertical ? a - pStride : a - 4;
+                        byte* bAlong = vertical ? b - cStride : b - 4;
+                        int gaa = MaxChannelDiff(a, aAlong);
+                        int gab = MaxChannelDiff(b, bAlong);
+                        if (gaa > gradA) gradA = gaa;
+                        if (gab > gradB) gradB = gab;
+                    }
+                    if (Math.Max(gradA, gradB) >= 20)
+                    {
+                        edgeSamples++;
+                        edgeDiffSum += rgbDiff;
+                        tileEdgeSamples[tileIdx]++;
+                        tileEdgeDiffSum[tileIdx] += rgbDiff;
+                        if (rgbDiff > 28)
+                        {
+                            edgeMismatches++;
+                            tileEdgeMismatches[tileIdx]++;
+                        }
+                    }
+                }
+            }
+            if (fullSamples == 0) return OverlapQuality.Invalid;
+            double fullMad = fullMadSum / (double)fullSamples;
+            double edgeMad = edgeSamples > 0 ? edgeDiffSum / (double)edgeSamples : 0.0;
+            double edgeMismatchRatio = edgeSamples > 0 ? edgeMismatches / (double)edgeSamples : 0.0;
+            double changedRatio = changedPixels / (double)fullSamples;
+
+            SummarizeTileConsensus(
+                tileSamples, tileLumSum, tileEdgeSamples, tileEdgeDiffSum, tileEdgeMismatches,
+                fullMad, edgeMad, edgeMismatchRatio,
+                out double fullRobustMad,
+                out double bestHalfEdgeMad,
+                out double bestHalfEdgeMis,
+                out double inlierTileRatio,
+                out int texturedTiles);
+
+            // 2) Middle seam band MAD (used as low-texture fallback when TexturedTiles < 4)
+            double seamMad = double.PositiveInfinity;
+            if (seamBand > 0 && overlapLen >= seamBand && texturedTiles < 4)
+            {
+                int mid = (overlapStart + overlapEnd) / 2;
+                int bandStart = Math.Clamp(mid - seamBand / 2, overlapStart, overlapEnd - seamBand);
+                int seamCrossStep = Math.Max(1, activeCross / 48);
+                long seamSum = 0;
+                long seamCnt = 0;
+                for (int along = bandStart; along < bandStart + seamBand; along++)
+                {
+                    int curAlong = along - delta;
+                    for (int cross = crossStart; cross < crossEnd; cross += seamCrossStep)
+                    {
+                        byte* a = vertical
+                            ? pBase + along * pStride + cross * 4
+                            : pBase + cross * pStride + along * 4;
+                        byte* b = vertical
+                            ? cBase + curAlong * cStride + cross * 4
+                            : cBase + cross * cStride + curAlong * 4;
+                        int la = (a[0] * 114 + a[1] * 587 + a[2] * 299) / 1000;
+                        int lb = (b[0] * 114 + b[1] * 587 + b[2] * 299) / 1000;
+                        seamSum += Math.Abs(la - lb);
+                        seamCnt++;
+                    }
+                }
+                if (seamCnt > 0) seamMad = seamSum / (double)seamCnt;
+            }
+            else if (seamBand > 0 && overlapLen >= seamBand)
+            {
+                seamMad = fullRobustMad;
+            }
+
+            return new OverlapQuality(
+                fullMad,
+                seamMad,
+                edgeMad,
+                edgeMismatchRatio,
+                edgeSamples,
+                changedRatio,
+                fullRobustMad,
+                bestHalfEdgeMad,
+                bestHalfEdgeMis,
+                inlierTileRatio,
+                texturedTiles);
+        }
+    }
+
+    /// <summary>
+    /// 纵向模式动态横向有效列检测：排除悬浮窗左右两侧始终静止的宿主背景列，
+    /// 防止静态边缘像素污染 1D 投影、固定层识别与 2D 对齐评分。
+    /// </summary>
+    internal static unsafe CrossAxisMask DetectActiveCrossBand(
+        Bitmap previous,
+        Bitmap current,
+        ScrollAxis axis,
+        int leadingExclude,
+        int trailingExclude)
+    {
+        if (axis != ScrollAxis.Vertical || previous == null || current == null)
+            return CrossAxisMask.Full(previous != null ? AxisGeometry.CrossLength(axis, previous) : 0);
+
+        int w = Math.Min(previous.Width, current.Width);
+        int h = Math.Min(previous.Height, current.Height);
+        if (w < 64 || h < 64) return CrossAxisMask.Full(w);
+
+        int yStart = Math.Clamp(leadingExclude, 0, h / 2);
+        int yEnd = Math.Clamp(h - trailingExclude, yStart + 24, h);
+        if (yEnd - yStart < 24) { yStart = 0; yEnd = h; }
+
+        int yStep = Math.Max(1, (yEnd - yStart) / 96);
+        int rowSamples = (yEnd - yStart + yStep - 1) / yStep;
+        int minChangedRows = Math.Max(1, rowSamples / 64);
+        int maxSide = w / 4;
+
+        BitmapData pd = previous.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.ReadOnly, PixelFormat.Format32bppRgb);
+        BitmapData cd = current.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.ReadOnly, PixelFormat.Format32bppRgb);
+        try
+        {
+            byte* pBase = (byte*)pd.Scan0;
+            byte* cBase = (byte*)cd.Scan0;
+            int pStride = pd.Stride;
+            int cStride = cd.Stride;
+
+            int left = 0;
+            for (int x = 0; x < maxSide; x++)
+            {
+                int changed = 0;
+                for (int y = yStart; y < yEnd; y += yStep)
+                {
+                    if (MaxChannelDiff(pBase + y * pStride + x * 4, cBase + y * cStride + x * 4) > 16)
+                    {
+                        changed++;
+                        if (changed > minChangedRows) break;
+                    }
+                }
+                if (changed > minChangedRows) break;
+                left = x + 1;
+            }
+
+            int right = w;
+            for (int x = w - 1; x >= w - maxSide; x--)
+            {
+                int changed = 0;
+                for (int y = yStart; y < yEnd; y += yStep)
+                {
+                    if (MaxChannelDiff(pBase + y * pStride + x * 4, cBase + y * cStride + x * 4) > 16)
+                    {
+                        changed++;
+                        if (changed > minChangedRows) break;
+                    }
+                }
+                if (changed > minChangedRows) break;
+                right = x;
+            }
+
+            int activeWidth = right - left;
+            if (activeWidth < Math.Max(48, w / 3))
+                return CrossAxisMask.Full(w);
+
+            return new CrossAxisMask(left, right);
+        }
+        finally
+        {
+            previous.UnlockBits(pd);
+            current.UnlockBits(cd);
+        }
+    }
+
+    /// <summary>
+    /// 在已知一帧可靠位移 delta 后，检测有效区域最右侧是否存在与正文位移相反/失配的垂直滚动条列，
+    /// 仅从匹配掩膜中剔除（不裁剪成品宽度）。
+    /// </summary>
+    internal static unsafe CrossAxisMask RefineCrossMaskExcludeScrollbar(
+        Bitmap previous,
+        Bitmap current,
+        ScrollAxis axis,
+        int delta,
+        CrossAxisMask currentMask)
+    {
+        if (axis != ScrollAxis.Vertical || delta == 0 || previous == null || current == null)
+            return currentMask;
+
+        int w = Math.Min(previous.Width, current.Width);
+        int h = Math.Min(previous.Height, current.Height);
+        CrossAxisMask active = currentMask.Clamp(w);
+        if (active.Length < 96) return active;
+
+        int overlapStart = Math.Max(0, delta);
+        int overlapEnd = Math.Min(h, h + Math.Min(0, delta));
+        int overlapLen = overlapEnd - overlapStart;
+        if (overlapLen < 48) return active;
+
+        const int BucketWidth = 4;
+        int bucketCount = active.Length / BucketWidth;
+        if (bucketCount < 16) return active;
+
+        int yStep = Math.Max(1, overlapLen / 64);
+        double[] ratios = new double[bucketCount];
+
+        BitmapData pd = previous.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.ReadOnly, PixelFormat.Format32bppRgb);
+        BitmapData cd = current.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.ReadOnly, PixelFormat.Format32bppRgb);
+        try
+        {
+            byte* pBase = (byte*)pd.Scan0;
+            byte* cBase = (byte*)cd.Scan0;
+            int pStride = pd.Stride;
+            int cStride = cd.Stride;
+
+            for (int b = 0; b < bucketCount; b++)
+            {
+                int bx = active.Start + b * BucketWidth;
+                int bxEnd = Math.Min(active.End, bx + BucketWidth);
+                int total = 0;
+                int mismatched = 0;
+                for (int y = overlapStart; y < overlapEnd; y += yStep)
+                {
+                    byte* pr = pBase + y * pStride;
+                    byte* cr = cBase + (y - delta) * cStride;
+                    for (int x = bx; x < bxEnd; x++)
+                    {
+                        total++;
+                        if (MaxChannelDiff(pr + x * 4, cr + x * 4) > 24) mismatched++;
+                    }
+                }
+                ratios[b] = total > 0 ? mismatched / (double)total : 0.0;
+            }
+        }
+        finally
+        {
+            previous.UnlockBits(pd);
+            current.UnlockBits(cd);
+        }
+
+        // Compute median of interior buckets (excluding rightmost 6 buckets = 24px).
+        int interiorCount = Math.Max(1, bucketCount - 6);
+        double[] sorted = new double[interiorCount];
+        Array.Copy(ratios, 0, sorted, 0, interiorCount);
+        Array.Sort(sorted);
+        double median = sorted[interiorCount / 2];
+
+        int minWidth = Math.Max(64, w / 2);
+        int newEnd = active.End;
+        int scanCount = Math.Min(6, bucketCount);
+        for (int b = bucketCount - 1; b >= bucketCount - scanCount; b--)
+        {
+            double r = ratios[b];
+            if (r > 0.06 && r > median * 4.0 + 0.04)
+            {
+                int candidateEnd = Math.Max(active.Start + minWidth, active.Start + b * BucketWidth - 4);
+                if (candidateEnd < newEnd)
+                {
+                    newEnd = candidateEnd;
+                }
+            }
+        }
+
+        return new CrossAxisMask(active.Start, newEnd);
+    }
+
     public static ScrollEstimate EstimateFastPath(
         Bitmap previous,
         Bitmap current,
         ScrollAxis axis,
         int maxDelta,
         AxisDirection? expectedDirection)
+        => EstimateFastPath(previous, current, axis, maxDelta, expectedDirection, crossMask: null);
+
+    internal static ScrollEstimate EstimateFastPath(
+        Bitmap previous,
+        Bitmap current,
+        ScrollAxis axis,
+        int maxDelta,
+        AxisDirection? expectedDirection,
+        CrossAxisMask? crossMask)
     {
         if (previous == null || current == null || maxDelta <= 0)
         {
@@ -136,8 +710,8 @@ public static partial class ImageStitcher
             return ScrollEstimate.Unreliable("FastPathSizeMismatch");
         }
 
-        float[]? prevProfile = ExtractBrightnessProfile(previous, axis);
-        float[]? curProfile = ExtractBrightnessProfile(current, axis);
+        float[]? prevProfile = ExtractBrightnessProfile(previous, axis, crossMask);
+        float[]? curProfile = ExtractBrightnessProfile(current, axis, crossMask);
         if (prevProfile == null || curProfile == null)
         {
             return ScrollEstimate.Unreliable("FastPathExtractFailed");
@@ -169,12 +743,6 @@ public static partial class ImageStitcher
             }
             else if (n > secondN && Math.Abs(d - bestD) >= MinGap)
             {
-                // 2026-10-01 补：只有与当前最优距离 ≥ MinGap 才接受为次优候选（排除峰肩）。
-                // 理由：相关函数峰宽 ≈ 特征宽度（文字行高、UI 元素间距，常 10~30px），
-                // 峰两侧各 ±3~4 个采样点仍属同一相关峰。原写法只要 n > secondN 就收，
-                // 会把"最优 d=50、峰肩 d=49"选成 top-2（margin ≈ 0.001）→ 误判歧义
-                // → 跳缺口 → 丢内容（用户 2026-10-01 图示形态之一）。minGap=8 约为
-                // 典型峰宽的一半，足以排除肩、又不至于漏掉真实的次优峰。
                 secondN = n;
                 secondD = d;
             }
@@ -185,11 +753,6 @@ public static partial class ImageStitcher
             return ScrollEstimate.Unreliable("FastPathLowScore", score: Math.Max(0.0, bestN));
         }
 
-        // 2026-10-01 补：最优候选落在搜索窗边界 ⇒ 真峰可能在窗外 ⇒ 判不可信。
-        // 成因：maxDelta（搜索窗宽度）有上限（默认 alongPrev * 2.5 但不超 2000），
-        // 用户快速滚动时真实位移可能超出窗口，此时窗内的"最优"其实是次优甚至误判。
-        // 直接把它返回会让位移偏大（往尾部多拼）→ 丢失中间那截 → 行距被压缩、出接缝。
-        // 落边界时返回 Unreliable，交给全引擎（模板匹配可扩展搜索范围、且有分块共识）。
         if (bestD == minD || bestD == maxD)
         {
             return ScrollEstimate.Unreliable("FastPathBoundary", score: bestN);
@@ -198,20 +761,16 @@ public static partial class ImageStitcher
         double margin = bestN - secondN;
         if (margin < 0.12)
         {
-            // 周期性纹理会出现两个几乎等高的峰（差一个周期），1D 无从分辨，
-            // 必须交给全引擎（模板匹配 + 区块共识）处理。
             return ScrollEstimate.Unreliable("FastPathAmbiguous", score: bestN);
         }
 
-        // 窄带 + 全重叠双重复核（2026-10-01）：只过窄带会让"空白对空白"的错位移直通画布，
-        // 正是偶发重复拼接的来源。详见 VerifyCandidateStrict 的注释。
-        if (!VerifyCandidateStrict(previous, current, axis, bestD, 24, 12.0))
+        OverlapQuality q = EvaluateOverlapQuality(previous, current, axis, bestD, 24, crossMask);
+        if (!PassesStrictQuality(q, 12.0, 16.0))
         {
-            return ScrollEstimate.Unreliable("FastPathSeamReject", score: bestN);
+            return ScrollEstimate.Unreliable("FastPathSeamReject", score: bestN,
+                diagnostics: $"d={bestD} full={q.FullRobustMad:F1} inlier={q.InlierTileRatio:F2} bEdge={q.BestHalfEdgeMad:F1} bMis={q.BestHalfEdgeMismatchRatio:F2}");
         }
 
-        // 同步全局 reason/score：会话层日志与状态提示读取全局静态状态，快速
-        // 路径命中时若不写入，日志会残留上一次全引擎的结果（误导诊断）。
         SetLast("FastPath1D", "margin=" + margin.ToString("0.00"));
         return new ScrollEstimate(
             bestD,
@@ -221,11 +780,10 @@ public static partial class ImageStitcher
             "FastPath1D",
             Math.Clamp(bestN, 0.0, 1.0),
             "margin=" + margin.ToString("0.00"));
-
     }
 
     /// <summary>提取沿轴亮度剖面：沿轴每行(列)的平均亮度，横轴按 ~64 个采样列降成本。</summary>
-    private static unsafe float[]? ExtractBrightnessProfile(Bitmap bmp, ScrollAxis axis)
+    private static unsafe float[]? ExtractBrightnessProfile(Bitmap bmp, ScrollAxis axis, CrossAxisMask? crossMask = null)
     {
         bool vertical = axis == ScrollAxis.Vertical;
         int w = bmp.Width;
@@ -234,6 +792,12 @@ public static partial class ImageStitcher
         int crossLen = vertical ? w : h;
         if (profileLen < 16 || crossLen < 8) return null;
 
+        CrossAxisMask active = (crossMask ?? CrossAxisMask.Full(crossLen)).Clamp(crossLen);
+        int crossStart = active.Start;
+        int crossEnd = active.End;
+        int activeCross = crossEnd - crossStart;
+        if (activeCross < 8) return null;
+
         float[] profile = new float[profileLen];
         BitmapData data = bmp.LockBits(
             new Rectangle(0, 0, w, h),
@@ -241,7 +805,7 @@ public static partial class ImageStitcher
             PixelFormat.Format32bppRgb);
         try
         {
-            int step = Math.Max(1, crossLen / 64);
+            int step = Math.Max(1, activeCross / 64);
             byte* basePtr = (byte*)data.Scan0;
             if (vertical)
             {
@@ -250,7 +814,7 @@ public static partial class ImageStitcher
                     byte* row = basePtr + y * data.Stride;
                     int sum = 0;
                     int cnt = 0;
-                    for (int x = 0; x < w; x += step)
+                    for (int x = crossStart; x < crossEnd; x += step)
                     {
                         byte* p = row + x * 4;
                         sum += (p[0] * 114 + p[1] * 587 + p[2] * 299) / 1000;
@@ -265,7 +829,7 @@ public static partial class ImageStitcher
                 {
                     int sum = 0;
                     int cnt = 0;
-                    for (int y = 0; y < h; y += step)
+                    for (int y = crossStart; y < crossEnd; y += step)
                     {
                         byte* p = basePtr + y * data.Stride + x * 4;
                         sum += (p[0] * 114 + p[1] * 587 + p[2] * 299) / 1000;
@@ -557,6 +1121,17 @@ public static partial class ImageStitcher
         AxisDirection? expectedDirection,
         out int candidateA,
         out int candidateB)
+        => EstimateWidePath(previous, current, axis, maxDelta, expectedDirection, crossMask: null, out candidateA, out candidateB);
+
+    internal static ScrollEstimate EstimateWidePath(
+        Bitmap previous,
+        Bitmap current,
+        ScrollAxis axis,
+        int maxDelta,
+        AxisDirection? expectedDirection,
+        CrossAxisMask? crossMask,
+        out int candidateA,
+        out int candidateB)
     {
         candidateA = 0;
         candidateB = 0;
@@ -574,8 +1149,8 @@ public static partial class ImageStitcher
             return ScrollEstimate.Unreliable("WideSizeMismatch");
         }
 
-        float[]? prevProfile = ExtractBrightnessProfile(previous, axis);
-        float[]? curProfile = ExtractBrightnessProfile(current, axis);
+        float[]? prevProfile = ExtractBrightnessProfile(previous, axis, crossMask);
+        float[]? curProfile = ExtractBrightnessProfile(current, axis, crossMask);
         if (prevProfile == null || curProfile == null)
         {
             return ScrollEstimate.Unreliable("WideExtractFailed");
@@ -592,7 +1167,7 @@ public static partial class ImageStitcher
         double bestN = -1.0;
         double secondN = -1.0;
         int minOverlap = Math.Max(32, alongPrev / 3);
-        const int MinGap = 8;  // 排除同一相关峰的峰肩所需最小间隔（与 L1 同口径）
+        const int MinGap = 8;
         for (int d = minD; d <= maxD; d++)
         {
             if (d == 0) continue;
@@ -606,8 +1181,6 @@ public static partial class ImageStitcher
             }
             else if (n > secondN && Math.Abs(d - bestD) >= MinGap)
             {
-                // 2026-10-01 补：与 L1 同一判据——只有与当前最优距离 ≥ MinGap 才接受为次优。
-                // 原写法只要 n > secondN 就收 ⇒ 把峰肩选成 top-2（margin ≈0）⇒ 误判歧义。
                 secondD = d;
                 secondN = n;
             }
@@ -618,7 +1191,6 @@ public static partial class ImageStitcher
             return ScrollEstimate.Unreliable("WideLowScore", score: Math.Max(0.0, bestN));
         }
 
-        // 2026-10-01 补：最优候选落在搜索窗边界 ⇒ 真峰可能在窗外 ⇒ 判不可信（与 L1 同一判据）。
         if (bestD == minD || bestD == maxD)
         {
             return ScrollEstimate.Unreliable("WideBoundary", score: bestN);
@@ -627,14 +1199,13 @@ public static partial class ImageStitcher
         candidateA = bestD;
         candidateB = secondD;
 
-        // 单一显著峰：一次 2D 复核即可接受。
-        // 复核改为窄带 + 全重叠双重（2026-10-01）：窄带单独判在渐变/网格/空白区会把错位移判成可信，
-        // 见 VerifyCandidateStrict。"单峰"只说明 1D 剖面上没有竞争者，不等于 2D 像素真的对齐。
         if (secondD == 0 || bestN - secondN >= 0.12)
         {
-            if (!VerifyCandidateStrict(previous, current, axis, bestD, 24, 12.0))
+            OverlapQuality q = EvaluateOverlapQuality(previous, current, axis, bestD, 24, crossMask);
+            if (!PassesStrictQuality(q, 12.0, 16.0))
             {
-                return ScrollEstimate.Unreliable("WideSeamReject", score: bestN);
+                return ScrollEstimate.Unreliable("WideSeamReject", score: bestN,
+                    diagnostics: $"d={bestD} full={q.FullRobustMad:F1} inlier={q.InlierTileRatio:F2} bEdge={q.BestHalfEdgeMad:F1} bMis={q.BestHalfEdgeMismatchRatio:F2}");
             }
             SetLast("Wide1D", "n=" + bestN.ToString("0.00"));
             return new ScrollEstimate(
@@ -647,26 +1218,21 @@ public static partial class ImageStitcher
                 "margin=" + (bestN - secondN).ToString("0.00"));
         }
 
-        // 双峰：两候选分别算 MAD，显著更优者胜出。
-        // 🔴 裁决量改用**全重叠** MAD（2026-10-01）：这里要分辨的恰恰是"差一个周期"的两个候选，
-        // 而窄带 24px 在周期纹理上对这两者给出的分数几乎相同（空白对空白恒 ≈0），
-        // 等于拿一把分不出差别的尺子去裁决——`FullOverlapMad` 的注释正是为这件事写的。
-        double madA = FullOverlapMad(previous, current, axis, bestD);
-        double madB = FullOverlapMad(previous, current, axis, secondD);
-        double win = Math.Min(madA, madB);
-        double lose = Math.Max(madA, madB);
-        int winD = madA <= madB ? bestD : secondD;
-        // 阈值随判据一起放到全重叠的尺度（16，与 VerifyCandidateStrict 同档）；
-        // 相对优势仍要求 1.3 倍，"两者都好"一律按歧义交 GAP，宁可停顿等特征鲜明的帧也不乱接。
-        // 两个候选都为零误差时，0 >= 0 * 1.3 也成立，但完全相同的周期没有胜者。
-        // 必须确实优于另一候选，才允许相对优势判据通过。
-        if (win <= 16.0 && lose > win && lose >= win * 1.3)
+        OverlapQuality qA = EvaluateOverlapQuality(previous, current, axis, bestD, 24, crossMask);
+        OverlapQuality qB = EvaluateOverlapQuality(previous, current, axis, secondD, 24, crossMask);
+        double costA = ComputeAlignmentCost(qA);
+        double costB = ComputeAlignmentCost(qB);
+        bool aWins = costA <= costB;
+        int winD = aWins ? bestD : secondD;
+        OverlapQuality qBest = aWins ? qA : qB;
+        double costBest = aWins ? costA : costB;
+        double costOther = aWins ? costB : costA;
+
+        if (double.IsFinite(costBest) && costOther > costBest && (costBest + 2.0 <= costOther || costBest <= costOther * 0.72))
         {
-            // 胜者还要再过一次窄带：全重叠已把错周期筛掉，窄带负责接缝处的局部细节
-            // （两者各管一段，缺一面都曾被实测绕过）。
-            if (SeamBandMad(previous, current, axis, winD, 24) <= 12.0)
+            if (PassesStrictQuality(qBest, 12.0, 16.0))
             {
-                SetLast("Wide2D", "mad=" + win.ToString("0.0"));
+                SetLast("Wide2D", "cost=" + costBest.ToString("0.0"));
                 return new ScrollEstimate(
                     winD,
                     0,
@@ -674,24 +1240,18 @@ public static partial class ImageStitcher
                     true,
                     "Wide2D",
                     Math.Clamp(bestN, 0.0, 1.0),
-                    "mad=" + win.ToString("0.0") + "/" + lose.ToString("0.0"));
+                    "cost=" + costBest.ToString("0.0") + "/" + costOther.ToString("0.0")
+                        + " mis=" + qBest.EdgeMismatchRatio.ToString("0.00"));
             }
             return ScrollEstimate.Unreliable("WideSeamReject", score: bestN,
-                diagnostics: "winD=" + winD + " fullMad=" + win.ToString("0.0"));
+                diagnostics: "winD=" + winD + " fullMad=" + qBest.FullMad.ToString("0.0")
+                    + " edge=" + qBest.EdgeMad.ToString("0.0") + " mis=" + qBest.EdgeMismatchRatio.ToString("0.00"));
         }
         return ScrollEstimate.Unreliable("WideAmbiguous", score: bestN,
             diagnostics: "cand=" + bestD + "/" + secondD
-                + " fullMad=" + madA.ToString("0.0") + "/" + madB.ToString("0.0"));
+                + " cost=" + costA.ToString("0.0") + "/" + costB.ToString("0.0"));
     }
 
-    /// <summary>
-    /// v3.1 L3 周期纹理解歧义兜底：常规估计（FastPath/WidePath/全引擎）在重复纹理上
-    /// 会陷入「±一个行周期」的方向/幅度歧义而返回不可靠(delta=0)。本方法以调用方提供
-    /// 的「上一次已确认位移」（带方向）作为先验，在其 ±searchRadius 邻域内用全重叠区
-    /// MAD（覆盖气泡/文字等非空内容，抗大段空白误判）取最小 MAD；只有 MAD ≤ maxMad 才接受，
-    /// 否则返回不可靠。调用方须保证帧确已发生滚动（已通过 AreImagesIdentical +
-    /// IsMotionScrollLike 门控），本方法不重复判断静止。
-    /// </summary>
     public static ScrollEstimate EstimateByDeltaHint(
         Bitmap previous,
         Bitmap current,
@@ -699,6 +1259,16 @@ public static partial class ImageStitcher
         int hintDelta,
         int searchRadius = 24,
         double maxMad = 18.0)
+        => EstimateByDeltaHint(previous, current, axis, hintDelta, searchRadius, maxMad, crossMask: null);
+
+    internal static ScrollEstimate EstimateByDeltaHint(
+        Bitmap previous,
+        Bitmap current,
+        ScrollAxis axis,
+        int hintDelta,
+        int searchRadius,
+        double maxMad,
+        CrossAxisMask? crossMask)
     {
         if (previous == null || current == null || hintDelta == 0 || searchRadius < 0)
         {
@@ -725,83 +1295,87 @@ public static partial class ImageStitcher
         }
 
         int bestD = 0;
-        double bestMad = double.PositiveInfinity;
-        for (int m = from; m <= to; m++)
-        {
-            int d = sign * m;
-            double mad = FullOverlapMad(previous, current, axis, d);
-            if (mad < bestMad)
-            {
-                bestMad = mad;
-                bestD = d;
-                if (bestMad <= 1.5) break; // 已高度确定，提前退出
-            }
-        }
-
-        // 噪声地板：在明显偏离先验的方向采样一组「错位候选」的最小接缝 MAD。
-        // 周期纹理（聊天气泡/正文行/大段空白）上，正确对接绝对 MAD 可能只比错位
-        // 低一点点（如 15 vs 17），单靠绝对阈值无法区分；用「真实接缝必须显著优于
-        // 最接近的错位噪声」这一相对条件来判真，避免把陈旧先验导致的错位接进画布。
+        double bestCost = double.PositiveInfinity;
+        OverlapQuality bestQ = OverlapQuality.Invalid;
         double noiseFloor = double.PositiveInfinity;
-        int span = Math.Max(1, searchRadius);
-        int checkStart = Math.Max(8, absHint + span + 8);
-        int checkEnd = Math.Min(alongPrev - 128, absHint + span * 4);
-        if (checkEnd > checkStart)
+        BitmapData pd = previous.LockBits(
+            new Rectangle(0, 0, previous.Width, previous.Height),
+            ImageLockMode.ReadOnly,
+            PixelFormat.Format32bppRgb);
+        BitmapData cd = current.LockBits(
+            new Rectangle(0, 0, current.Width, current.Height),
+            ImageLockMode.ReadOnly,
+            PixelFormat.Format32bppRgb);
+        try
         {
-            int step = Math.Max(1, span);
-            for (int m = checkStart; m <= checkEnd; m += step)
+            for (int m = from; m <= to; m++)
             {
                 int d = sign * m;
-                double mad = FullOverlapMad(previous, current, axis, d);
-                if (mad < noiseFloor) noiseFloor = mad;
+                OverlapQuality q = EvaluateOverlapQualityLocked(pd, cd, previous.Width, previous.Height, axis, d, 24, crossMask);
+                double cost = ComputeAlignmentCost(q);
+                if (cost < bestCost)
+                {
+                    bestCost = cost;
+                    bestQ = q;
+                    bestD = d;
+                    if (bestCost <= 2.0 && (bestQ.TexturedTiles >= 4
+                        ? bestQ.InlierTileRatio >= 0.85 && bestQ.BestHalfEdgeMismatchRatio <= 0.02
+                        : (bestQ.EdgeSamples < 16 || bestQ.EdgeMismatchRatio <= 0.02)))
+                        break;
+                }
+            }
+
+            int span = Math.Max(1, searchRadius);
+            int checkStart = Math.Max(8, absHint + span + 8);
+            int checkEnd = Math.Min(alongPrev - 128, absHint + span * 4);
+            if (checkEnd > checkStart)
+            {
+                int step = Math.Max(1, span);
+                for (int m = checkStart; m <= checkEnd; m += step)
+                {
+                    int d = sign * m;
+                    double cost = ComputeAlignmentCost(EvaluateOverlapQualityLocked(pd, cd, previous.Width, previous.Height, axis, d, 0, crossMask));
+                    if (cost < noiseFloor) noiseFloor = cost;
+                }
             }
         }
+        finally
+        {
+            previous.UnlockBits(pd);
+            current.UnlockBits(cd);
+        }
 
-        // 接受条件：绝对 MAD 不超过上限，且（存在噪声地板时）要明显优于该地板。
-        // 旧版用固定比例(0.75×noise)判「明显优于」，但在周期纹理中噪声地板偏高时
-        // 会把真实接缝误杀；改用绝对余量：低噪声更严、高噪声更宽，更贴合物理且不放大错周期。
-        bool reliable = bestD != 0 && bestMad <= maxMad;
-        if (reliable && double.IsFinite(noiseFloor) && bestMad >= noiseFloor - 2.0)
+        bool reliable = bestD != 0 && double.IsFinite(bestCost) && bestQ.FullMad <= maxMad;
+        if (reliable && double.IsFinite(noiseFloor) && bestCost > noiseFloor - 2.5)
         {
             reliable = false;
         }
-        // 速度先验只用全区均值会把局部撕裂平均掉；真正追加的边缘也必须连续。
-        double seamMad = reliable ? SeamBandMad(previous, current, axis, bestD, 24) : double.PositiveInfinity;
-        double edgeMad = reliable ? AppendEdgeMad(previous, current, axis, bestD, 24) : double.PositiveInfinity;
-        bool localSeamRejected = reliable && (seamMad > 12.0 || edgeMad > 12.0);
+        bool localSeamRejected = reliable && !PassesStrictQuality(bestQ, 12.0, maxMad);
         if (localSeamRejected) reliable = false;
 
         if (!reliable)
         {
             string reason = localSeamRejected ? "HintLocalSeamReject" : "HintUnreliable";
-            SetLast(reason, $"hint={hintDelta} mad={bestMad:F1} noise={noiseFloor:F1} seam={seamMad:F1} edge={edgeMad:F1}");
+            SetLast(reason, $"hint={hintDelta} cost={bestCost:F1} mad={bestQ.FullMad:F1} noise={noiseFloor:F1} seam={bestQ.SeamMad:F1} edge={bestQ.EdgeMad:F1} mis={bestQ.EdgeMismatchRatio:F2}");
             return ScrollEstimate.Unreliable(reason,
                 score: 0.0,
-                diagnostics: "hint=" + hintDelta + " mad=" + bestMad.ToString("F1")
+                diagnostics: "hint=" + hintDelta + " cost=" + bestCost.ToString("F1") + " mad=" + bestQ.FullMad.ToString("F1")
                     + " noise=" + (double.IsFinite(noiseFloor) ? noiseFloor.ToString("F1") : "n/a")
-                    + " seam=" + seamMad.ToString("F1") + " edge=" + edgeMad.ToString("F1"));
+                    + " seam=" + bestQ.SeamMad.ToString("F1") + " edge=" + bestQ.EdgeMad.ToString("F1")
+                    + " mis=" + bestQ.EdgeMismatchRatio.ToString("F2"));
         }
 
-        SetLast("HintSeam", $"hint={hintDelta} mad={bestMad:F1} noise={noiseFloor:F1} seam={seamMad:F1} edge={edgeMad:F1}");
+        SetLast("HintSeam", $"hint={hintDelta} cost={bestCost:F1} mad={bestQ.FullMad:F1} noise={noiseFloor:F1} seam={bestQ.SeamMad:F1} edge={bestQ.EdgeMad:F1} mis={bestQ.EdgeMismatchRatio:F2}");
         return new ScrollEstimate(
             bestD,
             0,
             0,
             true,
             "HintSeam",
-            Math.Clamp(1.0 - bestMad / 24.0, 0.0, 1.0),
-            "hint=" + hintDelta + " mad=" + bestMad.ToString("F1") + " delta=" + bestD);
+            Math.Clamp(1.0 - bestQ.FullMad / 24.0, 0.0, 1.0),
+            "hint=" + hintDelta + " mad=" + bestQ.FullMad.ToString("F1") + " delta=" + bestD);
     }
 
-    /// <summary>
-    /// v3.1 L3 冷启动方向兜底：会话刚启动（尚无 lastAcceptedDelta）但方向证据已到位时，
-    /// 常规估计器在周期纹理（聊天气泡/正文行/大段空白）上陷入「±一个周期」的方向/幅度
-    /// 歧义而返回 delta=0，导致永远建立不了速度先验 → 后续 L3 delta-hint 兜底永不触发
-    /// （先有鸡还是先有蛋的死锁）。本方法只依赖方向符号：沿该方向指定范围粗扫最小全重叠
-    /// 区 MAD（覆盖气泡/文字等非空内容，抗大段空白误判），再精化，并用「错位噪声地板」判真——
-    /// 真实接缝必须显著优于最接近的错位候选才接受，否则回退 REJECT/GAP，不把错周期
-    /// 位移接进画布。未指定范围时搜索从 1px 到最大可保留 128px 重叠的位置；快速路径复核会给出候选附近的范围。
-    /// </summary>
     public static ScrollEstimate EstimateByDirection(
         Bitmap previous,
         Bitmap current,
@@ -810,6 +1384,17 @@ public static partial class ImageStitcher
         double maxMad = 18.0,
         int maxDelta = 0,
         int minDelta = 1)
+        => EstimateByDirection(previous, current, axis, directionSign, maxMad, maxDelta, minDelta, crossMask: null);
+
+    internal static ScrollEstimate EstimateByDirection(
+        Bitmap previous,
+        Bitmap current,
+        ScrollAxis axis,
+        int directionSign,
+        double maxMad,
+        int maxDelta,
+        int minDelta,
+        CrossAxisMask? crossMask)
     {
         if (previous == null || current == null || directionSign == 0)
         {
@@ -825,84 +1410,109 @@ public static partial class ImageStitcher
             return ScrollEstimate.Unreliable("DirectionHintSizeMismatch");
         }
 
-        // 搜索至少保留 128px 重叠；1px 起步，避免把慢速滚动硬设成不可识别。
         int from = Math.Clamp(minDelta, 1, alongPrev - 128);
-        int to = Math.Min(alongPrev - 128, maxDelta > 0 ? maxDelta : alongPrev - 128);
+        int defaultMax = Math.Max(320, (int)Math.Round(alongPrev * 0.60));
+        int to = Math.Min(alongPrev - 128, maxDelta > 0 ? maxDelta : defaultMax);
         if (to < from)
         {
             return ScrollEstimate.Unreliable("DirectionHintOutOfRange");
         }
 
-        // 粗扫：步长 4。
         int bestD = 0;
-        double bestMad = double.PositiveInfinity;
-        for (int m = from; m <= to; m += 4)
+        double bestCost = double.PositiveInfinity;
+        OverlapQuality bestQ = OverlapQuality.Invalid;
+        double noiseFloor = double.PositiveInfinity;
+        BitmapData pd = previous.LockBits(
+            new Rectangle(0, 0, previous.Width, previous.Height),
+            ImageLockMode.ReadOnly,
+            PixelFormat.Format32bppRgb);
+        BitmapData cd = current.LockBits(
+            new Rectangle(0, 0, current.Width, current.Height),
+            ImageLockMode.ReadOnly,
+            PixelFormat.Format32bppRgb);
+        try
         {
-            int d = directionSign * m;
-            double mad = FullOverlapMad(previous, current, axis, d);
-            if (mad < bestMad)
-            {
-                bestMad = mad;
-                bestD = d;
-            }
-        }
-
-        // 精化：bestD 邻域逐点。
-        if (bestD != 0)
-        {
-            int bestAbs = Math.Abs(bestD);
-            int refineFrom = Math.Max(from, bestAbs - 4);
-            int refineTo = Math.Min(to, bestAbs + 4);
-            for (int m = refineFrom; m <= refineTo; m++)
+            for (int m = from; m <= to; m += 4)
             {
                 int d = directionSign * m;
-                double mad = FullOverlapMad(previous, current, axis, d);
-                if (mad < bestMad)
+                OverlapQuality q = EvaluateOverlapQualityLocked(pd, cd, previous.Width, previous.Height, axis, d, 0, crossMask);
+                double cost = ComputeAlignmentCost(q);
+                if (cost < bestCost)
                 {
-                    bestMad = mad;
+                    bestCost = cost;
+                    bestQ = q;
                     bestD = d;
                 }
             }
-        }
 
-        // 错位噪声地板：同方向、避开 bestD 邻域粗采样最小 MAD。周期纹理若所有
-        // 位移 MAD 相近（无清晰接缝），bestD 不会显著更优 → 判假，安全回退。
-        double noiseFloor = double.PositiveInfinity;
-        for (int m = from; m <= to; m += 16)
+            if (bestD != 0)
+            {
+                int bestAbs = Math.Abs(bestD);
+                int refineFrom = Math.Max(from, bestAbs - 4);
+                int refineTo = Math.Min(to, bestAbs + 4);
+                for (int m = refineFrom; m <= refineTo; m++)
+                {
+                    int d = directionSign * m;
+                    OverlapQuality q = EvaluateOverlapQualityLocked(pd, cd, previous.Width, previous.Height, axis, d, 0, crossMask);
+                    double cost = ComputeAlignmentCost(q);
+                    if (cost < bestCost)
+                    {
+                        bestCost = cost;
+                        bestQ = q;
+                        bestD = d;
+                    }
+                }
+            }
+
+            for (int m = from; m <= to; m += 16)
+            {
+                if (Math.Abs(directionSign * m - bestD) <= 8) continue;
+                double cost = ComputeAlignmentCost(EvaluateOverlapQualityLocked(pd, cd, previous.Width, previous.Height, axis, directionSign * m, 0, crossMask));
+                if (cost < noiseFloor) noiseFloor = cost;
+            }
+
+            if (bestD != 0)
+            {
+                bestQ = EvaluateOverlapQualityLocked(pd, cd, previous.Width, previous.Height, axis, bestD, 24, crossMask);
+                bestCost = ComputeAlignmentCost(bestQ);
+            }
+        }
+        finally
         {
-            if (Math.Abs(directionSign * m - bestD) <= 8) continue;
-            double mad = FullOverlapMad(previous, current, axis, directionSign * m);
-            if (mad < noiseFloor) noiseFloor = mad;
+            previous.UnlockBits(pd);
+            current.UnlockBits(cd);
         }
 
-        bool reliable = bestD != 0 && bestMad <= maxMad;
-        if (reliable && double.IsFinite(noiseFloor) && bestMad >= noiseFloor - 2.0)
+        bool reliable = bestD != 0 && double.IsFinite(bestCost) && bestQ.FullMad <= maxMad;
+        if (reliable && double.IsFinite(noiseFloor) && bestCost > noiseFloor - 2.5)
         {
             reliable = false;
         }
-        double seamMad = reliable ? SeamBandMad(previous, current, axis, bestD, 24) : double.PositiveInfinity;
-        double edgeMad = reliable ? AppendEdgeMad(previous, current, axis, bestD, 24) : double.PositiveInfinity;
-        if (seamMad > 12.0 || edgeMad > 12.0) reliable = false;
+        if (reliable && !PassesStrictQuality(bestQ, 12.0, maxMad))
+        {
+            reliable = false;
+        }
 
         if (!reliable)
         {
-            SetLast("DirectionHintUnreliable", $"dir={directionSign} mad={bestMad:F1} noise={noiseFloor:F1} seam={seamMad:F1} edge={edgeMad:F1}");
+            SetLast("DirectionHintUnreliable", $"dir={directionSign} cost={bestCost:F1} mad={bestQ.FullMad:F1} noise={noiseFloor:F1} seam={bestQ.SeamMad:F1} edge={bestQ.EdgeMad:F1} mis={bestQ.EdgeMismatchRatio:F2}");
             return ScrollEstimate.Unreliable("DirectionHintUnreliable",
                 score: 0.0,
-                diagnostics: "dir=" + directionSign + " mad=" + bestMad.ToString("F1")
+                diagnostics: "dir=" + directionSign + " cost=" + bestCost.ToString("F1") + " mad=" + bestQ.FullMad.ToString("F1")
                     + " noise=" + (double.IsFinite(noiseFloor) ? noiseFloor.ToString("F1") : "n/a")
-                    + " seam=" + seamMad.ToString("F1") + " edge=" + edgeMad.ToString("F1"));
+                    + " seam=" + bestQ.SeamMad.ToString("F1") + " edge=" + bestQ.EdgeMad.ToString("F1")
+                    + " mis=" + bestQ.EdgeMismatchRatio.ToString("F2"));
         }
 
-        SetLast("DirectionHintSeam", $"dir={directionSign} mad={bestMad:F1} noise={noiseFloor:F1} seam={seamMad:F1} edge={edgeMad:F1}");
+        SetLast("DirectionHintSeam", $"dir={directionSign} cost={bestCost:F1} mad={bestQ.FullMad:F1} noise={noiseFloor:F1} seam={bestQ.SeamMad:F1} edge={bestQ.EdgeMad:F1} mis={bestQ.EdgeMismatchRatio:F2}");
         return new ScrollEstimate(
             bestD,
             0,
             0,
             true,
             "DirectionHintSeam",
-            Math.Clamp(1.0 - bestMad / 24.0, 0.0, 1.0),
-            "dir=" + directionSign + " mad=" + bestMad.ToString("F1") + " delta=" + bestD);
+            Math.Clamp(1.0 - bestQ.FullMad / 24.0, 0.0, 1.0),
+            "dir=" + directionSign + " mad=" + bestQ.FullMad.ToString("F1") + " delta=" + bestD);
     }
 
     public static ScrollEstimate Estimate(
@@ -3041,50 +3651,157 @@ public static partial class ImageStitcher
     /// 以保证自动剥离不再依赖"恰好命中全引擎"。
     /// </summary>
     public static void DetectStaticBoundsForPair(Bitmap previous, Bitmap current, ScrollAxis axis, out int staticLeading, out int staticTrailing)
+        => DetectStaticBoundsForPair(previous, current, axis, out staticLeading, out staticTrailing, crossMask: null);
+
+    internal static unsafe void DetectStaticBoundsForPair(
+        Bitmap previous,
+        Bitmap current,
+        ScrollAxis axis,
+        out int staticLeading,
+        out int staticTrailing,
+        CrossAxisMask? crossMask)
     {
         staticLeading = 0;
         staticTrailing = 0;
         if (previous == null || current == null) return;
         try
         {
-            EnsureOpenCvCpuOnly();
             int width = Math.Min(previous.Width, current.Width);
             int height = Math.Min(previous.Height, current.Height);
             if (width < 80 || height < 80) return;
 
-            using OpenCvSharp.Mat prevMat = CreateGrayMatForOpenCv(previous, width, height);
-            using OpenCvSharp.Mat currMat = CreateGrayMatForOpenCv(current, width, height);
-            if (prevMat.Empty() || currMat.Empty()) return;
+            BitmapData pd = previous.LockBits(new Rectangle(0, 0, width, height), ImageLockMode.ReadOnly, PixelFormat.Format32bppRgb);
+            BitmapData cd = current.LockBits(new Rectangle(0, 0, width, height), ImageLockMode.ReadOnly, PixelFormat.Format32bppRgb);
+            try
+            {
+                byte* pBase = (byte*)pd.Scan0;
+                byte* cBase = (byte*)cd.Scan0;
+                int pStride = pd.Stride;
+                int cStride = cd.Stride;
 
-            if (axis == ScrollAxis.Horizontal)
-            {
-                DetectStaticBoundsHorizontal(prevMat, currMat, out int detectedLeft, out int detectedRight);
-                int maxStatic = width / 3;
-                int halfW = width / 2;
-                if (detectedLeft > maxStatic) detectedLeft = maxStatic;
-                if (detectedRight > maxStatic) detectedRight = maxStatic;
-                if (detectedLeft + detectedRight > halfW)
+                if (axis == ScrollAxis.Horizontal)
                 {
-                    detectedLeft = Math.Min(detectedLeft, width / 4);
-                    detectedRight = Math.Min(detectedRight, width / 4);
+                    int halfW = width / 2;
+                    int yStep = height < 160 ? 2 : 4;
+                    int maxStrong = Math.Max(1, height / yStep) <= 80 ? 2 : 3;
+
+                    bool IsColMatch(int x)
+                    {
+                        int diffSum = 0, matched = 0, strongChanged = 0, sampled = 0;
+                        for (int y = 0; y < height; y += yStep)
+                        {
+                            byte* a = pBase + y * pStride + x * 4;
+                            byte* b = cBase + y * cStride + x * 4;
+                            int la = (a[0] * 114 + a[1] * 587 + a[2] * 299) / 1000;
+                            int lb = (b[0] * 114 + b[1] * 587 + b[2] * 299) / 1000;
+                            int diff = Math.Abs(la - lb);
+                            diffSum += Math.Min(diff, 32);
+                            if (diff <= 5) matched++;
+                            if (diff > 24) strongChanged++;
+                            sampled++;
+                        }
+                        if (sampled == 0 || strongChanged > maxStrong) return false;
+                        return (double)matched / sampled >= 0.85 && (double)diffSum / sampled <= 10.0;
+                    }
+
+                    int lastLeft = -1, badStreak = 0;
+                    for (int x = 0; x < halfW; x++)
+                    {
+                        if (IsColMatch(x)) { lastLeft = x; badStreak = 0; }
+                        else if (lastLeft >= 0) { if (badStreak < NonMatchLineTolerance) { badStreak++; continue; } break; }
+                        else break;
+                    }
+                    int detectedLeft = lastLeft + 1;
+
+                    int lastRight = -1; badStreak = 0;
+                    for (int x = 0; x < halfW; x++)
+                    {
+                        int colX = width - 1 - x;
+                        if (IsColMatch(colX)) { lastRight = colX; badStreak = 0; }
+                        else if (lastRight >= 0) { if (badStreak < NonMatchLineTolerance) { badStreak++; continue; } break; }
+                        else break;
+                    }
+                    int detectedRight = lastRight < 0 ? 0 : (width - 1 - lastRight + 1);
+
+                    int maxStatic = width / 3;
+                    if (detectedLeft > maxStatic) detectedLeft = maxStatic;
+                    if (detectedRight > maxStatic) detectedRight = maxStatic;
+                    if (detectedLeft + detectedRight > halfW)
+                    {
+                        detectedLeft = Math.Min(detectedLeft, width / 4);
+                        detectedRight = Math.Min(detectedRight, width / 4);
+                    }
+                    staticLeading = detectedLeft;
+                    staticTrailing = detectedRight;
                 }
-                staticLeading = detectedLeft;
-                staticTrailing = detectedRight;
+                else
+                {
+                    int halfH = height / 2;
+                    CrossAxisMask active = (crossMask ?? CrossAxisMask.Full(width)).Clamp(width);
+                    int crossStart = active.Start;
+                    int crossEnd = active.End;
+                    int activeWidth = crossEnd - crossStart;
+                    int xStep = activeWidth < 160 ? 2 : 4;
+                    int maxStrong = Math.Max(1, activeWidth / xStep) <= 80 ? 2 : 3;
+
+                    bool IsRowMatchRgb(int y)
+                    {
+                        byte* pRow = pBase + y * pStride;
+                        byte* cRow = cBase + y * cStride;
+                        int diffSum = 0, matched = 0, strongChanged = 0, sampled = 0;
+                        for (int x = crossStart; x < crossEnd; x += xStep)
+                        {
+                            byte* a = pRow + x * 4;
+                            byte* b = cRow + x * 4;
+                            int la = (a[0] * 114 + a[1] * 587 + a[2] * 299) / 1000;
+                            int lb = (b[0] * 114 + b[1] * 587 + b[2] * 299) / 1000;
+                            int diff = Math.Abs(la - lb);
+                            diffSum += Math.Min(diff, 32);
+                            if (diff <= 5) matched++;
+                            if (diff > 24) strongChanged++;
+                            sampled++;
+                        }
+                        if (sampled == 0 || strongChanged > maxStrong) return false;
+                        return (double)matched / sampled >= 0.85 && (double)diffSum / sampled <= 10.0;
+                    }
+
+                    int lastTop = -1, badStreak = 0;
+                    for (int y = 0; y < halfH; y++)
+                    {
+                        if (IsRowMatchRgb(y)) { lastTop = y; badStreak = 0; }
+                        else if (lastTop >= 0) { if (badStreak < NonMatchLineTolerance) { badStreak++; continue; } break; }
+                        else break;
+                    }
+                    int detectedTop = lastTop + 1;
+
+                    int lastBottom = -1; badStreak = 0;
+                    for (int y = 0; y < halfH; y++)
+                    {
+                        int rowY = height - 1 - y;
+                        if (IsRowMatchRgb(rowY)) { lastBottom = rowY; badStreak = 0; }
+                        else if (lastBottom >= 0) { if (badStreak < NonMatchLineTolerance) { badStreak++; continue; } break; }
+                        else break;
+                    }
+                    int detectedBottom = lastBottom < 0 ? 0 : (height - 1 - lastBottom + 1);
+
+                    int maxStatic = (int)Math.Round(height * 0.38);
+                    int maxSum = (int)Math.Round(height * 0.52);
+                    if (detectedTop > maxStatic) detectedTop = maxStatic;
+                    if (detectedBottom > maxStatic) detectedBottom = maxStatic;
+                    if (detectedTop + detectedBottom > maxSum && detectedTop + detectedBottom > 0)
+                    {
+                        double scale = maxSum / (double)(detectedTop + detectedBottom);
+                        detectedTop = (int)Math.Floor(detectedTop * scale);
+                        detectedBottom = Math.Max(0, maxSum - detectedTop);
+                    }
+                    staticLeading = detectedTop;
+                    staticTrailing = detectedBottom;
+                }
             }
-            else
+            finally
             {
-                DetectStaticBounds(prevMat, currMat, out int detectedTop, out int detectedBottom);
-                int maxStatic = height / 3;
-                int halfH = height / 2;
-                if (detectedTop > maxStatic) detectedTop = maxStatic;
-                if (detectedBottom > maxStatic) detectedBottom = maxStatic;
-                if (detectedTop + detectedBottom > halfH)
-                {
-                    detectedTop = Math.Min(detectedTop, height / 4);
-                    detectedBottom = Math.Min(detectedBottom, height / 4);
-                }
-                staticLeading = detectedTop;
-                staticTrailing = detectedBottom;
+                previous.UnlockBits(pd);
+                current.UnlockBits(cd);
             }
         }
         catch
@@ -3396,23 +4113,28 @@ public static partial class ImageStitcher
         int currentBase = currentY * width;
         int diffSum = 0;
         int matched = 0;
+        int strongChanged = 0;
         int sampled = 0;
 
-        for (int x = 0; x < width; x += 4)
+        int step = width < 160 ? 2 : 4;
+        for (int x = 0; x < width; x += step)
         {
             int diff = Abs(previous[previousBase + x] - current[currentBase + x]);
             diffSum += Math.Min(diff, 32);
             if (diff <= 8) matched++;
+            if (diff > 24) strongChanged++;
             sampled++;
         }
 
         if (sampled == 0) return false;
+        int maxStrong = sampled <= 80 ? 2 : 3;
+        if (strongChanged > maxStrong) return false;
         double matchedRatio = (double)matched / sampled;
         double averageDiff = (double)diffSum / sampled;
         return matchedRatio >= 0.85 && averageDiff <= 10.0;
     }
 
-    private static void DetectStaticBounds(OpenCvSharp.Mat prevMat, OpenCvSharp.Mat currMat, out int topY, out int bottomY)
+    private static void DetectStaticBounds(OpenCvSharp.Mat prevMat, OpenCvSharp.Mat currMat, out int topY, out int bottomY, CrossAxisMask? crossMask = null)
     {
         topY = 0;
         bottomY = 0;
@@ -3421,6 +4143,9 @@ public static partial class ImageStitcher
         int width = prevMat.Width;
         int height = prevMat.Height;
         int halfH = height / 2;
+        CrossAxisMask active = (crossMask ?? CrossAxisMask.Full(width)).Clamp(width);
+        int crossStart = active.Start;
+        int crossEnd = active.End;
 
         unsafe
         {
@@ -3435,7 +4160,7 @@ public static partial class ImageStitcher
             {
                 byte* pRow = prevPtr + y * prevStep;
                 byte* cRow = currPtr + y * currStep;
-                if (IsRowMatchFast(pRow, cRow, width))
+                if (IsRowMatchFast(pRow, cRow, crossStart, crossEnd))
                 {
                     lastMatchedTop = y;
                     badStreak = 0;
@@ -3459,7 +4184,7 @@ public static partial class ImageStitcher
                 int rowY = height - 1 - y;
                 byte* pRow = prevPtr + rowY * prevStep;
                 byte* cRow = currPtr + rowY * currStep;
-                if (IsRowMatchFast(pRow, cRow, width))
+                if (IsRowMatchFast(pRow, cRow, crossStart, crossEnd))
                 {
                     lastMatchedBottom = rowY;
                     badStreak = 0;
@@ -3478,21 +4203,27 @@ public static partial class ImageStitcher
         }
     }
 
-    private static unsafe bool IsRowMatchFast(byte* prevRow, byte* currRow, int width)
+    private static unsafe bool IsRowMatchFast(byte* prevRow, byte* currRow, int crossStart, int crossEnd)
     {
         int diffSum = 0;
         int matched = 0;
+        int strongChanged = 0;
         int sampled = 0;
+        int activeWidth = crossEnd - crossStart;
+        int step = activeWidth < 160 ? 2 : 4;
 
-        for (int x = 0; x < width; x += 4)
+        for (int x = crossStart; x < crossEnd; x += step)
         {
             int diff = Math.Abs(prevRow[x] - currRow[x]);
             diffSum += Math.Min(diff, 32);
-            if (diff <= 8) matched++;
+            if (diff <= 5) matched++;
+            if (diff > 24) strongChanged++;
             sampled++;
         }
 
         if (sampled == 0) return false;
+        int maxStrong = sampled <= 80 ? 2 : 3;
+        if (strongChanged > maxStrong) return false;
         double matchedRatio = (double)matched / sampled;
         double averageDiff = (double)diffSum / sampled;
         return matchedRatio >= 0.85 && averageDiff <= 10.0;

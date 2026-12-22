@@ -69,9 +69,10 @@ public partial class LongScrollPreviewWindow : Window
     private bool _hasViewportInfo;
     private bool _renderWorkerRunning;
     private volatile bool _isClosing;
+    private volatile bool _isHiddenForFinish;
 
     // 悬停交互：鼠标停留在预览窗时才显示视口高亮与遮罩，滚轮则注入目标窗口滚动。
-    private const bool _isHovering = false;
+    private static readonly bool _isHovering = false;
     private bool _lastShowTopTail;
     private bool _lastShowBottomTail;
 
@@ -454,10 +455,41 @@ public partial class LongScrollPreviewWindow : Window
             : DrawingRectangle.Empty;
     }
 
+    public void HideImmediately()
+    {
+        _isHiddenForFinish = true;
+        void HideOnUi()
+        {
+            try
+            {
+                OuterBlueBorder.IsVisible = false;
+                DashedWhiteBorder.IsVisible = false;
+                IntPtr hwnd = GetWindowHwnd();
+                if (hwnd != IntPtr.Zero)
+                {
+                    NativeMethods.SetWindowPos(
+                        hwnd,
+                        IntPtr.Zero,
+                        0, 0, 0, 0,
+                        NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOZORDER
+                        | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_HIDEWINDOW);
+                }
+                Hide();
+            }
+            catch { }
+        }
+
+        if (Dispatcher.UIThread.CheckAccess()) HideOnUi();
+        else Dispatcher.UIThread.Post(HideOnUi, DispatcherPriority.Send);
+    }
+
     public void ShutdownRendering()
     {
         if (_isClosing) return;
         _isClosing = true;
+        _isHiddenForFinish = true;
+        // 先立即隐藏窗口与蚂蚁线外框，绝不能先清空 PreviewImage.Source 留下空虚线框闪影。
+        HideImmediately();
         // P4：关闭前确保不再处于拖动隐藏状态。
         _suppressedForSelectionDrag = false;
         lock (_dataLock)
@@ -492,7 +524,13 @@ public partial class LongScrollPreviewWindow : Window
 
         void ClearUi()
         {
-            try { PreviewImage.Source = null; } catch { }
+            try
+            {
+                OuterBlueBorder.IsVisible = false;
+                DashedWhiteBorder.IsVisible = false;
+                PreviewImage.Source = null;
+            }
+            catch { }
             try { _writeableBitmap?.Dispose(); } catch { }
             _writeableBitmap = null;
             _writeableBitmapWidth = 0;
@@ -504,30 +542,19 @@ public partial class LongScrollPreviewWindow : Window
     }
 
     private void QueueRenderWorker()
-        => SchedulePreviewFrame();
+        => StartRenderWorkerImmediately();
 
-    // 输入只覆盖最新快照。启动合成与写回都受显示帧约束，UI 忙时不在后台空转追帧。
     private void SchedulePreviewFrame()
     {
-        if (_isClosing || Interlocked.Exchange(ref _uiPresentScheduled, 1) != 0) return;
-        Dispatcher.UIThread.Post(() =>
-        {
-            if (_isClosing) { Interlocked.Exchange(ref _uiPresentScheduled, 0); return; }
-            RequestAnimationFrame(_ => DrainLatestPreviewFrameOnUi());
-        }, DispatcherPriority.Render);
+        if (_isClosing || _isHiddenForFinish || Interlocked.Exchange(ref _uiPresentScheduled, 1) != 0) return;
+        Dispatcher.UIThread.Post(DrainLatestPreviewFrameOnUi, DispatcherPriority.Render);
     }
 
-    private void StartRenderWorkerForFrame()
+    private void StartRenderWorkerImmediately()
     {
         lock (_renderWorkerLock)
         {
-            if (_isClosing || _renderWorkerRunning) return;
-            lock (_uiFrameLock)
-            {
-                // worker 可能恰好在本显示帧摘帧之后完成。未写回的像素仍需先交付，
-                // 不能立刻再生成一个无像素的叠加帧把它覆盖。
-                if (_latestFrameForUi != null) { SchedulePreviewFrame(); return; }
-            }
+            if (_isClosing || _isHiddenForFinish || _renderWorkerRunning) return;
             lock (_dataLock)
                 if (_pendingPreviewStrips == null) return;
             _renderWorkerRunning = true;
@@ -541,78 +568,84 @@ public partial class LongScrollPreviewWindow : Window
     {
         try
         {
-            if (!_isClosing)
+            while (!_isClosing && !_isHiddenForFinish)
             {
                 RenderInput? input;
                 lock (_dataLock)
                 {
                     if (_pendingPreviewStrips == null || _pendingPreviewStrips.Count == 0)
                     {
-                        input = null;
+                        break;
                     }
-                    else
+                    input = new RenderInput
                     {
-                        input = new RenderInput
-                        {
-                            Strips = _pendingPreviewStrips,
-                            Axis = _axis,
-                            FixedTopBitmap = _pendingFixedTopBitmap,
-                            FixedBottomBitmap = _pendingFixedBottomBitmap,
-                            TotalHeight = _pendingTotalHeight,
-                            FrameLimitW = _frameLimitWidthPx,
-                            FrameLimitH = _frameLimitHeightPx,
-                            DockRight = _dockRight,
-                            PlacementRegion = _placementRegion,
-                            AvoidRect = _avoidRect,
-                            PlacementDirection = _placementDirection,
-                            CurrentViewportY = _currentViewportY,
-                            CurrentViewportHeight = _currentViewportHeight > 0 ? _currentViewportHeight : _captureRegion.Height,
-                            FixedTopHeight = _fixedTopHeight,
-                            FixedBottomHeight = _fixedBottomHeight,
-                            ScrollDirection = _scrollDirection,
-                            HasViewportInfo = _hasViewportInfo,
-                            ContentVersion = _contentVersion,
-                            RequestedAtTick = _pendingRequestedAtTick,
-                        };
-                        _pendingPreviewStrips = null;
-                        _pendingFixedTopBitmap = null;
-                        _pendingFixedBottomBitmap = null;
-                    }
+                        Strips = _pendingPreviewStrips,
+                        Axis = _axis,
+                        FixedTopBitmap = _pendingFixedTopBitmap,
+                        FixedBottomBitmap = _pendingFixedBottomBitmap,
+                        TotalHeight = _pendingTotalHeight,
+                        FrameLimitW = _frameLimitWidthPx,
+                        FrameLimitH = _frameLimitHeightPx,
+                        DockRight = _dockRight,
+                        PlacementRegion = _placementRegion,
+                        AvoidRect = _avoidRect,
+                        PlacementDirection = _placementDirection,
+                        CurrentViewportY = _currentViewportY,
+                        CurrentViewportHeight = _currentViewportHeight > 0 ? _currentViewportHeight : _captureRegion.Height,
+                        FixedTopHeight = _fixedTopHeight,
+                        FixedBottomHeight = _fixedBottomHeight,
+                        ScrollDirection = _scrollDirection,
+                        HasViewportInfo = _hasViewportInfo,
+                        ContentVersion = _contentVersion,
+                        RequestedAtTick = _pendingRequestedAtTick,
+                    };
+                    _pendingPreviewStrips = null;
+                    _pendingFixedTopBitmap = null;
+                    _pendingFixedBottomBitmap = null;
                 }
 
-                if (input != null)
+                // 条带包装与固定层位图均为非拥有借用（S2 复用 / 会话延迟释放），
+                // 渲染输入用完即弃，不做任何 Dispose。
+                long started = Stopwatch.GetTimestamp();
+                long failuresBefore = Interlocked.Read(ref _renderFailures);
+                PreviewRenderFrame? frame = RenderPreviewFrame(input);
+                if (frame == null && !_isClosing && !_isHiddenForFinish && Interlocked.Read(ref _renderFailures) != failuresBefore)
                 {
-                    // 条带包装与固定层位图均为非拥有借用（S2 复用 / 会话延迟释放），
-                    // 渲染输入用完即弃，不做任何 Dispose。
-                    long started = Stopwatch.GetTimestamp();
-                    long failuresBefore = Interlocked.Read(ref _renderFailures);
-                    PreviewRenderFrame? frame = RenderPreviewFrame(input);
-                    if (frame == null && !_isClosing && Interlocked.Read(ref _renderFailures) != failuresBefore)
+                    bool retry;
+                    lock (_dataLock) retry = _pendingPreviewStrips == null;
+                    // 没有更新输入时只补试一次，保证瞬时绘制失败不会永久吞掉停止滚动后的末帧。
+                    if (retry)
                     {
-                        bool retry;
-                        lock (_dataLock) retry = _pendingPreviewStrips == null;
-                        // 没有更新输入时只补试一次，保证瞬时绘制失败不会永久吞掉停止滚动后的末帧。
-                        if (retry)
-                        {
-                            Interlocked.Increment(ref _renderRetries);
-                            frame = RenderPreviewFrame(input);
-                        }
-                    }
-                    long elapsed = Stopwatch.GetTimestamp() - started;
-                    Interlocked.Increment(ref _renderAttempts);
-                    Interlocked.Add(ref _renderTicks, elapsed);
-                    _maxRenderTicks = Math.Max(_maxRenderTicks, elapsed);
-                    if (frame?.Pixels != null) Interlocked.Increment(ref _pixelFrames);
-                    if (frame != null && !_isClosing)
-                    {
-                        QueuePresentPreviewFrame(frame);
-                    }
-                    else
-                    {
-                        ReleasePreviewRenderFrame(frame);
+                        Interlocked.Increment(ref _renderRetries);
+                        frame = RenderPreviewFrame(input);
                     }
                 }
+                long elapsed = Stopwatch.GetTimestamp() - started;
+                Interlocked.Increment(ref _renderAttempts);
+                Interlocked.Add(ref _renderTicks, elapsed);
+                _maxRenderTicks = Math.Max(_maxRenderTicks, elapsed);
+                if (frame?.Pixels != null) Interlocked.Increment(ref _pixelFrames);
+                if (frame != null && !_isClosing && !_isHiddenForFinish)
+                {
+                    QueuePresentPreviewFrame(frame);
+                }
+                else
+                {
+                    ReleasePreviewRenderFrame(frame);
+                }
 
+                // 自适应节奏控制：常规视口（1~4ms）0ms 休眠保持满帧丝滑；
+                // 超大 4K / 极长画布单次渲染超过 10ms 时按实际耗时短睡，防止预览线程吃满 CPU。
+                double renderMs = elapsed * 1000.0 / Math.Max(1, Stopwatch.Frequency);
+                if (renderMs > 10.0 && !_isClosing && !_isHiddenForFinish)
+                {
+                    bool moreWaiting;
+                    lock (_dataLock) moreWaiting = _pendingPreviewStrips != null;
+                    if (moreWaiting)
+                    {
+                        Thread.Sleep((int)Math.Clamp(renderMs, 8.0, 24.0));
+                    }
+                }
             }
         }
         catch
@@ -621,13 +654,17 @@ public partial class LongScrollPreviewWindow : Window
         finally
         {
             if (_isClosing) DisposePreviewCache();
+            bool hasMore = false;
             lock (_renderWorkerLock)
             {
                 _renderWorkerRunning = false;
                 _renderIdle.Set();
+                if (!_isClosing && !_isHiddenForFinish)
+                {
+                    lock (_dataLock) hasMore = _pendingPreviewStrips != null;
+                }
             }
-            lock (_dataLock)
-                if (_pendingPreviewStrips != null) SchedulePreviewFrame();
+            if (hasMore) StartRenderWorkerImmediately();
         }
     }
 
@@ -1043,11 +1080,12 @@ public partial class LongScrollPreviewWindow : Window
             if (_previewCacheBitmap == null || _previewCacheGraphics == null) return null;
 
             Graphics gdi = _previewCacheGraphics;
-            // 直角裁剪：四角保持透明，与上层直角边框吻合（视觉与截图选区统一）。
             gdi.Clear(Color.Transparent);
             int previewRadius = 0;
-            using (var roundClip = CreateRoundedRectPath(0, 0, g.CanvasW, g.CanvasH, previewRadius))
+            bool hasClip = previewRadius > 0;
+            if (hasClip)
             {
+                using var roundClip = CreateRoundedRectPath(0, 0, g.CanvasW, g.CanvasH, previewRadius);
                 gdi.SetClip(roundClip);
             }
 
@@ -1123,7 +1161,7 @@ public partial class LongScrollPreviewWindow : Window
                 }
             }
 
-            gdi.ResetClip();
+            if (hasClip) gdi.ResetClip();
             byte[] pixels = CopyBitmapPixels(_previewCacheBitmap, out int stride);
 
             if (horizontal)
@@ -1312,49 +1350,40 @@ public partial class LongScrollPreviewWindow : Window
     private void DrainLatestPreviewFrameOnUi()
     {
         Interlocked.Exchange(ref _uiPresentScheduled, 0);
-        try
+        PreviewRenderFrame? frame;
+        lock (_uiFrameLock)
         {
-            PreviewRenderFrame? frame;
-            lock (_uiFrameLock)
-            {
-                frame = _latestFrameForUi;
-                _latestFrameForUi = null;
-            }
+            frame = _latestFrameForUi;
+            _latestFrameForUi = null;
+        }
 
-            // 每个显示帧只写回一次；先消费像素，再启动下一次合成，避免未呈现的像素
-            // 被后续 OverlayOnly 帧替换。停止滚动后的末帧也由 worker 主动排入显示帧。
-            if (frame != null && !_isClosing)
+        if (frame != null && !_isClosing && !_isHiddenForFinish)
+        {
+            try
             {
-                try
+                PresentPreviewFrame(frame);
+                Interlocked.Increment(ref _presentedFrames);
+                if (frame.RequestedAtTick > 0)
                 {
-                    PresentPreviewFrame(frame);
-                    Interlocked.Increment(ref _presentedFrames);
-                    if (frame.RequestedAtTick > 0)
-                    {
-                        long elapsed = Stopwatch.GetTimestamp() - frame.RequestedAtTick;
-                        _deliveryTicks += elapsed;
-                        _maxDeliveryTicks = Math.Max(_maxDeliveryTicks, elapsed);
-                    }
-                }
-                finally
-                {
-                    ReleasePreviewRenderFrame(frame);
+                    long elapsed = Stopwatch.GetTimestamp() - frame.RequestedAtTick;
+                    _deliveryTicks += elapsed;
+                    _maxDeliveryTicks = Math.Max(_maxDeliveryTicks, elapsed);
                 }
             }
-            else
+            finally
             {
                 ReleasePreviewRenderFrame(frame);
             }
         }
-        finally
+        else
         {
-            StartRenderWorkerForFrame();
+            ReleasePreviewRenderFrame(frame);
         }
     }
 
     private void PresentPreviewFrame(PreviewRenderFrame frame)
     {
-        if (_isClosing || frame.Width <= 0 || frame.Height <= 0) return;
+        if (_isClosing || _isHiddenForFinish || frame.Width <= 0 || frame.Height <= 0) return;
 
         try
         {
@@ -1469,28 +1498,30 @@ public partial class LongScrollPreviewWindow : Window
             if (double.IsNaN(DashedWhiteBorder.Width) || Math.Abs(DashedWhiteBorder.Width - blueBorderW) > 0.001) DashedWhiteBorder.Width = blueBorderW;
             if (double.IsNaN(DashedWhiteBorder.Height) || Math.Abs(DashedWhiteBorder.Height - blueBorderH) > 0.001) DashedWhiteBorder.Height = blueBorderH;
 
-            // 当前滚动捕获框与预览窗外框允许重合；绿色框 ZIndex 更高且不透明，会直接覆盖蓝色框。
-            double boxX = contentXDip + borderDip + frame.ViewportBoxX / dpiScale;
-            double boxY = contentYDip + borderDip + frame.ViewportBoxY / dpiScale;
-            double boxW = frame.ViewportBoxW / dpiScale;
-            double boxH = frame.ViewportBoxH / dpiScale;
-            SmoothViewportRect(ref boxX, ref boxY, ref boxW, ref boxH, rectChanged || sourceChanged);
-            if (Math.Abs(_lastViewportX - boxX) > 0.001) { Avalonia.Controls.Canvas.SetLeft(CurrentViewportBorder, boxX); _lastViewportX = boxX; }
-            if (Math.Abs(_lastViewportY - boxY) > 0.001) { Avalonia.Controls.Canvas.SetTop(CurrentViewportBorder, boxY); _lastViewportY = boxY; }
-            if (Math.Abs(_lastViewportW - boxW) > 0.001) { CurrentViewportBorder.Width = boxW; _lastViewportW = boxW; }
-            if (Math.Abs(_lastViewportH - boxH) > 0.001) { CurrentViewportBorder.Height = boxH; _lastViewportH = boxH; }
+            if (_isHovering)
+            {
+                double boxX = contentXDip + borderDip + frame.ViewportBoxX / dpiScale;
+                double boxY = contentYDip + borderDip + frame.ViewportBoxY / dpiScale;
+                double boxW = frame.ViewportBoxW / dpiScale;
+                double boxH = frame.ViewportBoxH / dpiScale;
+                SmoothViewportRect(ref boxX, ref boxY, ref boxW, ref boxH, rectChanged || sourceChanged);
+                if (Math.Abs(_lastViewportX - boxX) > 0.001) { Avalonia.Controls.Canvas.SetLeft(CurrentViewportBorder, boxX); _lastViewportX = boxX; }
+                if (Math.Abs(_lastViewportY - boxY) > 0.001) { Avalonia.Controls.Canvas.SetTop(CurrentViewportBorder, boxY); _lastViewportY = boxY; }
+                if (Math.Abs(_lastViewportW - boxW) > 0.001) { CurrentViewportBorder.Width = boxW; _lastViewportW = boxW; }
+                if (Math.Abs(_lastViewportH - boxH) > 0.001) { CurrentViewportBorder.Height = boxH; _lastViewportH = boxH; }
 
-            UpdatePreviewViewportMask(
-                contentXDip + borderDip,
-                contentYDip + borderDip,
-                Math.Max(1.0, contentWidthDip - borderDip * 2.0),
-                Math.Max(1.0, contentHeightDip - borderDip * 2.0),
-                boxX,
-                boxY,
-                boxW,
-                boxH);
+                UpdatePreviewViewportMask(
+                    contentXDip + borderDip,
+                    contentYDip + borderDip,
+                    Math.Max(1.0, contentWidthDip - borderDip * 2.0),
+                    Math.Max(1.0, contentHeightDip - borderDip * 2.0),
+                    boxX,
+                    boxY,
+                    boxW,
+                    boxH);
 
-            UpdateTailCue(frame, dpiScale, contentXDip + borderDip, contentYDip + borderDip, contentWidthDip - borderDip * 2, contentHeightDip - borderDip * 2);
+                UpdateTailCue(frame, dpiScale, contentXDip + borderDip, contentYDip + borderDip, contentWidthDip - borderDip * 2, contentHeightDip - borderDip * 2);
+            }
 
             int presentN = Interlocked.Increment(ref _presentLogCount);
             if (presentN <= 12 || presentN % 50 == 0)

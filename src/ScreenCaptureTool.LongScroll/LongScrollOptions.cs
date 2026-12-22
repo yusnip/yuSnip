@@ -17,7 +17,7 @@ public sealed class LongScrollOptions
     private int _maxAlongLengthPx;
     private double _fixedLeadingRatio = 0.12;
     private double _fixedTrailingRatio = 0.12;
-    private int _maxFixedLayerAlongLengthPx = 120;
+    private int _maxFixedLayerAlongLengthPx = 240;
 
     public LongScrollOptions(Rectangle captureRegion)
     {

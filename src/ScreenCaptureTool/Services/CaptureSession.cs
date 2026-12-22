@@ -639,7 +639,7 @@ public sealed class CaptureSession
                     Axis = completion.Axis,
                     CaptureIntervalMs = 16, // 统一使用 16ms 高速极速跟手采样 (OpenCV < 1ms 计算开销)
                     EnableFixedLayerMode = false,
-                    MaxFixedLayerAlongLengthPx = completion.Axis == ScrollAxis.Horizontal ? 180 : 120,
+                    MaxFixedLayerAlongLengthPx = 240,
                     IsDarkMode = IsDarkThemeActive(),
                     CancelShortcut = LongScrollKey("capture.cancel"),
                     FinishShortcut = LongScrollKey("capture.confirm")

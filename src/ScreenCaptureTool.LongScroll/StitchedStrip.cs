@@ -175,12 +175,29 @@ public sealed class StitchedStrip : IDisposable
             try
             {
                 ThumbnailSet set = ThumbnailCache.GetOrCreateValue(Bitmap);
-                if (set.ByTarget != null && set.ByTarget.TryGetValue(targetCrossLength, out var cached))
+                if (set.ByTarget != null)
                 {
-                    return cached;
+                    if (set.ByTarget.TryGetValue(targetCrossLength, out var exact))
+                        return exact;
+
+                    // Stage-B 宽度每 4px 收缩一档时，复用尺寸最接近且不小于目标的已有缩略图，
+                    // 避免同一帧内对 50~150 张可见条带同时重新下采样造成严重卡顿。
+                    int bestKey = int.MaxValue;
+                    Bitmap? bestThumb = null;
+                    int maxReusable = Math.Max(targetCrossLength * 2, targetCrossLength + 64);
+                    foreach (var kv in set.ByTarget)
+                    {
+                        if (kv.Key >= targetCrossLength && kv.Key <= maxReusable && kv.Key < bestKey)
+                        {
+                            bestKey = kv.Key;
+                            bestThumb = kv.Value;
+                        }
+                    }
+                    if (bestThumb != null) return bestThumb;
                 }
-                Bitmap thumb = CreateThumbnail(targetCrossLength);
-                (set.ByTarget ??= new Dictionary<int, Bitmap>())[targetCrossLength] = thumb;
+                int bucket = Math.Max(64, ((targetCrossLength + 63) / 64) * 64);
+                Bitmap thumb = CreateThumbnail(bucket);
+                (set.ByTarget ??= new Dictionary<int, Bitmap>())[bucket] = thumb;
                 return thumb;
             }
             catch

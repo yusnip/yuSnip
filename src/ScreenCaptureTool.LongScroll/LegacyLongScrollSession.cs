@@ -174,7 +174,16 @@ public sealed class LegacyLongScrollSession
     private int _crossTopCut;
     private int _crossBottomCut;
     private bool _crossBandsLocked;
-    private const int PreviewUpdateIntervalMs = 16;
+    // Dynamic active-column mask for vertical captures (excludes static host margins & scrollbar).
+    // Strictly used for matching, static-layer detection, and seam alignment — output strips keep full width.
+    private ImageStitcher.CrossAxisMask? _verticalCrossMask;
+    private int _verticalCrossMaskUpdates;
+    private bool _verticalScrollbarChecked;
+    private int _verticalScrollbarCutEnd;
+    private Rectangle _cachedVirtualScreen;
+    private readonly AutoResetEvent _captureWakeSignal = new(false);
+    private volatile bool _captureWakeDisposed;
+    private const int PreviewUpdateIntervalMs = 8;
 
     private const int BottomReachedThreshold = 12;
     private volatile bool _bottomReached;
@@ -629,6 +638,10 @@ public sealed class LegacyLongScrollSession
                 _crossTopCut = 0;
                 _crossBottomCut = 0;
                 _crossBandsLocked = false;
+                _verticalCrossMask = null;
+                _verticalCrossMaskUpdates = 0;
+                _verticalScrollbarChecked = false;
+                _verticalScrollbarCutEnd = 0;
                 RetireFixedBitmapLocked(_topBoundaryFixedBitmap);
                 RetireFixedBitmapLocked(_bottomBoundaryFixedBitmap);
                 _topBoundaryFixedBitmap = null;
@@ -1439,7 +1452,7 @@ public sealed class LegacyLongScrollSession
                     4 => 33,
                     _ => 66,
                 };
-                Thread.Sleep(idleSleepMs);
+                try { _captureWakeSignal.WaitOne(idleSleepMs); } catch (ObjectDisposedException) { break; }
 
                 // Flush a preview update that was throttled away so the preview
                 // converges to the final state once scrolling stops.
@@ -1525,7 +1538,8 @@ public sealed class LegacyLongScrollSession
             bool motionIdle = motionTick != 0
                 && (nowTick - motionTick) * 1000 / Math.Max(1, Stopwatch.Frequency) > 500;
             bool scrollActive = _autoScrollEnabled || GetRecentWheelDirection() != 0;
-            Thread.Sleep(motionIdle && !scrollActive ? 250 : Math.Max(SafeCaptureIntervalMs, _options.CaptureIntervalMs));
+            int waitMs = motionIdle && !scrollActive ? 250 : Math.Max(SafeCaptureIntervalMs, _options.CaptureIntervalMs);
+            try { _captureWakeSignal.WaitOne(waitMs); } catch (ObjectDisposedException) { break; }
         }
 
         CleanupDIB();
@@ -1633,7 +1647,7 @@ public sealed class LegacyLongScrollSession
                     }
 
                     prevBmp = curBmp; prevTimestamp = curTimestamp;
-                    UpdatePreview();
+                    UpdatePreview(force: true);
                     UpdateStatus();
                     continue;
                 }
@@ -1802,169 +1816,239 @@ public sealed class LegacyLongScrollSession
                     ? AxisDirection.Leading
                     : directionHint > 0 ? AxisDirection.Trailing : null;
 
-                // ==== L1：1D 投影快速路径（固定宽窗，亚毫秒级） ====
-                int viewport = GetAlongLength(curWorkBmp);
-                int window = Math.Clamp(viewport / 2, 160, 480);
-                long fastStart = Stopwatch.GetTimestamp();
-                ScrollEstimate estimate = ImageStitcher.EstimateFastPath(
-                    prevWorkBmp, curWorkBmp, _options.Axis, window, expectedDirection);
-                long fastMs = (Stopwatch.GetTimestamp() - fastStart) * 1000 / Math.Max(1, Stopwatch.Frequency);
-                ScrollEstimate fastPathEstimate = estimate;
-                double fastPathMargin = double.PositiveInfinity;
-                bool needsIndependentConfirmation = estimate.IsReliable
-                    && string.Equals(estimate.Reason, "FastPath1D", StringComparison.Ordinal)
-                    && TryReadFastPathMargin(estimate.Diagnostics, out fastPathMargin)
-                    && fastPathMargin < 0.18;
-
-                string verdict;
-                if (estimate.IsReliable)
+                // ==== 纵向动态横向有效列掩膜（排除悬浮窗外静态背景与滚动条） ====
+                ImageStitcher.CrossAxisMask? activeCrossMask = null;
+                if (_options.Axis == ScrollAxis.Vertical)
                 {
-                    Interlocked.Increment(ref _teleFastPathCount);
-                    Interlocked.Add(ref _teleFastPathMsTotal, fastMs);
-                    verdict = "accept";
+                    if (_verticalCrossMaskUpdates < 4)
+                    {
+                        var detectedMask = ImageStitcher.DetectActiveCrossBand(
+                            prevWorkBmp,
+                            curWorkBmp,
+                            ScrollAxis.Vertical,
+                            fixedTopForFrame == 0 ? 40 : 0,
+                            fixedBottomForFrame == 0 ? 40 : 0);
+                        if (detectedMask.IsValid && detectedMask.Length < curWorkBmp.Width)
+                        {
+                            int nextStart = _verticalCrossMask.HasValue
+                                ? Math.Min(_verticalCrossMask.Value.Start, detectedMask.Start)
+                                : detectedMask.Start;
+                            int nextEnd = _verticalCrossMask.HasValue
+                                ? Math.Max(_verticalCrossMask.Value.End, detectedMask.End)
+                                : detectedMask.End;
+                            if (_verticalScrollbarCutEnd > 0 && nextEnd > _verticalScrollbarCutEnd)
+                                nextEnd = _verticalScrollbarCutEnd;
+                            if (nextEnd - nextStart >= 8)
+                                _verticalCrossMask = new ImageStitcher.CrossAxisMask(nextStart, nextEnd);
+                        }
+                    }
+                    activeCrossMask = _verticalCrossMask;
                 }
-                else
+
+                // ==== 首帧预剥离固定头尾（纯 LockBits ~0.15ms，避免 L1/L2 被固定栏拖死进入冷路径） ====
+                int preStaticTop = 0;
+                int preStaticBottom = 0;
+                Bitmap prevMatchBmp = prevWorkBmp;
+                Bitmap curMatchBmp = curWorkBmp;
+                bool croppedForPreMatch = false;
+                if (!_options.EnableFixedLayerMode
+                    && _fixedTopHeight == 0
+                    && _fixedBottomHeight == 0)
                 {
-                    // ==== L2：宽窗 1D + 双候选 2D 复核（毫秒级，④兜底新主路径） ====
-                    estimate = ImageStitcher.EstimateWidePath(
-                        prevWorkBmp, curWorkBmp, _options.Axis,
-                        Math.Max(window, Math.Min(viewport - 64, 480)),
-                        expectedDirection, out _, out _);
+                    ImageStitcher.DetectStaticBoundsForPair(
+                        prevWorkBmp, curWorkBmp, _options.Axis, out int detTop, out int detBot, activeCrossMask);
+                    int fullAlong = GetAlongLength(curWorkBmp);
+                    int maxPreLayer = Math.Min(_options.MaxFixedLayerHeightPx, (int)Math.Round(fullAlong * 0.38));
+                    int clampedTop = Math.Clamp(detTop >= 8 ? detTop : 0, 0, maxPreLayer);
+                    int clampedBot = Math.Clamp(detBot >= 8 ? detBot : 0, 0, maxPreLayer);
+                    int minPreMiddle = Math.Max(80, (int)Math.Round(fullAlong * 0.48));
+                    if ((clampedTop > 0 || clampedBot > 0) && fullAlong - clampedTop - clampedBot >= minPreMiddle)
+                    {
+                        preStaticTop = clampedTop;
+                        preStaticBottom = clampedBot;
+                        Bitmap? pm = CropScrollableMiddle(prevWorkBmp, preStaticTop, preStaticBottom);
+                        Bitmap? cm = CropScrollableMiddle(curWorkBmp, preStaticTop, preStaticBottom);
+                        if (pm != null && cm != null)
+                        {
+                            prevMatchBmp = pm;
+                            curMatchBmp = cm;
+                            croppedForPreMatch = true;
+                        }
+                        else
+                        {
+                            pm?.Dispose();
+                            cm?.Dispose();
+                        }
+                    }
+                }
+
+                ScrollEstimate estimate;
+                ScrollEstimate fastPathEstimate;
+                double fastPathMargin = double.PositiveInfinity;
+                bool needsIndependentConfirmation;
+                string verdict;
+                int viewport = GetAlongLength(curMatchBmp);
+                try
+                {
+                    // ==== L1：1D 投影快速路径（固定宽窗，亚毫秒级） ====
+                    int window = Math.Clamp(viewport / 2, 160, 480);
+                    long fastStart = Stopwatch.GetTimestamp();
+                    estimate = ImageStitcher.EstimateFastPath(
+                        prevMatchBmp, curMatchBmp, _options.Axis, window, expectedDirection, activeCrossMask);
+                    long fastMs = (Stopwatch.GetTimestamp() - fastStart) * 1000 / Math.Max(1, Stopwatch.Frequency);
+                    fastPathEstimate = estimate;
+                    needsIndependentConfirmation = estimate.IsReliable
+                        && string.Equals(estimate.Reason, "FastPath1D", StringComparison.Ordinal)
+                        && TryReadFastPathMargin(estimate.Diagnostics, out fastPathMargin)
+                        && fastPathMargin < 0.18;
+
                     if (estimate.IsReliable)
                     {
                         Interlocked.Increment(ref _teleFastPathCount);
                         Interlocked.Add(ref _teleFastPathMsTotal, fastMs);
                         verdict = "accept";
                     }
-                    else if (estimate.Reason == "WideAmbiguous")
-                    {
-                        // 保留歧义候选，继续尝试局部特征与后续累计位移恢复。
-                        verdict = "gap";
-                    }
-                    else if (++failStreak >= ColdPathAfterFails)
-                    {
-                        // ==== 冷路径：旧全引擎最后确认（限频，防积压螺旋） ====
-                        long fullStart = Stopwatch.GetTimestamp();
-                        estimate = ImageStitcher.Estimate(
-                            prevWorkBmp, curWorkBmp, _options.Axis, null,
-                            Math.Clamp((int)Math.Round(viewport * 0.60), 320, 480),
-                            preferredDelta: 0);
-                        long fullMs = (Stopwatch.GetTimestamp() - fullStart) * 1000 / Math.Max(1, Stopwatch.Frequency);
-                        Interlocked.Increment(ref _teleFallbackCount);
-                        Interlocked.Add(ref _teleFallbackMsTotal, fullMs);
-                        verdict = estimate.IsReliable ? "accept" : "gap";
-                    }
                     else
                     {
-                        verdict = "reject";
-                    }
-                }
-
-                // ==== L3：周期纹理兜底（速度记忆 + 接缝复核 / 冷启动方向兜底） ====
-                // 运动门控（AreImagesIdentical + IsMotionScrollLike，或方向证据）已保证此帧
-                // 确实发生滚动，只是重复纹理（聊天气泡/正文行/大段空白）让常规估计器陷入
-                // 「±一个周期」的方向/幅度歧义而返回 delta=0。分两种情况兜底：
-                //  1) 已有速度先验 → 用上一次已确认位移作候选，邻域内 2D 接缝带 MAD 复核；
-                //  2) 冷启动（尚无先验）但方向证据在 → 沿方向全范围搜真实接缝，打破
-                //     「先有鸡还是先有蛋」死锁。
-                if (verdict != "accept")
-                {
-                    if (lastAcceptedDelta > 0 && lastAcceptedDirection != 0)
-                    {
-                        var hintEstimate = ImageStitcher.EstimateByDeltaHint(
-                            prevWorkBmp, curWorkBmp, _options.Axis,
-                            lastAcceptedDelta * lastAcceptedDirection);
-                        if (hintEstimate.IsReliable)
+                        // ==== L2：宽窗 1D + 双候选 2D 复核（毫秒级，④兜底新主路径） ====
+                        estimate = ImageStitcher.EstimateWidePath(
+                            prevMatchBmp, curMatchBmp, _options.Axis,
+                            Math.Max(window, Math.Min(viewport - 64, 480)),
+                            expectedDirection, activeCrossMask, out _, out _);
+                        if (estimate.IsReliable)
                         {
-                            estimate = hintEstimate;
+                            Interlocked.Increment(ref _teleFastPathCount);
+                            Interlocked.Add(ref _teleFastPathMsTotal, fastMs);
                             verdict = "accept";
                         }
-                        else if (hintEstimate.Reason == "HintUnreliable")
+                        else if (estimate.Reason == "WideAmbiguous")
                         {
-                            // 先验已失效：hint 邻域接缝 MAD 不优于噪声地板，说明上一次
-                            // 位移先验已过期（文字/聊天气泡的每格位移高度不稳定）。不再枯等
-                            // failStreak，立即走全引擎兜底，避免连续甩帧导致「滚不动」。
+                            verdict = "gap";
+                        }
+                        else if (++failStreak >= ColdPathAfterFails)
+                        {
+                            long fullStart = Stopwatch.GetTimestamp();
                             estimate = ImageStitcher.Estimate(
-                                prevWorkBmp, curWorkBmp, _options.Axis, null,
+                                prevMatchBmp, curMatchBmp, _options.Axis, null,
                                 Math.Clamp((int)Math.Round(viewport * 0.60), 320, 480),
                                 preferredDelta: 0);
+                            long fullMs = (Stopwatch.GetTimestamp() - fullStart) * 1000 / Math.Max(1, Stopwatch.Frequency);
+                            Interlocked.Increment(ref _teleFallbackCount);
+                            Interlocked.Add(ref _teleFallbackMsTotal, fullMs);
                             verdict = estimate.IsReliable ? "accept" : "gap";
                         }
-                    }
-                    else if (directionHint != 0)
-                    {
-                        var dirEstimate = ImageStitcher.EstimateByDirection(
-                            prevWorkBmp, curWorkBmp, _options.Axis, directionHint);
-                        if (dirEstimate.IsReliable)
+                        else
                         {
-                            estimate = dirEstimate;
+                            verdict = "reject";
+                        }
+                    }
+
+                    // ==== L3：周期纹理兜底（速度记忆 + 接缝复核 / 冷启动方向兜底） ====
+                    if (verdict != "accept")
+                    {
+                        if (lastAcceptedDelta > 0 && lastAcceptedDirection != 0)
+                        {
+                            var hintEstimate = ImageStitcher.EstimateByDeltaHint(
+                                prevMatchBmp, curMatchBmp, _options.Axis,
+                                lastAcceptedDelta * lastAcceptedDirection,
+                                24, 18.0, activeCrossMask);
+                            if (hintEstimate.IsReliable)
+                            {
+                                estimate = hintEstimate;
+                                verdict = "accept";
+                            }
+                            else if (hintEstimate.Reason == "HintUnreliable")
+                            {
+                                estimate = ImageStitcher.Estimate(
+                                    prevMatchBmp, curMatchBmp, _options.Axis, null,
+                                    Math.Clamp((int)Math.Round(viewport * 0.60), 320, 480),
+                                    preferredDelta: 0);
+                                verdict = estimate.IsReliable ? "accept" : "gap";
+                            }
+                        }
+                        else if (directionHint != 0)
+                        {
+                            var dirEstimate = ImageStitcher.EstimateByDirection(
+                                prevMatchBmp, curMatchBmp, _options.Axis, directionHint,
+                                18.0, 0, 1, activeCrossMask);
+                            if (dirEstimate.IsReliable)
+                            {
+                                estimate = dirEstimate;
+                                verdict = "accept";
+                            }
+                        }
+                    }
+
+                    if (needsIndependentConfirmation)
+                    {
+                        int confirmDirection = Math.Sign(fastPathEstimate.ViewportDeltaAlong);
+                        int fastPathAbsDelta = Math.Abs(fastPathEstimate.ViewportDeltaAlong);
+                        int confirmMaxDelta = Math.Min(GetAlongLength(curMatchBmp) - 128,
+                            Math.Max(96, fastPathAbsDelta + 48));
+                        int confirmMinDelta = Math.Max(1, fastPathAbsDelta - 48);
+                        ScrollEstimate confirmation = ImageStitcher.EstimateByDirection(
+                            prevMatchBmp, curMatchBmp, _options.Axis, confirmDirection,
+                            18.0, confirmMaxDelta, confirmMinDelta, activeCrossMask);
+                        if (confirmation.IsReliable
+                            && Math.Sign(confirmation.ViewportDeltaAlong) == confirmDirection)
+                        {
+                            estimate = confirmation with
+                            {
+                                Diagnostics = confirmation.Diagnostics
+                                    + " fast=" + fastPathEstimate.ViewportDeltaAlong
+                                    + " margin=" + fastPathMargin.ToString("0.00", CultureInfo.InvariantCulture)
+                            };
+                            verdict = "accept";
+                            AppLogger.Info("LongScroll.FastPathIndependentConfirm: fast="
+                                + fastPathEstimate.ViewportDeltaAlong + ", confirmed="
+                                + confirmation.ViewportDeltaAlong + ", margin="
+                                + fastPathMargin.ToString("0.00", CultureInfo.InvariantCulture));
+                        }
+                        else
+                        {
+                            estimate = ScrollEstimate.Unreliable(
+                                "FastPathConsensusReject",
+                                score: fastPathEstimate.Score,
+                                diagnostics: "fast=" + fastPathEstimate.ViewportDeltaAlong
+                                    + " margin=" + fastPathMargin.ToString("0.00", CultureInfo.InvariantCulture)
+                                    + " confirm=" + confirmation.Reason + " " + confirmation.Diagnostics);
+                            verdict = "reject";
+                            AppLogger.Info("LongScroll.FastPathIndependentReject: fast="
+                                + fastPathEstimate.ViewportDeltaAlong + ", margin="
+                                + fastPathMargin.ToString("0.00", CultureInfo.InvariantCulture)
+                                + ", confirm=" + confirmation.Reason + " " + confirmation.Diagnostics);
+                        }
+                    }
+
+                    if (sparseFeature.HasValue || verdict != "accept"
+                        || Math.Abs(estimate.ViewportDeltaAlong) >= Math.Max(64, (int)Math.Round(viewport * 0.60))
+                        || estimate.Reason is "Wide2D" or "HintSeam" or "DirectionHintSeam")
+                    {
+                        var feature = sparseFeature ?? EstimateFeatures(prevMatchBmp, curMatchBmp,
+                            hasDirectionEvidence ? expectedDirection : null, curTimestamp,
+                            fixedTopForFrame > 0 ? fixedTopForFrame : preStaticTop,
+                            fixedBottomForFrame > 0 ? fixedBottomForFrame : preStaticBottom);
+                        if (feature.IsReliable)
+                        {
+                            estimate = feature;
                             verdict = "accept";
                         }
                     }
                 }
-
-                // 低置信度快速匹配虽通过相邻帧接缝检查，周期性聊天气泡仍可能让错误周期侥幸通过。
-                // 再以全重叠像素差独立搜索一次同方向位移；证据不足就暂缓写入，后续帧会累计位移。
-                if (needsIndependentConfirmation)
+                finally
                 {
-                    int confirmDirection = Math.Sign(fastPathEstimate.ViewportDeltaAlong);
-                    int fastPathAbsDelta = Math.Abs(fastPathEstimate.ViewportDeltaAlong);
-                    int confirmMaxDelta = Math.Min(GetAlongLength(curWorkBmp) - 128,
-                        Math.Max(96, fastPathAbsDelta + 48));
-                    int confirmMinDelta = Math.Max(1, fastPathAbsDelta - 48);
-                    ScrollEstimate confirmation = ImageStitcher.EstimateByDirection(
-                        prevWorkBmp, curWorkBmp, _options.Axis, confirmDirection,
-                        maxDelta: confirmMaxDelta,
-                        minDelta: confirmMinDelta);
-                    if (confirmation.IsReliable
-                        && Math.Sign(confirmation.ViewportDeltaAlong) == confirmDirection)
+                    if (croppedForPreMatch)
                     {
-                        estimate = confirmation with
-                        {
-                            Diagnostics = confirmation.Diagnostics
-                                + " fast=" + fastPathEstimate.ViewportDeltaAlong
-                                + " margin=" + fastPathMargin.ToString("0.00", CultureInfo.InvariantCulture)
-                        };
-                        verdict = "accept";
-                        AppLogger.Info("LongScroll.FastPathIndependentConfirm: fast="
-                            + fastPathEstimate.ViewportDeltaAlong + ", confirmed="
-                            + confirmation.ViewportDeltaAlong + ", margin="
-                            + fastPathMargin.ToString("0.00", CultureInfo.InvariantCulture));
-                    }
-                    else
-                    {
-                        estimate = ScrollEstimate.Unreliable(
-                            "FastPathConsensusReject",
-                            score: fastPathEstimate.Score,
-                            diagnostics: "fast=" + fastPathEstimate.ViewportDeltaAlong
-                                + " margin=" + fastPathMargin.ToString("0.00", CultureInfo.InvariantCulture)
-                                + " confirm=" + confirmation.Reason + " " + confirmation.Diagnostics);
-                        verdict = "reject";
-                        AppLogger.Info("LongScroll.FastPathIndependentReject: fast="
-                            + fastPathEstimate.ViewportDeltaAlong + ", margin="
-                            + fastPathMargin.ToString("0.00", CultureInfo.InvariantCulture)
-                            + ", confirm=" + confirmation.Reason + " " + confirmation.Diagnostics);
-                    }
-                }
-
-                if (sparseFeature.HasValue || verdict != "accept"
-                    || Math.Abs(estimate.ViewportDeltaAlong) >= Math.Max(64, (int)Math.Round(viewport * 0.60))
-                    || estimate.Reason is "Wide2D" or "HintSeam" or "DirectionHintSeam")
-                {
-                    var feature = sparseFeature ?? EstimateFeatures(prevWorkBmp, curWorkBmp,
-                        hasDirectionEvidence ? expectedDirection : null, curTimestamp, fixedTopForFrame, fixedBottomForFrame);
-                    if (feature.IsReliable)
-                    {
-                        estimate = feature;
-                        verdict = "accept";
+                        if (!ReferenceEquals(prevMatchBmp, prevWorkBmp)) try { prevMatchBmp.Dispose(); } catch { }
+                        if (!ReferenceEquals(curMatchBmp, curWorkBmp)) try { curMatchBmp.Dispose(); } catch { }
                     }
                 }
 
                 int signedViewportDelta = estimate.IsReliable ? estimate.ViewportDeltaAlong : 0;
                 bool frameDirUp = signedViewportDelta < 0;
                 int delta = Math.Abs(signedViewportDelta);
-                int staticTop = estimate.StaticLeading;
-                int staticBottom = estimate.StaticTrailing;
+                int staticTop = Math.Max(estimate.StaticLeading, preStaticTop);
+                int staticBottom = Math.Max(estimate.StaticTrailing, preStaticBottom);
 
                 // [FixedLayer] 全路径回填：FastPath/WidePath/HintSeam 等快速路径
                 // 的 ScrollEstimate 不检测固定区，StaticLeading/Trailing 恒为 0。
@@ -1977,7 +2061,7 @@ public sealed class LegacyLongScrollSession
                     && _fixedTopHeight == 0 && _fixedBottomHeight == 0
                     && staticTop < 8 && staticBottom < 8)
                 {
-                    ImageStitcher.DetectStaticBoundsForPair(prevWorkBmp, curWorkBmp, _options.Axis, out int fbTop, out int fbBottom);
+                    ImageStitcher.DetectStaticBoundsForPair(prevWorkBmp, curWorkBmp, _options.Axis, out int fbTop, out int fbBottom, activeCrossMask);
                     if (fbTop > staticTop) staticTop = fbTop;
                     if (fbBottom > staticBottom) staticBottom = fbBottom;
                 }
@@ -2042,7 +2126,7 @@ public sealed class LegacyLongScrollSession
                     if (curWorkBmp != _curWorkBuffer && curWorkBmp != curBmp) try { curWorkBmp.Dispose(); } catch { }
                     ReturnToPool(prevBmp);
                     prevBmp = curBmp; prevTimestamp = curTimestamp;
-                    UpdatePreview();
+                    UpdatePreview(force: true);
                     UpdateStatus();
                     continue;
                 }
@@ -2092,10 +2176,25 @@ public sealed class LegacyLongScrollSession
 
                     if (_options.Axis == ScrollAxis.Horizontal && !_crossBandsLocked)
                         TryLockCrossStaticBands(prevBmp, curBmp, delta);
+                    if (_options.Axis == ScrollAxis.Vertical && !_verticalScrollbarChecked && delta >= 24)
+                    {
+                        var baseMask = _verticalCrossMask ?? ImageStitcher.CrossAxisMask.Full(curWorkBmp.Width);
+                        var refinedMask = ImageStitcher.RefineCrossMaskExcludeScrollbar(
+                            prevWorkBmp, curWorkBmp, ScrollAxis.Vertical, signedViewportDelta, baseMask);
+                        if (refinedMask.IsValid && refinedMask.End < baseMask.End)
+                        {
+                            _verticalCrossMask = refinedMask;
+                            _verticalScrollbarCutEnd = refinedMask.End;
+                            AppLogger.Info("LongScroll.VerticalCrossMask: start=" + refinedMask.Start + ", end=" + refinedMask.End + ", width=" + curWorkBmp.Width);
+                        }
+                        _verticalScrollbarChecked = true;
+                    }
 
-                    bool stitched = TryApplyFrameToCanvas(curWorkBmp, newViewportY, frameDirUp, staticTop, staticBottom, out bool positionUpdated);
+                    bool stitched = TryApplyFrameToCanvas(curWorkBmp, newViewportY, frameDirUp, staticTop, staticBottom, out bool positionUpdated, out int appliedDelta);
                     if (stitched || positionUpdated)
                     {
+                        if (_options.Axis == ScrollAxis.Vertical && _verticalCrossMaskUpdates < 4)
+                            _verticalCrossMaskUpdates++;
                         if (frameDirUp) UpdateTopBoundaryFixedLayer(curBmp);
                         else UpdateBottomBoundaryFixedLayer(curBmp);
                     }
@@ -2129,10 +2228,11 @@ public sealed class LegacyLongScrollSession
                         Interlocked.Increment(ref _teleWindowAccepted);
                         LogStitchDecision(stitched ? "accepted" : "covered",
                             delta, frameDirUp, staticTop, staticBottom, stitched, positionUpdated);
-                        if (delta > 0) { lastAcceptedDirection = frameDirUp ? -1 : 1; lastAcceptedDelta = BlendAcceptedDelta(lastAcceptedDelta, delta); }
+                        int effectiveDelta = appliedDelta > 0 ? appliedDelta : delta;
+                        if (effectiveDelta > 0) { lastAcceptedDirection = frameDirUp ? -1 : 1; lastAcceptedDelta = BlendAcceptedDelta(lastAcceptedDelta, effectiveDelta); }
                         failStreak = 0;
                         Interlocked.Exchange(ref _consecutiveIdleFrames, 0);
-                        UpdatePreview();
+                        UpdatePreview(force: _capturedFrameCount <= 2);
 
                         if (positionUpdated && _previewWindow != null)
                         {
@@ -2695,11 +2795,11 @@ public sealed class LegacyLongScrollSession
 
             Bitmap source = _baseStrip.Bitmap;
             int sourceAlongLength = _baseStrip.AlongLength;
-            int maxLayer = Math.Min(_options.MaxFixedLayerHeightPx, sourceAlongLength / 3);
+            int maxLayer = Math.Min(_options.MaxFixedLayerHeightPx, (int)Math.Round(sourceAlongLength * 0.38));
             int topH = Math.Clamp(detectedTop, 0, maxLayer);
             int bottomH = Math.Clamp(detectedBottom, 0, maxLayer);
             int middleH = sourceAlongLength - topH - bottomH;
-            int minMiddle = Math.Max(80, (int)Math.Round(sourceAlongLength * 0.60));
+            int minMiddle = Math.Max(80, (int)Math.Round(sourceAlongLength * 0.48));
             if (middleH < minMiddle) return false;
 
             Bitmap? top = null;
@@ -3002,8 +3102,12 @@ public sealed class LegacyLongScrollSession
     }
 
     private bool TryApplyFrameToCanvas(Bitmap curBmp, int newViewportY, bool directionIsUp, int staticTop, int staticBottom, out bool positionUpdated)
+        => TryApplyFrameToCanvas(curBmp, newViewportY, directionIsUp, staticTop, staticBottom, out positionUpdated, out _);
+
+    private bool TryApplyFrameToCanvas(Bitmap curBmp, int newViewportY, bool directionIsUp, int staticTop, int staticBottom, out bool positionUpdated, out int appliedDelta)
     {
         positionUpdated = false;
+        appliedDelta = 0;
         if (curBmp == null) return false;
 
         try
@@ -3093,27 +3197,38 @@ public sealed class LegacyLongScrollSession
                     if (srcY + addH > viewH) addH = viewH - srcY;
                     if (addH <= 0) return false;
 
-                    // 与向下追加保持同一套“新增区 + 重叠刷新”策略。慢速滚动时 addH 只有几像素，
-                    // 若只把这条细片永久钉在画布顶部，捕获时机或位移估算的 1px 波动都会变成
-                    // 一条可见断层；带入当前帧后续约 1/3 视口，让新帧覆盖接缝附近的旧画面。
-                    int viewForOverlay = _viewportHeight > 0 ? _viewportHeight : viewH;
-                    int overlayH = _options.Axis == ScrollAxis.Horizontal
-                        ? 0
-                        : viewForOverlay / 3 - addH;
-                    if (overlayH < 0) overlayH = 0;
-                    int maxOverlay = dynBottom - srcY - addH;
-                    if (maxOverlay < 0) maxOverlay = 0;
-                    if (overlayH > maxOverlay) overlayH = maxOverlay;
-
-                    int cropH = addH + overlayH;
+                    int cropH;
+                    int overlayH;
                     if (_options.Axis == ScrollAxis.Vertical && addH == topOverflow && staticTop == 0 && staticBottom == 0)
                     {
-                        int cut = LongScrollSeamSelector.Select(_strips, curBmp, newViewportY - _canvasTopY,
-                            srcY + cropH, srcY + addH, dynBottom);
-                        if (cut != srcY + cropH)
-                            AppLogger.Info("LongScroll.SeamAdjusted: side=top, from=" + (srcY + cropH) + ", to=" + cut + ", add=" + addH);
-                        cropH = cut - srcY;
+                        var seam = LongScrollSeamSelector.RefineAndSelectSeam(
+                            _strips, curBmp, _totalHeight, topOverflow, remaining,
+                            isTopAppend: true, staticTop, staticBottom, _verticalCrossMask);
+                        if (!seam.Accepted)
+                        {
+                            AppLogger.Info("LongScroll.CanvasTailRejected: side=top, " + seam.Diagnostics);
+                            _lastCanvasAction = "对齐校验跳过";
+                            return false;
+                        }
+                        if (seam.ShiftApplied != 0)
+                            AppLogger.Info("LongScroll.CanvasTailRefined: side=top, " + seam.Diagnostics);
+                        addH = seam.AdjustedOverflow;
+                        newViewportY = _canvasTopY - addH;
+                        cropH = seam.CutPosition - srcY;
                         overlayH = cropH - addH;
+                        appliedDelta = Math.Abs(newViewportY - _currentViewportY);
+                    }
+                    else
+                    {
+                        int viewForOverlay = _viewportHeight > 0 ? _viewportHeight : viewH;
+                        overlayH = _options.Axis == ScrollAxis.Horizontal
+                            ? 0
+                            : viewForOverlay / 3 - addH;
+                        if (overlayH < 0) overlayH = 0;
+                        int maxOverlay = dynBottom - srcY - addH;
+                        if (maxOverlay < 0) maxOverlay = 0;
+                        if (overlayH > maxOverlay) overlayH = maxOverlay;
+                        cropH = addH + overlayH;
                     }
                     if (srcY + cropH > dynBottom) cropH = dynBottom - srcY;
                     if (cropH <= 0) return false;
@@ -3168,33 +3283,45 @@ public sealed class LegacyLongScrollSession
                     if (addH <= 0) return false;
 
                     int cropEnd = viewH;
-                    int viewForOverlay = _viewportHeight > 0 ? _viewportHeight : viewH;
-                    // The vertical path keeps a generous overlap so sticky headers/footers can
-                    // be refreshed. Horizontally this rewrote up to one third of the already
-                    // composed canvas. Repeated cards can offer several plausible alignments,
-                    // allowing a later strip to overwrite correct history. Horizontal fixed
-                    // edges are dedicated layers, so append only genuinely new trailing pixels.
-                    int overlayH = _options.Axis == ScrollAxis.Horizontal
-                        ? 0
-                        : viewForOverlay / 3 - addH;
-                    if (overlayH < 0) overlayH = 0;
-                    int minOverlayForFixedBottom = staticBottom > 0 ? staticBottom + 12 : 0;
-                    if (overlayH < minOverlayForFixedBottom) overlayH = minOverlayForFixedBottom;
-                    int maxOverlay = cropEnd - staticTop - addH;
-                    if (maxOverlay < 0) maxOverlay = 0;
-                    if (overlayH > maxOverlay) overlayH = maxOverlay;
-
-                    int cropH = addH + overlayH;
-                    int cropY = cropEnd - cropH;
+                    int cropY;
+                    int cropH;
+                    int overlayH;
                     if (_options.Axis == ScrollAxis.Vertical && addH == bottomOverflow && staticTop == 0 && staticBottom == 0)
                     {
-                        int cut = LongScrollSeamSelector.Select(_strips, curBmp, newViewportY - _canvasTopY,
-                            cropY, staticTop, cropEnd - addH - minOverlayForFixedBottom);
-                        if (cut != cropY)
-                            AppLogger.Info("LongScroll.SeamAdjusted: side=bottom, from=" + cropY + ", to=" + cut + ", add=" + addH);
-                        cropY = cut;
+                        var seam = LongScrollSeamSelector.RefineAndSelectSeam(
+                            _strips, curBmp, _totalHeight, bottomOverflow, remaining,
+                            isTopAppend: false, staticTop, staticBottom, _verticalCrossMask);
+                        if (!seam.Accepted)
+                        {
+                            AppLogger.Info("LongScroll.CanvasTailRejected: side=bottom, " + seam.Diagnostics);
+                            _lastCanvasAction = "对齐校验跳过";
+                            return false;
+                        }
+                        if (seam.ShiftApplied != 0)
+                            AppLogger.Info("LongScroll.CanvasTailRefined: side=bottom, " + seam.Diagnostics);
+                        addH = seam.AdjustedOverflow;
+                        srcY = dynBottom - addH;
+                        if (srcY < staticTop) srcY = staticTop;
+                        newViewportY = (_canvasBottomY + addH) - viewH;
+                        cropY = seam.CutPosition;
                         cropH = cropEnd - cropY;
                         overlayH = cropH - addH;
+                        appliedDelta = Math.Abs(newViewportY - _currentViewportY);
+                    }
+                    else
+                    {
+                        int viewForOverlay = _viewportHeight > 0 ? _viewportHeight : viewH;
+                        overlayH = _options.Axis == ScrollAxis.Horizontal
+                            ? 0
+                            : viewForOverlay / 3 - addH;
+                        if (overlayH < 0) overlayH = 0;
+                        int minOverlayForFixedBottom = staticBottom > 0 ? staticBottom + 12 : 0;
+                        if (overlayH < minOverlayForFixedBottom) overlayH = minOverlayForFixedBottom;
+                        int maxOverlay = cropEnd - staticTop - addH;
+                        if (maxOverlay < 0) maxOverlay = 0;
+                        if (overlayH > maxOverlay) overlayH = maxOverlay;
+                        cropH = addH + overlayH;
+                        cropY = cropEnd - cropH;
                     }
                     if (cropY < staticTop)
                     {
@@ -3267,12 +3394,12 @@ public sealed class LegacyLongScrollSession
             + "px region=" + _region);
     }
 
-    private void UpdatePreview()
+    private void UpdatePreview(bool force = false)
     {
-        lock (_previewUpdateLock) UpdatePreviewCore();
+        lock (_previewUpdateLock) UpdatePreviewCore(force);
     }
 
-    private void UpdatePreviewCore()
+    private void UpdatePreviewCore(bool force = false)
     {
         if (!EnablePreviewWindow || _previewWindow == null) return;
 
@@ -3280,7 +3407,7 @@ public sealed class LegacyLongScrollSession
         // Dropped calls raise the pending flag; the capture loop flushes it later.
         long now = Stopwatch.GetTimestamp();
         long lastPreviewTick = Volatile.Read(ref _lastPreviewUpdateTick);
-        if (lastPreviewTick != 0 && now - lastPreviewTick < Stopwatch.Frequency * PreviewUpdateIntervalMs / 1000)
+        if (!force && lastPreviewTick != 0 && now - lastPreviewTick < Stopwatch.Frequency * PreviewUpdateIntervalMs / 1000)
         {
             Interlocked.Exchange(ref _previewUpdatePending, 1);
             return;
@@ -3307,7 +3434,12 @@ public sealed class LegacyLongScrollSession
         try
         {
             long pushStarted = Stopwatch.GetTimestamp();
-            Rectangle wa = MonitorHelper.GetVirtualScreenRect();
+            Rectangle wa = _cachedVirtualScreen;
+            if (wa.IsEmpty)
+            {
+                wa = MonitorHelper.GetVirtualScreenRect();
+                _cachedVirtualScreen = wa;
+            }
             int gap = 20;
             int availRightW = wa.Right - (_region.Right + gap);
             int availLeftW = (_region.Left - gap) - wa.Left;
@@ -3567,10 +3699,25 @@ public sealed class LegacyLongScrollSession
             _options.Axis == ScrollAxis.Horizontal ? _region.Height : _totalHeight);
 
         _isRunning = false;
+        if (!_captureWakeDisposed) { try { _captureWakeSignal.Set(); } catch { } }
         StopAutoScrollInternal();
         UninstallMouseHook();
         try { _captureQueue?.CompleteAdding(); } catch { }
         try { _cts?.Cancel(); } catch { }
+
+        // 立即隐藏选区蚂蚁线、预览窗与控制条，避免合成/剪贴板写入期间残留虚线框闪影。
+        try { _nativeOverlay?.HideImmediately(); } catch { }
+        try
+        {
+            void HideWindowsImmediate()
+            {
+                try { _previewWindow?.HideImmediately(); } catch { }
+                try { _controlWindow?.Hide(); } catch { }
+            }
+            if (Dispatcher.UIThread.CheckAccess()) HideWindowsImmediate();
+            else await Dispatcher.UIThread.InvokeAsync(HideWindowsImmediate, DispatcherPriority.Send);
+        }
+        catch { }
 
         try
         {
@@ -4126,6 +4273,7 @@ public sealed class LegacyLongScrollSession
                         Interlocked.Exchange(ref _lastWheelDirectionSource, sourceCode);
                         Interlocked.Exchange(ref _lastWheelDirectionTick, Stopwatch.GetTimestamp());
                         Interlocked.Exchange(ref _consecutiveIdleFrames, 0);
+                        if (!_captureWakeDisposed) { try { _captureWakeSignal.Set(); } catch { } }
                     }
 
                     if ((_maxHeightReached || _totalHeight >= _options.MaxAlongLengthPx) && inside)
@@ -4370,6 +4518,8 @@ public sealed class LegacyLongScrollSession
         _captureQueue = null;
         _bitmapPool = null;
         _cts = null;
+        _captureWakeDisposed = true;
+        try { _captureWakeSignal.Dispose(); } catch { }
 
         try { _nativeOverlay?.Dispose(); } catch { }
         _nativeOverlay = null;

@@ -124,6 +124,24 @@ public sealed class NativeLongScrollOverlay : IDisposable
         }, wait: false);
     }
 
+    public void HideImmediately()
+    {
+        if (IsUnavailable || !_readySignal.IsSet) return;
+        InvokeOnOverlayThread(() =>
+        {
+            foreach (IntPtr hwnd in _windows)
+            {
+                if (hwnd == IntPtr.Zero) continue;
+                NativeMethods.SetWindowPos(
+                    hwnd,
+                    IntPtr.Zero,
+                    0, 0, 0, 0,
+                    NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOZORDER
+                    | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_HIDEWINDOW);
+            }
+        }, wait: false);
+    }
+
     private void WaitReady(int timeoutMs = 3000)
     {
         if (!_readySignal.Wait(timeoutMs))

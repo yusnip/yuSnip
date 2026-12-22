@@ -4,6 +4,9 @@
     <Compile Include="..\ScreenCaptureTool\Services\ToolbarLayoutView.cs" Link="Windows\ToolbarLayoutView.cs" />
     <ProjectReference Include="..\ScreenCaptureTool.Core\ScreenCaptureTool.Core.csproj" />
     <ProjectReference Include="..\ScreenCaptureTool.Platform\ScreenCaptureTool.Platform.csproj" />
+    <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleToAttribute">
+      <_Parameter1>LongScrollStitchBench</_Parameter1>
+    </AssemblyAttribute>
   </ItemGroup>
 
   <ItemGroup>
