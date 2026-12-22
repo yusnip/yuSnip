@@ -55,6 +55,8 @@
                                         Click="OnMenuSettingsClick" />
                         <NativeMenuItem Header="运行日志..."
                                         Click="OnMenuLogClick" />
+                        <NativeMenuItem Header="检查更新"
+                                        Click="OnMenuCheckUpdateClick" />
                         <!-- 管理员模式：Header 文案**永久不变**（HookTrayMenuIconFixer 只按 Header 匹配图标，
                              改文案就等于改键）。开启态与「显示贴图」同一表达：实心盾 + 品牌紫。
                              点一下 = 切到另一档权限：未提权→提权重启（UAC），已提权→降权重启。 -->

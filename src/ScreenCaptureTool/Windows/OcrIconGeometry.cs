@@ -308,6 +308,9 @@ public static class OcrIconGeometry
     /// <summary>运行日志：文稿清单 (Material article)</summary>
     public const string TrayLog = "M19 3H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm-5 14H7v-2h7v2zm3-4H7v-2h10v2zm0-4H7V7h10v2z";
 
+    /// <summary>检查更新：向上圆圈箭头 (Material arrow_circle_up outline)</summary>
+    public const string TrayUpdate = "M12 20c-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8 8-3.59 8-8 8m0 2c5.52 0 10-4.48 10-10S17.52 2 12 2 2 6.48 2 12s4.48 10 10 10m-1-10v4h2v-4h3l-4-4-4 4h3z";
+
     // ===== 录屏参数条两枚（2026-09-21 图标稿拍板落地，走全局 Path.icon / Path.iconFill）=====
 
     /// <summary>声音（钮名 2026-09-22 由「录音来源」改短）＝喇叭（描边改良档：喉部与锥体并成一笔闭合折线，两道声波弧以 (12,12) 严格共心）。

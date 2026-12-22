@@ -28,6 +28,7 @@ public partial class App : Application
     private System.Collections.Generic.List<ActionDefinition> _actions = new();
     private int _nextActionHotKeyId = 0x5350; // 动作热键 ID 起点（0x5343/0x5344 为历史遗留）
     private SettingsWindow? _settingsWindow;
+    private Windows.UpdateWindow? _updateWindow;
     internal CloudAutoSyncService? AutoCloudSync { get; private set; }
     internal string AutoCloudSyncError { get; private set; } = "";
     private int _runningScripts;
@@ -106,6 +107,7 @@ public partial class App : Application
         if (header.StartsWith("主题颜色")) return OcrIconGeometry.TrayPalette;
         if (header.StartsWith("设置")) return OcrIconGeometry.TraySettings;
         if (header.StartsWith("运行日志")) return OcrIconGeometry.TrayLog;
+        if (header.StartsWith("检查更新")) return OcrIconGeometry.TrayUpdate;
         if (header.StartsWith("管理员模式")) return OcrIconGeometry.TrayAdmin;
         if (header.StartsWith("重新启动程序")) return OcrIconGeometry.TrayRestart;
         if (header.StartsWith("退出")) return OcrIconGeometry.TrayExit;
@@ -1680,6 +1682,20 @@ public partial class App : Application
     {
         AppLogger.Info("App.OnMenuLogClick: 打开运行日志");
         LogWindow.ShowLogs();
+    }
+
+    private void OnMenuCheckUpdateClick(object? sender, EventArgs e)
+    {
+        AppLogger.Info("App.OnMenuCheckUpdateClick: 托盘请求检查更新");
+        if (_updateWindow != null)
+        {
+            WindowPresentationHelper.BringToForeground(_updateWindow);
+            return;
+        }
+
+        _updateWindow = new Windows.UpdateWindow(silentAutoCheck: false);
+        _updateWindow.Closed += (_, _) => _updateWindow = null;
+        WindowPresentationHelper.ShowSmoothly(_updateWindow);
     }
 
     private void OnMenuUsageStatsClick(object? sender, EventArgs e)
