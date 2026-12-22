@@ -1,4 +1,5 @@
 ﻿$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
 
 # 定位仓库根目录及源码。
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -11,9 +12,39 @@ if (-not (Test-Path -LiteralPath $proj)) { Write-Host '找不到项目文件。'
 Write-Host '==== yuSnip 快速开发运行 (JIT 增量构建) ===='
 Write-Host ('源码目录: ' + $srcRoot)
 
-# 1. 停止正在运行的 yuSnip / ScreenCaptureTool（否则 exe 被占用，编译无法覆盖输出）
+# 1. 停止正在运行的 yuSnip / yuSnip.Core / ScreenCaptureTool（不误伤安装器 yuSnip-*-Setup.exe）
+$targetProcNames = @('yuSnip', 'yuSnip.Core', 'ScreenCaptureTool')
 $anyStopped = $false
-$runningProcesses = @(Get-Process -Name 'yuSnip*', 'ScreenCaptureTool*' -ErrorAction SilentlyContinue)
+
+function Send-GracefulIpcShutdown {
+    try {
+        $pipe = New-Object System.IO.Pipes.NamedPipeClientStream('.', 'yuSnip_IPC_Pipe', [System.IO.Pipes.PipeDirection]::Out)
+        try {
+            $pipe.Connect(200)
+            $bytes = [Text.Encoding]::UTF8.GetBytes('__yusnip_shutdown__')
+            $pipe.Write($bytes, 0, $bytes.Length)
+            $pipe.Flush()
+            return $true
+        } finally {
+            $pipe.Dispose()
+        }
+    } catch {
+        return $false
+    }
+}
+
+$runningProcesses = @(Get-Process -Name $targetProcNames -ErrorAction SilentlyContinue)
+if ($runningProcesses.Count -gt 0 -and (Send-GracefulIpcShutdown)) {
+    for ($i = 0; $i -lt 15; $i++) {
+        Start-Sleep -Milliseconds 100
+        $runningProcesses = @(Get-Process -Name $targetProcNames -ErrorAction SilentlyContinue)
+        if ($runningProcesses.Count -eq 0) {
+            $anyStopped = $true
+            break
+        }
+    }
+}
+
 foreach ($p in $runningProcesses) {
     try {
         Stop-Process -Id $p.Id -Force -ErrorAction Stop
@@ -101,7 +132,7 @@ if ($proc.HasExited) {
     # 留最多 5 秒轮询：UAC 确认框尚未点掉时，接力实例可能还没起来。
     $survivors = @()
     for ($i = 0; $i -lt 10 -and $survivors.Count -eq 0; $i++) {
-        $survivors = @(Get-Process -Name 'yuSnip*', 'ScreenCaptureTool*' -ErrorAction SilentlyContinue)
+        $survivors = @(Get-Process -Name $targetProcNames -ErrorAction SilentlyContinue)
         if ($survivors.Count -eq 0) { Start-Sleep -Milliseconds 500 }
     }
 
@@ -122,9 +153,14 @@ if ($proc.HasExited) {
     Write-Host ' 错误：yuSnip 启动后立即异常退出！'
     Write-Host " 退出码: $($proc.ExitCode)"
 
-    $logFile = Join-Path $root 'log\app.log'
+    $logDir = Join-Path $root 'log'
+    $latestRollingLog = if (Test-Path -LiteralPath $logDir) {
+        Get-ChildItem -LiteralPath $logDir -Filter 'yusnip-*.log' -ErrorAction SilentlyContinue |
+            Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    } else { $null }
+    $logFile = if ($latestRollingLog) { $latestRollingLog.FullName } else { Join-Path $logDir 'app.log' }
     if (Test-Path -LiteralPath $logFile) {
-        Write-Host '--- 最近日志异常 (log/app.log) ---'
+        Write-Host "--- 最近日志异常 ($(Split-Path -Leaf $logFile)) ---"
         Get-Content -LiteralPath $logFile -Tail 20 | ForEach-Object { Write-Host "  $_" }
         Write-Host '-----------------------------------'
     }

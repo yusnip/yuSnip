@@ -3,11 +3,13 @@
     [string]$Channel = 'GitHub',
     [string]$OutputDir,
     [string]$SourceRoot,
-    [switch]$SkipInstaller
+    [switch]$SkipInstaller,
+    [switch]$LocalBuild
 )
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
 . (Join-Path $PSScriptRoot 'ReleaseHash.ps1')
 
 $projectRoot = if ($SourceRoot) { [IO.Path]::GetFullPath($SourceRoot) } else { Split-Path -Parent $PSScriptRoot }
@@ -62,6 +64,7 @@ try {
         $launcherBat = Join-Path $work 'build-launcher.bat'
         $launcherBatContent = @(
             '@echo off',
+            'chcp 65001 >nul',
             "call `"$vcvars`" || exit /b 1",
             "rc.exe /nologo /d YUSNIP_VER_MAJOR=$verMajor /d YUSNIP_VER_MINOR=$verMinor /d YUSNIP_VER_PATCH=$verPatch /d YUSNIP_VER_STR=\`"$version.0\`" /fo `"$resFile`" `"launcher.rc`" || exit /b 1",
             "cl.exe /c /O2 /GS- /Zl /TC /nologo /Fo`"$objFile`" `"launcher.c`" || exit /b 1",
@@ -73,13 +76,18 @@ try {
     } finally { Pop-Location }
 
     # 2. 发布 NativeAOT 主程序（多文件目录模式：native dll 平铺至 app\native\）
-    Write-Host "[2/4] 正在构建 NativeAOT 主程序 ($Channel 渠道) ..."
+    if ($LocalBuild) {
+        Write-Host '[2/4] 正在本地构建 NativeAOT 主程序（离线构建，不发布）...'
+    } else {
+        Write-Host "[2/4] 正在构建 NativeAOT 主程序 ($Channel 渠道) ..."
+    }
     $pubDir = Join-Path $work 'publish'
     Push-Location -LiteralPath $srcDir
     try {
         $pubBat = Join-Path $work 'build-core.bat'
         $pubBatContent = @(
             '@echo off',
+            'chcp 65001 >nul',
             "call `"$vcvars`" || exit /b 1",
             "dotnet publish `"ScreenCaptureTool/ScreenCaptureTool.csproj`" -c Release -r win-x64 -p:Platform=x64 -p:YuSnipDistributionChannel=$Channel -p:EmbedNativeForSingleExe=false -p:StageNativeForDirDist=true -p:DebugType=None -p:DebugSymbols=false -p:UseSharedCompilation=false -m:1 --nologo -o `"$pubDir`" || exit /b 1"
         ) -join "`r`n"
@@ -173,6 +181,7 @@ try {
             $uiBat = Join-Path $work 'build-setup-ui.bat'
             $uiBatContent = @(
                 '@echo off',
+                'chcp 65001 >nul',
                 "call `"$vcvars`" || exit /b 1",
                 "rc.exe /nologo /d YUSNIP_VER_MAJOR=$verMajor /d YUSNIP_VER_MINOR=$verMinor /d YUSNIP_VER_PATCH=$verPatch /d YUSNIP_VER_STR=\`"$version.0\`" /fo `"$uiRes`" `"setup_ui.rc`" || exit /b 1",
                 "cl.exe /c /O2 /MT /EHsc /std:c++17 /utf-8 /nologo /DUNICODE /D_UNICODE /DYUSNIP_VERSION_STR=L\`"$version\`" /Fo`"$uiObj`" `"setup_ui.cpp`" || exit /b 1",
