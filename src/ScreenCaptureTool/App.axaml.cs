@@ -44,6 +44,9 @@ public partial class App : Application
     private CaptureWindow? _preparedCaptureWindow;
     private Task<Avalonia.Media.Imaging.WriteableBitmap?>? _capturePipelineWarmup;
     private System.Threading.CancellationTokenSource? _capturePipelineWarmupCancellation;
+    private IDisposable? _standbyPrewarmTimer;
+    private System.Threading.CancellationTokenSource? _standbyTargetCancellation;
+    private bool _standbyPrewarmRunning;
 
     /// <summary>应用是否处于退出/重启流程中（防止退出阶段单个贴图关闭清空活跃会话）。</summary>
     public static bool IsShuttingDown { get; set; } = false;
@@ -1855,6 +1858,7 @@ public partial class App : Application
             return false;
         }
         _captureRunning = true;
+        CancelStandbyCaptureWindowPrewarm();
 
         // 🔴 性能埋点：会话总耗时（热键入口 → 收尾完成）。与 CaptureSession 内部的分阶段打点配合，
         // 可定位「启动慢」到底慢在遮罩出现前还是完成动作（裁剪/落盘/贴图）那一段。
@@ -1935,6 +1939,7 @@ public partial class App : Application
             AppLogger.Info("App.RunCaptureAsync: 截图会话结束，总耗时 " + sessionSw.ElapsedMilliseconds + "ms");
             if (AppLogger.DetailedLoggingEnabled) AppLogger.Debug("PERF CaptureSession.Memory " + StartupProfiler.GcSnapshot());
             RequestMemoryCleanup("CaptureSessionEnd");
+            ScheduleStandbyCaptureWindowPrewarm();
         }
     }
 
@@ -2105,11 +2110,73 @@ public partial class App : Application
         });
     }
 
+    private void CancelStandbyCaptureWindowPrewarm()
+    {
+        _standbyPrewarmTimer?.Dispose();
+        _standbyPrewarmTimer = null;
+        try { _standbyTargetCancellation?.Cancel(); } catch { }
+        _standbyTargetCancellation?.Dispose();
+        _standbyTargetCancellation = null;
+    }
+
+    private void ScheduleStandbyCaptureWindowPrewarm()
+    {
+        CancelStandbyCaptureWindowPrewarm();
+        if (IsShuttingDown || _captureRunning || RecordFlow.IsBusy || _preparedCaptureWindow != null || _standbyPrewarmRunning)
+            return;
+        _standbyPrewarmTimer = DispatcherTimer.RunOnce(() =>
+        {
+            _standbyPrewarmTimer = null;
+            _ = ReplenishStandbyCaptureWindowAsync();
+        }, TimeSpan.FromMilliseconds(650));
+    }
+
+    private async Task ReplenishStandbyCaptureWindowAsync()
+    {
+        if (IsShuttingDown || _captureRunning || RecordFlow.IsBusy || _preparedCaptureWindow != null || _standbyPrewarmRunning)
+            return;
+        _standbyPrewarmRunning = true;
+        CaptureWindow? prepared = null;
+        try
+        {
+            var cts = new System.Threading.CancellationTokenSource();
+            _standbyTargetCancellation?.Dispose();
+            _standbyTargetCancellation = cts;
+            var virt = ScreenCaptureTool.Platform.MonitorHelper.GetVirtualScreenRect();
+            var targetSize = new PixelSize(virt.Width, virt.Height);
+            _ = Task.Run(() => Utils.BitmapConversion.PrepareCaptureTarget(targetSize, cts.Token));
+
+            prepared = new CaptureWindow();
+            _preparedCaptureWindow = prepared;
+            prepared.InitTextToolControls();
+            prepared.FlushConstructionDiagnostics("Standby");
+            if (ReferenceEquals(_preparedCaptureWindow, prepared) && !_captureRunning && !IsShuttingDown)
+            {
+                await prepared.PrepareForFirstCaptureAsync(warmupBitmap: null);
+                if (AppLogger.DetailedLoggingEnabled) AppLogger.Debug("App.ReplenishStandbyCaptureWindowAsync: 备用截图窗口及空白缓冲准备完成");
+            }
+        }
+        catch (Exception ex)
+        {
+            if (prepared != null && ReferenceEquals(_preparedCaptureWindow, prepared))
+            {
+                _preparedCaptureWindow = null;
+                try { prepared.Close(); } catch { }
+            }
+            AppLogger.Warn("App.ReplenishStandbyCaptureWindowAsync: 备用截图窗口预热异常: " + ex.Message);
+        }
+        finally
+        {
+            _standbyPrewarmRunning = false;
+        }
+    }
+
     private void OnDesktopExit(object? sender, ControlledApplicationLifetimeExitEventArgs e)
     {
         IsShuttingDown = true;
         _commandIpc?.Dispose();
         AutoCloudSync?.Dispose();
+        CancelStandbyCaptureWindowPrewarm();
         _capturePipelineWarmupCancellation?.Cancel();
         Utils.BitmapConversion.ShutdownCaptureTargetPreparation();
         var prepared = _preparedCaptureWindow;

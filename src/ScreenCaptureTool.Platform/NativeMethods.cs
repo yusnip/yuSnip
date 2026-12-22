@@ -565,7 +565,9 @@ namespace ScreenCaptureTool.Platform
 
         public const int GWL_WNDPROC = -4;
         public const int GWL_EXSTYLE = -20;
+        public const uint WM_SETCURSOR = 0x0020;
         public const int WM_NCHITTEST = 0x0084;
+        public const uint WM_MOUSEMOVE = 0x0200;
 
         /// <summary>WM_WINDOWPOSCHANGING：窗口位置/尺寸/Z序即将变化时发送。</summary>
         public const uint WM_WINDOWPOSCHANGING = 0x0046;
@@ -579,6 +581,13 @@ namespace ScreenCaptureTool.Platform
         /// <summary>SC_MINIMIZE：最小化命令。wParam 低 4 位为保留位，比较时需掩码 0xFFF0。</summary>
         public const int SC_MINIMIZE = 0xF020;
         public static readonly IntPtr HTTRANSPARENT = new IntPtr(-1);
+        public const int HTCLIENT = 1;
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        public static extern IntPtr SendMessageW(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+
+        [DllImport("dwmapi.dll")]
+        public static extern int DwmFlush();
         public const long WS_EX_TRANSPARENT = 0x00000020L;
         public const long WS_EX_LAYERED = 0x00080000L;
         public const long WS_EX_NOACTIVATE = 0x08000000L;

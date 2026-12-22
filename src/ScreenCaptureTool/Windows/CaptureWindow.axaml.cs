@@ -1347,6 +1347,9 @@ public partial class CaptureWindow : Window
         if (FrozenScreenImage.Source == null)
             throw new InvalidOperationException("截图冻结图不可用，取消显示遮罩");
         bool cloaked = WindowPresentationHelper.TrySetCloaked(this, true);
+        IntPtr hwnd = cloaked ? GetWindowHwnd() : IntPtr.Zero;
+        bool cursorGuarded = cloaked && hwnd != IntPtr.Zero && WindowHelper.SetCloakedCursorSuppressed(hwnd, true);
+        bool uncloakedOk = false;
         try
         {
             Show();
@@ -1377,10 +1380,27 @@ public partial class CaptureWindow : Window
         }
         finally
         {
-            if (cloaked && !WindowPresentationHelper.TrySetCloaked(this, false) && IsVisible)
+            if (cloaked)
             {
-                Hide();
-                throw new InvalidOperationException("截图首帧无法解除隐匿");
+                uncloakedOk = WindowPresentationHelper.TrySetCloaked(this, false);
+                if (!uncloakedOk && IsVisible)
+                {
+                    if (cursorGuarded) WindowHelper.SetCloakedCursorSuppressed(hwnd, false);
+                    Hide();
+                    throw new InvalidOperationException("截图首帧无法解除隐匿");
+                }
+            }
+            if (cursorGuarded)
+            {
+                if (cloaked && uncloakedOk && IsVisible)
+                {
+                    try { NativeMethods.DwmFlush(); } catch { }
+                }
+                WindowHelper.SetCloakedCursorSuppressed(hwnd, false);
+                if (cloaked && uncloakedOk && IsVisible)
+                {
+                    WindowHelper.RefreshWindowCursor(hwnd);
+                }
             }
         }
     }
@@ -3883,6 +3903,7 @@ public partial class CaptureWindow : Window
             AppLogger.Warn("CaptureWindow.OnClosed: 无可用句柄，持久置顶守卫可能未被停止（TopmostGuards 泄漏）");
         }
         try { WindowHelper.StopEnforceTopmost(guardHwnd); } catch { }
+        try { WindowHelper.ReleaseCloakedCursorGuard(guardHwnd); } catch { }
 
         base.OnClosed(e);
         try
