@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Linq;
+using System.Text.RegularExpressions;
 using OpenCvSharp;
 using ScreenCaptureTool.Core.Capture;
 using SkiaSharp;
@@ -64,16 +65,23 @@ public static class TextBlockGrouper
         for (int i = 0; i < lines.Count; i++)
         {
             var line = lines[i];
-            if (string.IsNullOrWhiteSpace(line.Text)) continue;
+            string trimmedText = line.Text.Trim();
+            if (string.IsNullOrEmpty(trimmedText)) continue;
             var b = RectangleF.Intersect(line.Bounds, new RectangleF(0, 0, width, height));
             if (b.Width < 3f || b.Height < 3f) continue;
 
-            bool isVertical = b.Height > b.Width * 1.8f && line.Text.Trim().Length >= 2;
+            bool isVertical = b.Height > b.Width * 1.8f && trimmedText.Length >= 2;
             float angleDeg = EstimateAngleDeg(line.Polygon, isVertical);
             // 使用真实多边形边长（旋转后 AABB 高度会严重虚高，导致字号暴涨与重叠）
             var (polyW, polyH, polyCx, polyCy) = MeasurePolygonDimensions(line.Polygon, b, isVertical);
             float lineThickness = isVertical ? polyW : polyH;
             var layoutRect = new RectangleF(polyCx - polyW * 0.5f, polyCy - polyH * 0.5f, polyW, polyH);
+
+            // 过滤极小噪点与不可翻译文本（URL / 域名 / 邮箱 / 纯数字符号），避免污染掩膜或被错误翻译
+            if ((b.Width < 10f && b.Height < 8f) || (lineThickness < 7f && trimmedText.Length <= 2))
+                continue;
+            if (IsNonTranslatableText(trimmedText))
+                continue;
 
             var (style, maskRect) = ExtractStrokeMaskAndStyle(pixels, width, height, line, b, lineThickness, fullMask);
             if (maskRect.Width > 0 && maskRect.Height > 0)
@@ -151,7 +159,7 @@ public static class TextBlockGrouper
                 union = new RectangleF(cx - maxW * 0.5f, cy - totalH * 0.5f, maxW, totalH);
             }
 
-            string combined = JoinTexts(ordered.Select(o => o.Region.Text.Trim()), isVert);
+            string combined = CleanOcrText(JoinTexts(ordered.Select(o => o.Region.Text.Trim()), isVert));
             if (string.IsNullOrWhiteSpace(combined)) continue;
 
             var sortedH = ordered.Select(o => o.LineThickness).OrderBy(v => v).ToArray();
@@ -228,9 +236,12 @@ public static class TextBlockGrouper
     private static unsafe (TextBlockStyle Style, Rectangle MaskRect) ExtractStrokeMaskAndStyle(
         int[] pixels, int width, int height, OcrLineRegion line, RectangleF bounds, float lineThickness, byte[] fullMask)
     {
-        int dilateR = Math.Clamp((int)MathF.Round(lineThickness * 0.14f), 4, 10);
+        int dilateR = lineThickness <= 11.5f
+            ? 2
+            : Math.Clamp((int)MathF.Round(lineThickness * 0.22f), 3, 8);
+        int extR = lineThickness >= 24f ? Math.Clamp((int)MathF.Round(lineThickness * 0.18f), 4, 14) : 0;
         int ringPad = Math.Clamp((int)MathF.Round(lineThickness * 0.2f), 3, 8);
-        int margin = ringPad + dilateR + 2;
+        int margin = Math.Max(ringPad + dilateR + 2, extR + dilateR + 2);
 
         int rx0 = Math.Max(0, (int)MathF.Floor(bounds.Left) - margin);
         int ry0 = Math.Max(0, (int)MathF.Floor(bounds.Top) - margin);
@@ -335,7 +346,9 @@ public static class TextBlockGrouper
             }
             else
             {
-                thresh = Math.Clamp(p25 + (p90 - p25) * 0.34f, 22f, 75f);
+                float pctFactor = lineThickness <= 18f ? 0.22f : 0.34f;
+                float minThresh = lineThickness <= 18f ? 18f : 22f;
+                thresh = Math.Clamp(p25 + (p90 - p25) * pctFactor, minThresh, 75f);
             }
         }
         else
@@ -373,21 +386,83 @@ public static class TextBlockGrouper
         // 3. 从未膨胀的精确墨迹中反推字色、描边与粗细
         var style = ExtractStyle(pixels, width, rx0, ry0, rw, rh, inkMask, polyArea, inkCount, medBgR, medBgG, medBgB, lineThickness);
 
-        // 4. 对墨迹做形态学小闭运算 + 适量膨胀（覆盖抗锯齿边缘与投影），并用 polyGuard 严格限幅
+        // 3b. 对大字号（>=24px），沿多边形外有限范围内做 8 连通笔画追踪，补齐下沉尾钩/升部（如 y/g/p/j）
+        using var grownPolyMask = polyMask.Clone();
+        if (extR > 0 && !useFullPolyFallback)
+        {
+            using var extGuard = new Mat();
+            using var extK = Cv2.GetStructuringElement(MorphShapes.Ellipse, new OpenCvSharp.Size(extR * 2 + 1, extR * 2 + 1));
+            Cv2.Dilate(polyMask, extGuard, extK);
+            byte* pExtG = (byte*)extGuard.DataPointer;
+            int extGStep = (int)extGuard.Step();
+            byte* pGrown = (byte*)grownPolyMask.DataPointer;
+            int grownStep = (int)grownPolyMask.Step();
+
+            var queue = new Queue<(int x, int y)>(64);
+            for (int y = 0; y < rh; y++)
+            {
+                byte* iRow = pInk + y * inkStep;
+                byte* mRow = pPoly + y * polyStep;
+                for (int x = 0; x < rw; x++)
+                {
+                    if (iRow[x] == 0 || mRow[x] == 0) continue;
+                    // 仅将紧邻多边形外边界的墨迹像素作为种子
+                    bool nearEdge = (x > 0 && pPoly[y * polyStep + x - 1] == 0)
+                                 || (x + 1 < rw && pPoly[y * polyStep + x + 1] == 0)
+                                 || (y > 0 && pPoly[(y - 1) * polyStep + x] == 0)
+                                 || (y + 1 < rh && pPoly[(y + 1) * polyStep + x] == 0);
+                    if (nearEdge) queue.Enqueue((x, y));
+                }
+            }
+
+            float fillR = style.FillColor.Red, fillG = style.FillColor.Green, fillB = style.FillColor.Blue;
+            int step = lineThickness >= 36f ? 2 : 1;
+            float fillTol = lineThickness >= 36f ? 95f : 58f;
+            while (queue.Count > 0)
+            {
+                var (cx, cy) = queue.Dequeue();
+                for (int dy = -step; dy <= step; dy++)
+                {
+                    int ny = cy + dy;
+                    if (ny < 0 || ny >= rh) continue;
+                    int py = (ry0 + ny) * width;
+                    for (int dx = -step; dx <= step; dx++)
+                    {
+                        if (dx == 0 && dy == 0) continue;
+                        int nx = cx + dx;
+                        if (nx < 0 || nx >= rw) continue;
+                        if (pExtG[ny * extGStep + nx] == 0) continue;
+                        if (pInk[ny * inkStep + nx] != 0) continue;
+
+                        int argb = pixels[py + rx0 + nx];
+                        int pr = (argb >> 16) & 0xFF;
+                        int pg = (argb >> 8) & 0xFF;
+                        int pb = argb & 0xFF;
+                        if (RgbDist(pr, pg, pb, medBgR, medBgG, medBgB) < thresh) continue;
+                        if (RgbDist(pr, pg, pb, fillR, fillG, fillB) > fillTol) continue;
+
+                        pInk[ny * inkStep + nx] = 255;
+                        pGrown[ny * grownStep + nx] = 255;
+                        queue.Enqueue((nx, ny));
+                    }
+                }
+            }
+        }
+
+        // 4. 对墨迹做形态学小闭运算 + 适量膨胀（覆盖抗锯齿边缘与投影），并用保护区严格限幅
         using var dilated = new Mat();
         using var closeK = Cv2.GetStructuringElement(MorphShapes.Ellipse, new OpenCvSharp.Size(3, 3));
         Cv2.MorphologyEx(inkMask, dilated, MorphTypes.Close, closeK);
         // 海报/描边字稍加膨胀防止残留一圈黑边或色晕
-        int finalR = style.HasStroke ? Math.Min(14, dilateR + 3) : dilateR;
+        int finalR = style.HasStroke ? Math.Min(12, dilateR + 3) : dilateR;
         using var dilateK = Cv2.GetStructuringElement(MorphShapes.Ellipse, new OpenCvSharp.Size(finalR * 2 + 1, finalR * 2 + 1));
         Cv2.Dilate(dilated, dilated, dilateK);
-        // 同步放宽保护区以覆盖真实描边膨胀
-        if (finalR > dilateR)
+        if (finalR > dilateR || extR > 0)
         {
-            using var extraGuardK = Cv2.GetStructuringElement(MorphShapes.Ellipse, new OpenCvSharp.Size(finalR * 2 + 3, finalR * 2 + 3));
-            using var extraGuard = new Mat();
-            Cv2.Dilate(polyMask, extraGuard, extraGuardK);
-            Cv2.BitwiseAnd(dilated, extraGuard, dilated);
+            using var finalGuardK = Cv2.GetStructuringElement(MorphShapes.Ellipse, new OpenCvSharp.Size(finalR * 2 + 3, finalR * 2 + 3));
+            using var finalGuard = new Mat();
+            Cv2.Dilate(grownPolyMask, finalGuard, finalGuardK);
+            Cv2.BitwiseAnd(dilated, finalGuard, dilated);
         }
         else
         {
@@ -441,9 +516,8 @@ public static class TextBlockGrouper
         byte* pCore = (byte*)core.DataPointer;
         int coreStep = (int)core.Step();
 
-        var coreR = new List<int>(inkCount);
-        var coreG = new List<int>(inkCount);
-        var coreB = new List<int>(inkCount);
+        var coreSamples = new List<(int r, int g, int b, float dist)>(inkCount);
+        var allSamples = new List<(int r, int g, int b, float dist)>(inkCount);
         var shellR = new List<int>(inkCount);
         var shellG = new List<int>(inkCount);
         var shellB = new List<int>(inkCount);
@@ -460,9 +534,11 @@ public static class TextBlockGrouper
                 int r = (argb >> 16) & 0xFF;
                 int g = (argb >> 8) & 0xFF;
                 int b = argb & 0xFF;
+                float dist = RgbDist(r, g, b, bgR, bgG, bgB);
+                allSamples.Add((r, g, b, dist));
                 if (cRow[x] != 0)
                 {
-                    coreR.Add(r); coreG.Add(g); coreB.Add(b);
+                    coreSamples.Add((r, g, b, dist));
                 }
                 else
                 {
@@ -471,27 +547,29 @@ public static class TextBlockGrouper
             }
         }
 
-        // 若腐蚀后芯部太少（细体小字），直接用全部墨迹中位色
-        if (coreR.Count < 16)
+        // 细体小字与抗锯齿边缘会导致全量中位色严重偏向背景色（如白字发蓝、黑字发棕）；
+        // 按距背景色距离排序后取高纯度分位段（粗体取芯部 50%–85%，细体取全部墨迹 72%–95%）。
+        bool hasThickCore = lineThickness >= 22f && coreSamples.Count >= 48;
+        float fR, fG, fB;
+        if (hasThickCore)
+            (fR, fG, fB) = MedianBandByDistance(coreSamples, 0.50f, 0.85f);
+        else
+            (fR, fG, fB) = MedianBandByDistance(allSamples, 0.72f, 0.95f);
+
+        // 细体小字反抗锯齿去背景混色，恢复 crisp 纯白/纯黑等高纯度字色
+        if (!hasThickCore && lineThickness < 20f)
         {
-            var allR = new List<int>(coreR.Count + shellR.Count);
-            var allG = new List<int>(coreG.Count + shellG.Count);
-            var allB = new List<int>(coreB.Count + shellB.Count);
-            allR.AddRange(coreR); allR.AddRange(shellR);
-            allG.AddRange(coreG); allG.AddRange(shellG);
-            allB.AddRange(coreB); allB.AddRange(shellB);
-            byte fr = (byte)Median(allR);
-            byte fg = (byte)Median(allG);
-            byte fb = (byte)Median(allB);
-            bool isBoldSmall = polyArea > 0 && (float)inkCount / polyArea > 0.34f;
-            return new TextBlockStyle(new SKColor(fr, fg, fb), false, SKColors.Transparent, 0f, isBoldSmall);
+            float aaAlpha = Math.Clamp((20f - lineThickness) / 20f * 0.34f, 0.10f, 0.30f);
+            float inv = 1f - aaAlpha;
+            fR = Math.Clamp((fR - aaAlpha * bgR) / inv, 0f, 255f);
+            fG = Math.Clamp((fG - aaAlpha * bgG) / inv, 0f, 255f);
+            fB = Math.Clamp((fB - aaAlpha * bgB) / inv, 0f, 255f);
         }
 
-        float fR = Median(coreR), fG = Median(coreG), fB = Median(coreB);
         var fillColor = new SKColor((byte)Math.Clamp(fR, 0, 255), (byte)Math.Clamp(fG, 0, 255), (byte)Math.Clamp(fB, 0, 255));
-        bool isBold = polyArea > 0 && (float)inkCount / polyArea > 0.33f;
+        bool isBold = polyArea > 0 && (float)inkCount / polyArea > (hasThickCore ? 0.33f : 0.34f);
 
-        if (shellR.Count >= Math.Max(20, coreR.Count / 3))
+        if (hasThickCore && shellR.Count >= Math.Max(20, coreSamples.Count / 3))
         {
             float sR = Median(shellR), sG = Median(shellG), sB = Median(shellB);
             float coreToShell = RgbDist(fR, fG, fB, sR, sG, sB);
@@ -532,7 +610,7 @@ public static class TextBlockGrouper
         if (MathF.Abs(a.AngleDeg - b.AngleDeg) > 5f) return false;
 
         float ratio = a.LineThickness / Math.Max(1f, b.LineThickness);
-        if (ratio < 0.65f || ratio > 1.55f) return false;
+        if (ratio < 0.55f || ratio > 1.80f) return false;
 
         float cDist = RgbDist(
             a.Style.FillColor.Red, a.Style.FillColor.Green, a.Style.FillColor.Blue,
@@ -541,8 +619,16 @@ public static class TextBlockGrouper
 
         if (!a.IsVertical)
         {
-            var top = a.LayoutRect.Top <= b.LayoutRect.Top ? a.LayoutRect : b.LayoutRect;
-            var bot = a.LayoutRect.Top <= b.LayoutRect.Top ? b.LayoutRect : a.LayoutRect;
+            var topLA = a.LayoutRect.Top <= b.LayoutRect.Top ? a : b;
+            var botLA = a.LayoutRect.Top <= b.LayoutRect.Top ? b : a;
+            var top = topLA.LayoutRect;
+            var bot = botLA.LayoutRect;
+            string topText = topLA.Region.Text.Trim();
+            string botText = botLA.Region.Text.Trim();
+
+            // 列表项开头（* / • / 1. 等）必须单独成块，保留列表分行排版（续行无标记仍正常合并）
+            if (StartsWithListMarker(botText)) return false;
+
             float maxH = MathF.Max(top.Height, bot.Height);
             float minH = MathF.Min(top.Height, bot.Height);
             float vGap = bot.Top - top.Bottom;
@@ -550,6 +636,14 @@ public static class TextBlockGrouper
 
             float hOverlap = MathF.Min(top.Right, bot.Right) - MathF.Max(top.Left, bot.Left);
             float minW = MathF.Min(top.Width, bot.Width);
+
+            // 允许紧贴的短标题/价格角标对（如 N2M for + 500SQM）使用更宽的字号比阈值
+            bool isTightBadgePair = vGap <= minH * 0.28f && vGap >= -minH * 0.30f
+                && hOverlap >= minW * 0.60f && cDist <= 50f
+                && topText.Length <= 24 && botText.Length <= 24;
+            if (!isTightBadgePair && (ratio < 0.65f || ratio > 1.55f))
+                return false;
+
             bool leftAligned = MathF.Abs(top.Left - bot.Left) <= maxH * 1.1f;
             bool centerAligned = MathF.Abs((top.Left + top.Right) * 0.5f - (bot.Left + bot.Right) * 0.5f) <= maxH * 1.1f;
             bool rightAligned = MathF.Abs(top.Right - bot.Right) <= maxH * 1.1f;
@@ -566,6 +660,7 @@ public static class TextBlockGrouper
         }
         else
         {
+            if (ratio < 0.65f || ratio > 1.55f) return false;
             var left = a.Bounds.Left <= b.Bounds.Left ? a.Bounds : b.Bounds;
             var right = a.Bounds.Left <= b.Bounds.Left ? b.Bounds : a.Bounds;
             float maxW = MathF.Max(left.Width, right.Width);
@@ -635,10 +730,91 @@ public static class TextBlockGrouper
             }
             char prev = result[^1];
             char next = p[0];
-            bool needsSpace = IsLatinOrDigit(prev) && IsLatinOrDigit(next);
+            bool needsSpace = (IsLatinOrDigit(prev) && IsLatinOrDigit(next))
+                           || (IsLatinOrDigit(prev) && next is '*' or '(');
             result += needsSpace ? (" " + p) : p;
         }
         return result;
+    }
+
+    private static readonly Regex UrlDomainRegex = new(
+        @"^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.(com|net|org|cn|io|co|gov|edu|top|app|dev|ai|xyz|info|biz|me|uk|ng|us|jp|kr)(/\S*)?$",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex EmailRegex = new(
+        @"^[^@\s]+@[^@\s]+\.[^@\s]+$",
+        RegexOptions.Compiled);
+
+    private static readonly Regex NumberedListRegex = new(
+        @"^(?:\d{1,2}[\.\)、]\s*\S|\(\d{1,2}\))",
+        RegexOptions.Compiled);
+
+    private static readonly Regex DigitOConfusionRegex = new(
+        @"(?<=\d)O(?=\d)",
+        RegexOptions.Compiled);
+
+    private static readonly Regex StuckWordAfterNumberRegex = new(
+        @"(?<=[0-9][KMBkmb]?)(?=(?:for|per|and|with|from|into|only)\b)",
+        RegexOptions.Compiled);
+
+    internal static bool StartsWithListMarker(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return false;
+        string t = text.TrimStart();
+        if (t.Length == 0) return false;
+        char c = t[0];
+        if (c is '*' or '•' or '·' or '▪' or '▸' or '►' or '✓' or '✔' or '★' or '☆'
+            or '●' or '○' or '◆' or '◇' or '■' or '□' or '➤' or '➢')
+            return true;
+        if (c >= '\u2460' && c <= '\u2473') // ①..⑳
+            return true;
+        if (t.Length >= 2 && (t.StartsWith("- ") || t.StartsWith("– ") || t.StartsWith("— ")))
+            return true;
+        return NumberedListRegex.IsMatch(t);
+    }
+
+    private static bool IsNonTranslatableText(string text)
+    {
+        if (text.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
+            || text.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
+            || text.StartsWith("www.", StringComparison.OrdinalIgnoreCase))
+            return true;
+        if (UrlDomainRegex.IsMatch(text) || EmailRegex.IsMatch(text))
+            return true;
+        bool hasLetter = false;
+        for (int i = 0; i < text.Length; i++)
+        {
+            if (char.IsLetter(text[i])) { hasLetter = true; break; }
+        }
+        return !hasLetter;
+    }
+
+    private static string CleanOcrText(string text)
+    {
+        if (string.IsNullOrEmpty(text)) return text;
+        string cleaned = DigitOConfusionRegex.Replace(text, "0");
+        cleaned = StuckWordAfterNumberRegex.Replace(cleaned, " ");
+        return cleaned;
+    }
+
+    private static (float R, float G, float B) MedianBandByDistance(List<(int r, int g, int b, float dist)> samples, float lowPct, float highPct)
+    {
+        if (samples.Count == 0) return (0f, 0f, 0f);
+        samples.Sort((a, b) => a.dist.CompareTo(b.dist));
+        int n = samples.Count;
+        int lo = Math.Clamp((int)(n * lowPct), 0, n - 1);
+        int hi = Math.Clamp(Math.Max(lo + 1, (int)(n * highPct)), lo + 1, n);
+        int count = hi - lo;
+        var rs = new List<int>(count);
+        var gs = new List<int>(count);
+        var bs = new List<int>(count);
+        for (int i = lo; i < hi; i++)
+        {
+            rs.Add(samples[i].r);
+            gs.Add(samples[i].g);
+            bs.Add(samples[i].b);
+        }
+        return (Median(rs), Median(gs), Median(bs));
     }
 
     private static bool IsLatinOrDigit(char c)

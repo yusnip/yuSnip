@@ -1,6 +1,7 @@
 #nullable enable
 
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Net.Http;
 using System.Net.Http.Headers;
@@ -143,6 +144,146 @@ public sealed class BaiduTranslationProvider : ITranslationProvider
         {
             AppLogger.Error("BaiduTranslationProvider.TranslateTextAsync 异常", ex);
             return TextTranslationResult.Fail("NETWORK", "网络请求失败: " + ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// 批量换行打包翻译（单次最多 40 项 / 3500 字符），利用百度大模型文本翻译的 trans_result
+    /// 数组逐项返回以兼顾上下文与速度；若返回条数与输入不一致则返回 BATCH_MISMATCH 供调用方回退逐段请求。
+    /// </summary>
+    public async Task<TextSegmentsTranslationResult> TranslateSegmentsBatchAsync(
+        IReadOnlyList<string> segments,
+        string sourceLang,
+        string targetLang,
+        CancellationToken ct = default)
+    {
+        if (segments.Count == 0)
+            return new() { Success = true, Translations = new List<string>() };
+
+        string fromCode = TranslationLanguage.GetBaiduCode(sourceLang);
+        string toCode = TranslationLanguage.GetBaiduCode(targetLang);
+        var allTranslations = new List<string>(segments.Count);
+
+        for (int offset = 0; offset < segments.Count;)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (offset > 0) await Task.Delay(1100, ct).ConfigureAwait(false);
+
+            var batch = new List<string>();
+            int totalChars = 0;
+            while (offset + batch.Count < segments.Count && batch.Count < 40)
+            {
+                string clean = (segments[offset + batch.Count] ?? string.Empty)
+                    .Replace("\r\n", " ").Replace('\r', ' ').Replace('\n', ' ').Trim();
+                if (clean.Length == 0) clean = " ";
+                if (batch.Count > 0 && totalChars + 1 + clean.Length > 3500) break;
+                batch.Add(clean);
+                totalChars += (batch.Count > 1 ? 1 : 0) + clean.Length;
+            }
+
+            string joined = string.Join('\n', batch);
+            string json;
+            try
+            {
+                using var ms = new MemoryStream();
+                using (var writer = new Utf8JsonWriter(ms))
+                {
+                    writer.WriteStartObject();
+                    writer.WriteString("appid", _appId);
+                    writer.WriteString("q", joined);
+                    writer.WriteString("from", fromCode);
+                    writer.WriteString("to", toCode);
+                    writer.WriteString("model_type", "llm");
+                    writer.WriteEndObject();
+                }
+
+                using var request = new HttpRequestMessage(HttpMethod.Post, TextApiUrl)
+                {
+                    Content = new ByteArrayContent(ms.ToArray())
+                };
+                request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
+                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _apiKey);
+
+                using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                cts.CancelAfter(_timeoutMs);
+
+                using var response = await _httpClient.SendAsync(request, cts.Token).ConfigureAwait(false);
+                json = await response.Content.ReadAsStringAsync(cts.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                return TextSegmentsTranslationResult.Fail("TIMEOUT", $"翻译请求超时（{_timeoutMs / 1000} 秒），请检查网络后重试");
+            }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception ex)
+            {
+                AppLogger.Error("BaiduTranslationProvider.TranslateSegmentsBatchAsync 异常", ex);
+                return TextSegmentsTranslationResult.Fail("NETWORK", "网络请求失败: " + ex.Message);
+            }
+
+            var batchResult = ParseBatchTextResponse(json, batch.Count);
+            if (!batchResult.Success)
+                return batchResult;
+
+            allTranslations.AddRange(batchResult.Translations);
+            offset += batch.Count;
+        }
+
+        return new() { Success = true, Translations = allTranslations };
+    }
+
+    private static TextSegmentsTranslationResult ParseBatchTextResponse(string json, int expectedCount)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            var root = doc.RootElement;
+
+            if (root.TryGetProperty("error_code", out var errorCodeProp))
+            {
+                string errorCode = errorCodeProp.ValueKind == JsonValueKind.Number
+                    ? errorCodeProp.GetInt32().ToString()
+                    : errorCodeProp.GetString() ?? "UNKNOWN";
+                string errorMsg = root.TryGetProperty("error_msg", out var msgProp)
+                    ? msgProp.GetString() ?? "百度翻译返回错误"
+                    : "百度翻译返回错误";
+                return TextSegmentsTranslationResult.Fail(errorCode, FormatBaiduError(errorCode, errorMsg));
+            }
+            if (root.TryGetProperty("error", out var errorProp) && errorProp.ValueKind == JsonValueKind.String)
+            {
+                string errorCode = errorProp.GetString() ?? "UNKNOWN";
+                string errorMsg = root.TryGetProperty("error_msg", out var msgProp)
+                    ? msgProp.GetString() ?? "百度翻译返回错误"
+                    : "百度翻译返回错误";
+                return TextSegmentsTranslationResult.Fail(errorCode, FormatBaiduError(errorCode, errorMsg));
+            }
+
+            if (root.TryGetProperty("trans_result", out var resultsProp) && resultsProp.ValueKind == JsonValueKind.Array)
+            {
+                var list = new List<string>(expectedCount);
+                foreach (var item in resultsProp.EnumerateArray())
+                {
+                    if (!item.TryGetProperty("dst", out var dstProp)) continue;
+                    string target = (dstProp.GetString() ?? string.Empty).Trim();
+                    if (string.IsNullOrWhiteSpace(target))
+                        return TextSegmentsTranslationResult.Fail("BATCH_MISMATCH", "批量译文包含空项");
+                    list.Add(target);
+                }
+
+                if (list.Count != expectedCount)
+                {
+                    AppLogger.Warn($"[翻译] 百度批量条目数不一致：期望 {expectedCount}，实得 {list.Count}，将回退逐段翻译");
+                    return TextSegmentsTranslationResult.Fail("BATCH_MISMATCH", $"批量返回条数不一致 ({list.Count}/{expectedCount})");
+                }
+
+                return new() { Success = true, Translations = list };
+            }
+
+            return TextSegmentsTranslationResult.Fail("PARSE_ERROR", "百度翻译响应格式异常: " + json);
+        }
+        catch (Exception ex)
+        {
+            return TextSegmentsTranslationResult.Fail("PARSE_ERROR", "解析百度批量翻译响应失败: " + ex.Message);
         }
     }
 

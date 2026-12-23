@@ -26,6 +26,8 @@ public sealed class NeuralInpaintingService : IDisposable
 
     public const string ModelFileName = "inpainting_lama_2025jan.onnx";
     public const int TileSize = 512;
+    private const int SingleTileMaxSpan = 768;
+    private const int MergeMaxSpan = 640;
 
     private readonly object _syncLock = new();
     private InferenceSession? _session;
@@ -155,7 +157,8 @@ public sealed class NeuralInpaintingService : IDisposable
             for (int ti = 0; ti < tiles.Count; ti++)
             {
                 ct.ThrowIfCancellationRequested();
-                Rectangle cluster = tiles[ti];
+                var clusterObj = tiles[ti];
+                Rectangle cluster = clusterObj.Rect;
                 if (cluster.Width <= 0 || cluster.Height <= 0) continue;
 
                 // 计算实际推理裁剪框：≤512 时居中扩展至 512×512 获取最大上下文；>512 时等比下采样。
@@ -224,16 +227,29 @@ public sealed class NeuralInpaintingService : IDisposable
                     Cv2.Resize(outBgr512, outBgr, new OpenCvSharp.Size(cropW, cropH), 0, 0, InterpolationFlags.Cubic);
                 }
 
-                // 轻度羽化回贴：仅对掩膜覆盖及其 1~2px 过渡边写入，非文字区域原样不动。
+                // 构建本 Tile 独占归属掩膜（仅允许回贴属于当前 cluster.Members 的像素，彻底消除跨 Tile 硬接缝）
+                using var ownMask = new Mat(tileMask.Rows, tileMask.Cols, MatType.CV_8UC1, Scalar.Black);
+                foreach (var mem in clusterObj.Members)
+                {
+                    int mx0 = Math.Clamp(mem.Left - 1 - cropX, 0, ownMask.Cols - 1);
+                    int my0 = Math.Clamp(mem.Top - 1 - cropY, 0, ownMask.Rows - 1);
+                    int mx1 = Math.Clamp(mem.Right + 1 - cropX, mx0, ownMask.Cols);
+                    int my1 = Math.Clamp(mem.Bottom + 1 - cropY, my0, ownMask.Rows);
+                    if (mx1 > mx0 && my1 > my0)
+                        Cv2.Rectangle(ownMask, new Rect(mx0, my0, mx1 - mx0, my1 - my0), Scalar.White, -1);
+                }
+                Cv2.BitwiseAnd(ownMask, tileMask, ownMask);
+
+                // 轻度羽化回贴：仅对本 Tile 归属掩膜覆盖及其 1~2px 过渡边写入，非文字区域与邻 Tile 像素原样不动。
                 using var featherMask = new Mat();
-                Cv2.GaussianBlur(tileMask, featherMask, new OpenCvSharp.Size(3, 3), 0.9);
+                Cv2.GaussianBlur(ownMask, featherMask, new OpenCvSharp.Size(3, 3), 0.9);
 
                 byte* inpaintBase = (byte*)outBgr.DataPointer;
                 int inpaintStep = (int)outBgr.Step();
                 byte* alphaBase = (byte*)featherMask.DataPointer;
                 int alphaStep = (int)featherMask.Step();
-                byte* rawMaskBase = (byte*)tileMask.DataPointer;
-                int rawMaskStep = (int)tileMask.Step();
+                byte* rawMaskBase = (byte*)ownMask.DataPointer;
+                int rawMaskStep = (int)ownMask.Step();
                 byte* outBase = (byte*)dstPtr;
 
                 for (int y = validT; y < validB; y++)
@@ -353,42 +369,76 @@ public sealed class NeuralInpaintingService : IDisposable
         return outBgr;
     }
 
-    private static List<Rectangle> BuildClusters(IReadOnlyList<Rectangle> maskBoxes, int imgW, int imgH)
+    private sealed class TileCluster
+    {
+        public Rectangle Rect;
+        public List<Rectangle> Members = new();
+    }
+
+    private static List<TileCluster> BuildClusters(IReadOnlyList<Rectangle> maskBoxes, int imgW, int imgH)
     {
         var bounds = new Rectangle(0, 0, imgW, imgH);
-        var clusters = new List<Rectangle>(maskBoxes.Count);
+        var validMembers = new List<Rectangle>(maskBoxes.Count);
+        Rectangle allUnion = Rectangle.Empty;
 
         foreach (var raw in maskBoxes)
         {
             var r = Rectangle.Intersect(raw, bounds);
             if (r.Width <= 0 || r.Height <= 0) continue;
-
-            int pad = Math.Clamp(Math.Max(r.Width, r.Height) / 3, 40, 96);
-            var padded = Rectangle.Intersect(Rectangle.Inflate(r, pad, pad), bounds);
-            if (padded.Width <= 0 || padded.Height <= 0) continue;
-            clusters.Add(padded);
+            validMembers.Add(r);
+            allUnion = allUnion.IsEmpty ? r : Rectangle.Union(allUnion, r);
         }
 
-        // 贪心合并：只要合并后的包围盒仍能放进单个 512×512 Tile，就合并为一次推理。
-        bool merged = true;
-        while (merged && clusters.Count > 1)
+        if (validMembers.Count == 0)
+            return new List<TileCluster>();
+
+        // 整体文字跨度 <= 768px 时合并为单个 Tile 一次推理，彻底消除跨 Tile 硬接缝并显著提速
+        var globalRect = Rectangle.Intersect(Rectangle.Inflate(allUnion, 48, 48), bounds);
+        if (globalRect.Width <= SingleTileMaxSpan && globalRect.Height <= SingleTileMaxSpan)
         {
-            merged = false;
+            var singleRect = (imgW <= SingleTileMaxSpan && imgH <= SingleTileMaxSpan) ? bounds : globalRect;
+            return new List<TileCluster> { new() { Rect = singleRect, Members = validMembers } };
+        }
+
+        var clusters = new List<TileCluster>(validMembers.Count);
+        foreach (var r in validMembers)
+        {
+            int pad = Math.Clamp(Math.Max(r.Width, r.Height) / 3, 24, 56);
+            var padded = Rectangle.Intersect(Rectangle.Inflate(r, pad, pad), bounds);
+            if (padded.Width <= 0 || padded.Height <= 0) continue;
+            clusters.Add(new TileCluster { Rect = padded, Members = new List<Rectangle> { r } });
+        }
+
+        // 空间最佳拟合合并：每轮挑选合并后包围盒仍可放入 MergeMaxSpan 且面积最小的一对。
+        while (clusters.Count > 1)
+        {
+            int bestI = -1, bestJ = -1;
+            long bestArea = long.MaxValue;
+            Rectangle bestUnion = Rectangle.Empty;
+
             for (int i = 0; i < clusters.Count; i++)
             {
                 for (int j = i + 1; j < clusters.Count; j++)
                 {
-                    var u = Rectangle.Union(clusters[i], clusters[j]);
-                    if (u.Width <= TileSize && u.Height <= TileSize)
+                    var u = Rectangle.Union(clusters[i].Rect, clusters[j].Rect);
+                    if (u.Width <= MergeMaxSpan && u.Height <= MergeMaxSpan)
                     {
-                        clusters[i] = u;
-                        clusters.RemoveAt(j);
-                        merged = true;
-                        break;
+                        long area = (long)u.Width * u.Height;
+                        if (area < bestArea)
+                        {
+                            bestArea = area;
+                            bestI = i;
+                            bestJ = j;
+                            bestUnion = u;
+                        }
                     }
                 }
-                if (merged) break;
             }
+
+            if (bestI < 0) break;
+            clusters[bestI].Rect = bestUnion;
+            clusters[bestI].Members.AddRange(clusters[bestJ].Members);
+            clusters.RemoveAt(bestJ);
         }
 
         return clusters;

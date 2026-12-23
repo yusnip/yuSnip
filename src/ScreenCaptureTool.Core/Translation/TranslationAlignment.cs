@@ -84,6 +84,36 @@ public sealed partial class TranslationService
                 results.AddRange(translated.Translations); offset += batch.Count;
             }
         }
+        else if (_provider is BaiduTranslationProvider baidu)
+        {
+            var batchRes = await baidu.TranslateSegmentsBatchAsync(segments, sourceLang, targetLang, ct).ConfigureAwait(false);
+            if (!batchRes.Success && batchRes.ErrorCode is "54003" or "59004" or "RATE_LIMITED")
+            {
+                await Task.Delay(1500, ct).ConfigureAwait(false);
+                batchRes = await baidu.TranslateSegmentsBatchAsync(segments, sourceLang, targetLang, ct).ConfigureAwait(false);
+            }
+            if (batchRes.Success)
+                return batchRes;
+            if (batchRes.ErrorCode != "BATCH_MISMATCH")
+                return batchRes;
+
+            // 批量条目数不一致时回退逐段翻译以保证严格对齐
+            for (int i = 0; i < segments.Count; i++)
+            {
+                if (i > 0) await Task.Delay(1100, ct).ConfigureAwait(false);
+                ct.ThrowIfCancellationRequested();
+                var translated = await TranslateTextAsync(segments[i], sourceLang, targetLang, ct).ConfigureAwait(false);
+                if (!translated.Success && translated.ErrorCode is "411" or "54003" or "59004" or "RATE_LIMITED")
+                {
+                    await Task.Delay(1500, ct).ConfigureAwait(false);
+                    translated = await TranslateTextAsync(segments[i], sourceLang, targetLang, ct).ConfigureAwait(false);
+                }
+                ct.ThrowIfCancellationRequested();
+                if (!translated.Success || string.IsNullOrWhiteSpace(translated.TranslatedText))
+                    return TextSegmentsTranslationResult.Fail(translated.ErrorCode ?? "EMPTY_RESULT", translated.ErrorMessage ?? "翻译服务未返回对应译文");
+                results.Add(translated.TranslatedText);
+            }
+        }
         else
         {
             for (int i = 0; i < segments.Count; i++)

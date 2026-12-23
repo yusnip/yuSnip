@@ -30,11 +30,6 @@ public static class SkiaTextRenderer
         using var canvas = new SKCanvas(canvasBitmap);
         int rendered = 0;
 
-        // 预计算全部排版框以便碰撞避让
-        var layoutBoxes = new RectangleF[blocks.Count];
-        for (int i = 0; i < blocks.Count; i++)
-            layoutBoxes[i] = ComputeExpandedBox(blocks[i].Bounds, blocks, i, imgW, imgH);
-
         for (int i = 0; i < blocks.Count; i++)
         {
             ct.ThrowIfCancellationRequested();
@@ -42,16 +37,16 @@ public static class SkiaTextRenderer
             if (text.Length == 0) continue;
 
             var block = blocks[i];
-            var box = layoutBoxes[i];
+            var effectiveAlign = ResolveEffectiveAlignment(block, blocks, i, imgW);
+            var box = ComputeSmartBox(canvasBitmap, block.Bounds, effectiveAlign, blocks, i, imgW, imgH);
             if (box.Width < 6f || box.Height < 6f) continue;
 
             using var typeface = ResolveTypeface(targetLanguage, block.Style.IsBold);
             var (bgMean, bgStd) = SampleBackgroundStats(canvasBitmap, box);
 
             bool drawVertical = block.IsVertical && targetIsCjk && box.Height > box.Width * 1.4f;
-            // OCR 框高度含上下留白/笔画描边余量，取 0.82 更贴合原文字真实视觉字号
-            float maxFont = MathF.Max(11f, block.MedianLineHeight * 0.82f);
-            float minFont = MathF.Min(9f, maxFont);
+            float maxFont = MathF.Max(7.5f, block.MedianLineHeight * 0.85f);
+            float minFont = MathF.Min(7f, maxFont);
 
             canvas.Save();
             if (MathF.Abs(block.AngleDeg) >= 3.5f)
@@ -67,14 +62,6 @@ public static class SkiaTextRenderer
             }
             else
             {
-                // 若原单行译文位于画面中部（如海报大标题），居中对齐更自然平衡
-                var effectiveAlign = block.Alignment;
-                if (block.Lines.Count == 1 && MathF.Abs(block.AngleDeg) < 3.5f)
-                {
-                    float origCenter = block.Bounds.Left + block.Bounds.Width * 0.5f;
-                    bool roughlyCentered = MathF.Abs(origCenter - imgW * 0.5f) < imgW * 0.14f;
-                    if (roughlyCentered) effectiveAlign = TextAlign.Center;
-                }
                 DrawHorizontalBlock(canvas, typeface, text, box, effectiveAlign, block.Style, bgMean, bgStd, minFont, maxFont);
             }
 
@@ -85,13 +72,40 @@ public static class SkiaTextRenderer
         return rendered;
     }
 
+    private static TextAlign ResolveEffectiveAlignment(GroupedTextBlock block, IReadOnlyList<GroupedTextBlock> all, int selfIdx, int imgW)
+    {
+        if (block.Lines.Count > 1 || MathF.Abs(block.AngleDeg) >= 3.5f)
+            return block.Alignment;
+
+        var orig = block.Bounds;
+        // 宽幅左锚定页脚/横幅（如 POWERED BY ...）保留左对齐
+        if (orig.Width > orig.Height * 10f && orig.Left < imgW * 0.25f)
+            return TextAlign.Left;
+        // 列表项开头保留左对齐
+        if (TextBlockGrouper.StartsWithListMarker(block.CombinedText))
+            return TextAlign.Left;
+        // 正下方紧邻同左边距的左对齐块（如 LANDMARKS 标题位于列表上方）保留左对齐
+        for (int j = 0; j < all.Count; j++)
+        {
+            if (j == selfIdx) continue;
+            var other = all[j].Bounds;
+            if (other.Top > orig.Bottom - 2f
+                && other.Top - orig.Bottom <= orig.Height * 1.5f
+                && MathF.Abs(other.Left - orig.Left) <= orig.Height * 0.8f)
+            {
+                return TextAlign.Left;
+            }
+        }
+        return TextAlign.Center;
+    }
+
     private static void DrawHorizontalBlock(SKCanvas canvas, SKTypeface typeface, string text, RectangleF box,
         TextAlign alignment, TextBlockStyle style, SKColor bgMean, float bgStd, float minFont, float maxFont)
     {
         using var font = new SKFont(typeface, maxFont) { Edging = SKFontEdging.Antialias, Subpixel = true };
         using var measurePaint = new SKPaint(font) { IsAntialias = true };
 
-        float padX = MathF.Min(3f, box.Width * 0.04f);
+        float padX = alignment == TextAlign.Left ? 0f : MathF.Min(2f, box.Width * 0.03f);
         float maxW = MathF.Max(4f, box.Width - padX * 2f);
         float maxH = MathF.Max(4f, box.Height);
 
@@ -100,7 +114,7 @@ public static class SkiaTextRenderer
         List<string> bestLines = WrapLines(text, maxW, measurePaint);
         bool foundFit = false;
 
-        float lo = 8f;
+        float lo = MathF.Min(6.5f, maxFont);
         float hi = maxFont;
         for (int pass = 0; pass < 10; pass++)
         {
@@ -129,7 +143,7 @@ public static class SkiaTextRenderer
 
         if (!foundFit)
         {
-            bestSize = MathF.Max(8f, lo);
+            bestSize = MathF.Max(6.5f, lo);
             font.Size = bestSize;
             measurePaint.TextSize = bestSize;
             bestLines = WrapLines(text, maxW, measurePaint);
@@ -268,16 +282,16 @@ public static class SkiaTextRenderer
             return (fill, stroke);
         }
 
-        // 未检测到原描边时，仅在背景与文字对比不足或高方差复杂纹理上才加克制柔和描边；
-        // 对普通深浅 UI/气泡（对比度 >= 3.2 且纹理平滑）绝不加多余粗边。
+        // 未检测到原描边时，仅在背景与文字对比明显不足或高方差复杂纹理上才加极克制的柔和描边；
+        // 对普通深浅 UI/气泡/海报纯色卡片绝不加多余黑边。
         double contrast = WcagContrast(style.FillColor, bgMean);
-        if (contrast < 3.2 || bgStd > 38f)
+        if (contrast < 2.8 || (bgStd > 45f && contrast < 5.5))
         {
             float fillLum = RelativeLuminance(style.FillColor);
             SKColor haloColor = fillLum >= 0.45f
-                ? new SKColor(18, 18, 22, 220)
-                : new SKColor(250, 250, 252, 225);
-            float sw = Math.Clamp(fontSize * 0.10f, 1.8f, 3.2f);
+                ? new SKColor(18, 18, 22, 175)
+                : new SKColor(250, 250, 252, 175);
+            float sw = Math.Clamp(fontSize * 0.08f, 1.0f, 2.4f);
             var stroke = new SKPaint(font)
             {
                 IsAntialias = true,
@@ -377,14 +391,21 @@ public static class SkiaTextRenderer
     private static bool ShouldRotateInVertical(char c)
         => c is '—' or '–' or '-' or '…' or '（' or '）' or '(' or ')' or '[' or ']' or '【' or '】' or '「' or '」' or '『' or '』' or '～' or '~' or ':' or '：';
 
-    private static RectangleF ComputeExpandedBox(RectangleF orig, IReadOnlyList<GroupedTextBlock> all, int selfIdx, int imgW, int imgH)
+    private static unsafe RectangleF ComputeSmartBox(SKBitmap bmp, RectangleF orig, TextAlign align,
+        IReadOnlyList<GroupedTextBlock> all, int selfIdx, int imgW, int imgH)
     {
-        float padX = MathF.Max(24f, orig.Width * 0.25f);
-        float padY = MathF.Max(16f, orig.Height * 0.20f);
-        float left = MathF.Max(0f, orig.Left - padX * 0.5f);
-        float right = MathF.Min(imgW, orig.Right + padX * 0.5f);
-        float top = MathF.Max(0f, orig.Top - padY * 0.5f);
-        float bottom = MathF.Min(imgH, orig.Bottom + padY * 0.5f);
+        var (bgMean, _) = SampleBackgroundStats(bmp, orig);
+        float bgR = bgMean.Red, bgG = bgMean.Green, bgB = bgMean.Blue;
+
+        int maxLeft = (int)MathF.Floor(MathF.Min(orig.Width * 0.22f, 36f));
+        int maxRight = (int)MathF.Floor(MathF.Min(orig.Width * 0.22f, align == TextAlign.Left ? 48f : 36f));
+        int maxTop = (int)MathF.Floor(MathF.Min(orig.Height * 0.14f, align == TextAlign.Center ? 10f : 12f));
+        int maxBottom = maxTop;
+
+        float limitLeft = MathF.Max(0f, orig.Left - maxLeft);
+        float limitRight = MathF.Min(imgW, orig.Right + maxRight);
+        float limitTop = MathF.Max(0f, orig.Top - maxTop);
+        float limitBottom = MathF.Min(imgH, orig.Bottom + maxBottom);
 
         for (int j = 0; j < all.Count; j++)
         {
@@ -392,21 +413,110 @@ public static class SkiaTextRenderer
             var other = all[j].Bounds;
             if (other.Bottom > orig.Top && other.Top < orig.Bottom)
             {
-                if (other.Right <= orig.Left) left = MathF.Max(left, other.Right + KeepOutPx);
-                if (other.Left >= orig.Right) right = MathF.Min(right, other.Left - KeepOutPx);
+                if (other.Right <= orig.Left) limitLeft = MathF.Max(limitLeft, other.Right + KeepOutPx);
+                if (other.Left >= orig.Right) limitRight = MathF.Min(limitRight, other.Left - KeepOutPx);
             }
             if (other.Right > orig.Left && other.Left < orig.Right)
             {
-                if (other.Bottom <= orig.Top) top = MathF.Max(top, other.Bottom + KeepOutPx);
-                if (other.Top >= orig.Bottom) bottom = MathF.Min(bottom, other.Top - KeepOutPx);
+                if (other.Bottom <= orig.Top) limitTop = MathF.Max(limitTop, other.Bottom + KeepOutPx);
+                if (other.Top >= orig.Bottom) limitBottom = MathF.Min(limitBottom, other.Top - KeepOutPx);
             }
         }
 
-        // 确保不会比原框更小
-        left = MathF.Min(left, orig.Left);
-        right = MathF.Max(right, orig.Right);
-        top = MathF.Min(top, orig.Top);
-        bottom = MathF.Max(bottom, orig.Bottom);
+        byte* basePtr = (byte*)bmp.GetPixels();
+        int stride = bmp.RowBytes;
+        const float colorTol = 30f;
+
+        bool StripMatchesBg(int x0, int y0, int x1, int y1)
+        {
+            x0 = Math.Clamp(x0, 0, imgW - 1);
+            y0 = Math.Clamp(y0, 0, imgH - 1);
+            x1 = Math.Clamp(x1, x0 + 1, imgW);
+            y1 = Math.Clamp(y1, y0 + 1, imgH);
+            int total = 0, match = 0;
+            int stepX = Math.Max(1, (x1 - x0) / 12);
+            int stepY = Math.Max(1, (y1 - y0) / 12);
+            for (int y = y0; y < y1; y += stepY)
+            {
+                byte* row = basePtr + (long)y * stride;
+                for (int x = x0; x < x1; x += stepX)
+                {
+                    int px = x * 4;
+                    float db = row[px + 0] - bgB;
+                    float dg = row[px + 1] - bgG;
+                    float dr = row[px + 2] - bgR;
+                    total++;
+                    if (MathF.Sqrt(dr * dr + dg * dg + db * db) <= colorTol) match++;
+                }
+            }
+            return total > 0 && match >= total * 0.72f;
+        }
+
+        int oy0 = (int)MathF.Floor(orig.Top);
+        int oy1 = (int)MathF.Ceiling(orig.Bottom);
+        int ox0 = (int)MathF.Floor(orig.Left);
+        int ox1 = (int)MathF.Ceiling(orig.Right);
+
+        int availL = 0;
+        if (align != TextAlign.Left)
+        {
+            int capL = Math.Max(0, ox0 - (int)MathF.Ceiling(limitLeft));
+            for (int d = 1; d <= capL; d++)
+            {
+                if (!StripMatchesBg(ox0 - d, oy0, ox0 - d + 1, oy1)) break;
+                availL = d;
+            }
+        }
+
+        int availR = 0;
+        if (align != TextAlign.Right)
+        {
+            int capR = Math.Max(0, (int)MathF.Floor(limitRight) - ox1);
+            for (int d = 1; d <= capR; d++)
+            {
+                if (!StripMatchesBg(ox1 + d - 1, oy0, ox1 + d, oy1)) break;
+                availR = d;
+            }
+        }
+
+        int availT = 0;
+        int capT = Math.Max(0, oy0 - (int)MathF.Ceiling(limitTop));
+        for (int d = 1; d <= capT; d++)
+        {
+            if (!StripMatchesBg(ox0, oy0 - d, ox1, oy0 - d + 1)) break;
+            availT = d;
+        }
+
+        int availB = 0;
+        int capB = Math.Max(0, (int)MathF.Floor(limitBottom) - oy1);
+        for (int d = 1; d <= capB; d++)
+        {
+            if (!StripMatchesBg(ox0, oy1 + d - 1, ox1, oy1 + d)) break;
+            availB = d;
+        }
+
+        // 锚定约束：左对齐绝不左移，右对齐绝不右移，居中严格对称扩展
+        float left, right;
+        if (align == TextAlign.Left)
+        {
+            left = orig.Left;
+            right = orig.Right + availR;
+        }
+        else if (align == TextAlign.Right)
+        {
+            left = orig.Left - availL;
+            right = orig.Right;
+        }
+        else
+        {
+            int sym = Math.Min(availL, availR);
+            left = orig.Left - sym;
+            right = orig.Right + sym;
+        }
+
+        int symV = Math.Min(availT, availB);
+        float top = orig.Top - symV;
+        float bottom = orig.Bottom + symV;
         return RectangleF.FromLTRB(left, top, right, bottom);
     }
 
@@ -419,8 +529,10 @@ public static class SkiaTextRenderer
 
         int stepX = Math.Max(1, (x1 - x0) / 16);
         int stepY = Math.Max(1, (y1 - y0) / 16);
-        double sr = 0, sg = 0, sb = 0, sLum = 0, sLum2 = 0;
-        int count = 0;
+        var rs = new List<int>(256);
+        var gs = new List<int>(256);
+        var bs = new List<int>(256);
+        var lums = new List<float>(256);
 
         byte* basePtr = (byte*)bmp.GetPixels();
         int stride = bmp.RowBytes;
@@ -431,16 +543,25 @@ public static class SkiaTextRenderer
             {
                 int px = x * 4;
                 byte b = row[px + 0], g = row[px + 1], r = row[px + 2];
-                double lum = 0.299 * r + 0.587 * g + 0.114 * b;
-                sr += r; sg += g; sb += b;
-                sLum += lum; sLum2 += lum * lum;
-                count++;
+                rs.Add(r); gs.Add(g); bs.Add(b);
+                lums.Add(0.299f * r + 0.587f * g + 0.114f * b);
             }
         }
-        if (count == 0) return (SKColors.White, 0f);
-        double meanLum = sLum / count;
-        float std = MathF.Sqrt(MathF.Max(0f, (float)(sLum2 / count - meanLum * meanLum)));
-        var meanColor = new SKColor((byte)(sr / count), (byte)(sg / count), (byte)(sb / count));
+        if (lums.Count == 0) return (SKColors.White, 0f);
+        rs.Sort(); gs.Sort(); bs.Sort(); lums.Sort();
+        int n = lums.Count;
+        int lo = Math.Clamp((int)(n * 0.10f), 0, n - 1);
+        int hi = Math.Clamp(Math.Max(lo + 1, (int)(n * 0.90f)), lo + 1, n);
+        double sLum = 0, sLum2 = 0;
+        for (int i = lo; i < hi; i++)
+        {
+            sLum += lums[i];
+            sLum2 += lums[i] * lums[i];
+        }
+        int cnt = hi - lo;
+        double meanLum = sLum / cnt;
+        float std = MathF.Sqrt(MathF.Max(0f, (float)(sLum2 / cnt - meanLum * meanLum)));
+        var meanColor = new SKColor((byte)rs[n / 2], (byte)gs[n / 2], (byte)bs[n / 2]);
         return (meanColor, std);
     }
 
