@@ -5878,7 +5878,6 @@ public sealed class CaptureSession
                 if (shiftPressedAlone)
                 {
                     _magnifierUseHexFormat = !_magnifierUseHexFormat;
-                    _magnifierLastColorHexMode = _magnifierUseHexFormat;
                     if (window.MagnifierHost != null && window.MagnifierHost.IsVisible)
                     {
                         string colorText = _magnifierUseHexFormat ?
@@ -5886,6 +5885,7 @@ public sealed class CaptureSession
                             string.Format("{0}, {1}, {2}", _magnifierLastR, _magnifierLastG, _magnifierLastB);
                         window.MagnifierColorText.Text = colorText;
                         _magnifierLastColorStr = colorText;
+                        _magnifierLastColorHexMode = _magnifierUseHexFormat;
                     }
                 }
                 shiftPressedAlone = false;
