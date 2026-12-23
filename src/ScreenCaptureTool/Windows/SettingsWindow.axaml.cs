@@ -559,6 +559,7 @@ public partial class SettingsWindow : Window
         RadTranslateIndex.IsChecked = trProvider == "BilibiliIndex";
         RadTranslateBaidu.IsChecked = trProvider == "Baidu";
         RadTranslateYoudao.IsChecked = trProvider == "Youdao";
+        if (RadTranslateTest != null) RadTranslateTest.IsChecked = trProvider == "BaiduLocalTest";
         TxtBaiduAppId.Text = s.BaiduAppId ?? "";
         TxtBaiduSecretKey.Text = s.BaiduSecretKey ?? "";
         TxtYoudaoAppId.Text = s.YoudaoAppId ?? "";
@@ -1075,6 +1076,7 @@ public partial class SettingsWindow : Window
             if (RadTranslateBaidu?.IsChecked == true) _settings.TranslateProvider = "Baidu";
             else if (RadTranslateIndex?.IsChecked == true) _settings.TranslateProvider = "BilibiliIndex";
             else if (RadTranslateYoudao?.IsChecked == true) _settings.TranslateProvider = "Youdao";
+            else if (RadTranslateTest?.IsChecked == true) _settings.TranslateProvider = "BaiduLocalTest";
             else if (RadTranslateNone?.IsChecked == true) _settings.TranslateProvider = "None";
 
             if (TxtBaiduAppId != null) _settings.BaiduAppId = (TxtBaiduAppId.Text ?? "").Trim();
@@ -2099,22 +2101,25 @@ public partial class SettingsWindow : Window
         bool baiduActive = RadTranslateBaidu.IsChecked == true;
         bool youdaoActive = RadTranslateYoudao.IsChecked == true;
         bool indexActive = RadTranslateIndex.IsChecked == true;
+        bool testActive = RadTranslateTest?.IsChecked == true;
         if (TxtTranslateModeHint != null)
-            TxtTranslateModeHint.Text = indexActive
-                ? "图片到图片：本机识别横排文字、修复背景并回填译文；文字译文通过 bilibili-index 获取。"
-                : "图片到文本：OCR 识别后翻译为纯文本；图片到图片：将译文覆盖回原图对应位置。";
+            TxtTranslateModeHint.Text = testActive
+                ? "测试模式：图片到图片走本机 OCR + LaMa 背景修复与重排，文字翻译调用百度文本翻译 API（复用百度密钥）。"
+                : indexActive
+                    ? "图片到图片：本机识别横排文字、修复背景并回填译文；文字译文通过 bilibili-index 获取。"
+                    : "图片到文本：OCR 识别后翻译为纯文本；图片到图片：将译文覆盖回原图对应位置。";
 
         // 只显示选中服务商的卡片，隐藏另一个
         if (BaiduKeyCard != null)
-            BaiduKeyCard.IsVisible = baiduActive;
+            BaiduKeyCard.IsVisible = baiduActive || testActive;
         if (YoudaoKeyCard != null)
             YoudaoKeyCard.IsVisible = youdaoActive;
         if (TranslateOptionsCard != null)
-            TranslateOptionsCard.IsVisible = baiduActive || youdaoActive || indexActive;
+            TranslateOptionsCard.IsVisible = baiduActive || youdaoActive || indexActive || testActive;
         if (RadTranslateImageToImage != null)
         {
             RadTranslateImageToImage.IsEnabled = true;
-            ToolTip.SetTip(RadTranslateImageToImage, indexActive ? "复用本机 OCR，翻译文字后在本机生成译文图片" : null);
+            ToolTip.SetTip(RadTranslateImageToImage, (indexActive || testActive) ? "复用本机 OCR，翻译文字后在本机生成译文图片" : null);
         }
 
         // 清空内联验证结果，避免切回另一服务商时残留上一次结论
@@ -2206,7 +2211,7 @@ public partial class SettingsWindow : Window
         else
         {
             // 兼容：按当前选中的服务商验证
-            if (RadTranslateBaidu.IsChecked == true)
+            if (RadTranslateBaidu.IsChecked == true || RadTranslateTest?.IsChecked == true)
             {
                 provider = TranslationProvider.Baidu;
                 appId = (TxtBaiduAppId.Text ?? "").Trim();

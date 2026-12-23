@@ -233,7 +233,7 @@ namespace ScreenCaptureTool.Core
         public string OcrToastPosition = "BottomCenter";
         /// <summary>OCR 静默复制提示窗等待秒数：3 / 5（默认）/ 10。鼠标悬停期间倒计时暂停，不计入该时长。</summary>
         public int OcrToastSeconds = 5;
-        /// <summary>翻译服务商：BilibiliIndex（默认免费）/ None / Baidu / Youdao。</summary>
+        /// <summary>翻译服务商：BilibiliIndex（默认免费）/ None / Baidu / Youdao / BaiduLocalTest。</summary>
         public string TranslateProvider = "BilibiliIndex";
         private bool _translateProviderDefaultMigrated;
         /// <summary>翻译 API 应用 ID（百度 APP ID / 有道应用 ID）。兼容旧配置，新配置使用分平台字段。</summary>
@@ -2476,7 +2476,7 @@ namespace ScreenCaptureTool.Core
 
             // 仅使用分服务商独立字段，不再回退到旧版通用字段
             string appId, secretKey;
-            if (provider == Translation.TranslationProvider.Baidu)
+            if (provider is Translation.TranslationProvider.Baidu or Translation.TranslationProvider.BaiduLocalTest)
             {
                 appId = BaiduAppId ?? "";
                 secretKey = BaiduSecretKey ?? "";
@@ -2516,6 +2516,7 @@ namespace ScreenCaptureTool.Core
             if (string.Equals(v, "BilibiliIndex", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(v, "bilibili-index", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(v, "Index-Translate", StringComparison.OrdinalIgnoreCase)) return "BilibiliIndex";
+            if (string.Equals(v, "BaiduLocalTest", StringComparison.OrdinalIgnoreCase) || string.Equals(v, "测试", StringComparison.OrdinalIgnoreCase)) return "BaiduLocalTest";
             if (string.Equals(v, "Baidu", StringComparison.OrdinalIgnoreCase) || string.Equals(v, "百度", StringComparison.OrdinalIgnoreCase)) return "Baidu";
             if (string.Equals(v, "Youdao", StringComparison.OrdinalIgnoreCase) || string.Equals(v, "有道", StringComparison.OrdinalIgnoreCase)) return "Youdao";
             return "None";
@@ -2528,6 +2529,7 @@ namespace ScreenCaptureTool.Core
             return v switch
             {
                 "Baidu" => Translation.TranslationProvider.Baidu,
+                "BaiduLocalTest" => Translation.TranslationProvider.BaiduLocalTest,
                 "BilibiliIndex" => Translation.TranslationProvider.BilibiliIndex,
                 "Youdao" => Translation.TranslationProvider.Youdao,
                 _ => Translation.TranslationProvider.None,

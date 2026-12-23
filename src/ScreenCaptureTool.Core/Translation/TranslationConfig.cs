@@ -36,9 +36,9 @@ public sealed class TranslationConfig
     /// <summary>HTTP 请求超时（毫秒），默认 30 秒。</summary>
     public int TimeoutMs { get; set; } = 30_000;
 
-    /// <summary>免费 Index 无需凭证；百度与有道仍要求各自的完整凭证。</summary>
+    /// <summary>免费 Index 无需凭证；百度、有道及测试模式仍要求各自的完整凭证。</summary>
     public bool IsValid =>
-        Provider == TranslationProvider.BilibiliIndex || (Provider is TranslationProvider.Baidu or TranslationProvider.Youdao
+        Provider == TranslationProvider.BilibiliIndex || (Provider is TranslationProvider.Baidu or TranslationProvider.Youdao or TranslationProvider.BaiduLocalTest
         && !string.IsNullOrWhiteSpace(AppId)
         && !string.IsNullOrWhiteSpace(SecretKey));
 }

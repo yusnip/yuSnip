@@ -21,7 +21,7 @@ public static class TranslationFlow
     public static async Task<ImageTranslationResult> TranslateImageAsync(TranslationService translator, byte[] png,
         CancellationToken ct = default)
     {
-        if (translator.Config.Provider != TranslationProvider.BilibiliIndex)
+        if (translator.Config.Provider is not (TranslationProvider.BilibiliIndex or TranslationProvider.BaiduLocalTest))
             return await translator.TranslateImageAsync(png, ct).ConfigureAwait(false);
         ct.ThrowIfCancellationRequested();
         if (!await DependencyGate.EnsureAsync(Core.Deps.DepIds.Ocr).ConfigureAwait(false))
@@ -45,6 +45,7 @@ public static class TranslationFlow
         return config.Provider switch
         {
             TranslationProvider.Baidu => "百度翻译",
+            TranslationProvider.BaiduLocalTest => "测试 (百度文本)",
             TranslationProvider.Youdao => "有道翻译",
             TranslationProvider.BilibiliIndex => "bilibili-index",
             _ => string.Empty

@@ -172,6 +172,8 @@ public sealed partial class TranslationService
         }
         if (imageBytes == null || imageBytes.Length == 0)
             return ImageTranslationResult.Fail(ImageTranslationFailure.Unknown, "图片数据为空");
+        if (_config.Provider == TranslationProvider.BaiduLocalTest)
+            return ImageTranslationResult.Fail(ImageTranslationFailure.Unknown, "测试模式图片翻译走本机管线，不调用百度云图片接口");
         if (_provider.ProviderType == TranslationProvider.BilibiliIndex)
             return await _provider.TranslateImageAsync(imageBytes, sourceLang, targetLang, ct).ConfigureAwait(false);
 
@@ -292,7 +294,7 @@ public sealed partial class TranslationService
             return config.Provider switch
             {
                 TranslationProvider.BilibiliIndex => new BilibiliIndexTranslationProvider(SharedHttpClient, config.TimeoutMs),
-                TranslationProvider.Baidu => new BaiduTranslationProvider(
+                TranslationProvider.Baidu or TranslationProvider.BaiduLocalTest => new BaiduTranslationProvider(
                     config.AppId, config.SecretKey, SharedHttpClient, config.TimeoutMs),
 
                 TranslationProvider.Youdao => new YoudaoTranslationProvider(

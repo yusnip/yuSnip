@@ -2336,10 +2336,12 @@
                                                     <RadioButton x:Name="RadTranslateBaidu" GroupName="GrpTranslateProvider" Classes="segmented" Content="百度翻译" IsCheckedChanged="OnTranslateProviderChanged" />
                                                     <Rectangle Classes="segmentedDivider" />
                                                     <RadioButton x:Name="RadTranslateYoudao" GroupName="GrpTranslateProvider" Classes="segmented" Content="有道智云" IsCheckedChanged="OnTranslateProviderChanged" />
+                                                    <Rectangle Classes="segmentedDivider" />
+                                                    <RadioButton x:Name="RadTranslateTest" GroupName="GrpTranslateProvider" Classes="segmented" Content="测试" IsCheckedChanged="OnTranslateProviderChanged" />
                                                 </StackPanel>
                                             </controls:ContinuousBorder>
                                         </Grid>
-                                        <TextBlock Text="bilibili-index 免费使用，无需密钥；百度翻译或有道智云需配置各自的 API 密钥。" Classes="fieldHint" />
+                                        <TextBlock Text="bilibili-index 免费使用，无需密钥；百度翻译或有道智云需配置各自的 API 密钥；「测试」复用百度密钥，调用百度文本翻译 API 并走本机 OCR + LaMa 图片翻译管线。" Classes="fieldHint" />
                                     </StackPanel>
                                 </controls:ContinuousBorder>
 
