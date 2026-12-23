@@ -2,6 +2,19 @@
 
 namespace ScreenCaptureTool.Core.Translation;
 
+/// <summary>本机神经网络背景修复精细度档位（按短边归一化工作画布，确保 1× 与 4× 同图耗时基本一致）。</summary>
+public enum InpaintQuality
+{
+    /// <summary>极速：短边归一化 512px + 全局单次 LaMa + 纯色 2D 直出。</summary>
+    Fast = 0,
+
+    /// <summary>标准（推荐）：短边归一化 1024px + 自适应多尺度拼图 + 纯色 2D 直出 + 边界校色。</summary>
+    Standard = 1,
+
+    /// <summary>精修：短边归一化 1536px + 自适应多尺度拼图 + 空间渐变校色 + 局部颗粒还原。</summary>
+    Ultra = 2,
+}
+
 /// <summary>
 /// 翻译服务配置。由 <c>AppSettings</c> 填充，传入各翻译提供者。
 /// </summary>
@@ -32,6 +45,9 @@ public sealed class TranslationConfig
 
     /// <summary>图片翻译的结果呈现模式。</summary>
     public TranslationMode Mode { get; set; } = TranslationMode.ImageToText;
+
+    /// <summary>本机背景修复精细度档位（默认标准：短边归一化 1024px + 自适应多尺度拼图）。</summary>
+    public InpaintQuality InpaintQuality { get; set; } = InpaintQuality.Standard;
 
     /// <summary>HTTP 请求超时（毫秒），默认 30 秒。</summary>
     public int TimeoutMs { get; set; } = 30_000;

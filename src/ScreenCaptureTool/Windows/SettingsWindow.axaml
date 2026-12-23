@@ -2457,6 +2457,25 @@
                                                 </StackPanel>
                                             </controls:ContinuousBorder>
                                         </Grid>
+                                        <!-- 仅「测试」档位显示：本机背景修复精细度 3 档分段式开关 -->
+                                        <StackPanel x:Name="PnlTranslateInpaintQuality" Spacing="12" IsVisible="False">
+                                            <controls:ContinuousBorder Classes="softDivider" />
+                                            <Grid Classes="fieldRow" ColumnDefinitions="*,Auto">
+                                                <StackPanel Classes="fieldInfo" Grid.Column="0" VerticalAlignment="Center">
+                                                    <TextBlock Text="背景修复精度" Classes="fieldLabel" />
+                                                    <TextBlock Text="极速：单次全局最快；标准（推荐）：短边归一化 1024px + 多尺度拼图；精修：1536px + 空间校色与颗粒还原。" Classes="fieldHint" />
+                                                </StackPanel>
+                                                <controls:ContinuousBorder Grid.Column="1" Classes="segmentedGroup">
+                                                    <StackPanel Orientation="Horizontal">
+                                                        <RadioButton x:Name="RadTranslateInpaintFast" GroupName="GrpTranslateInpaintQuality" Classes="segmented" Content="极速" />
+                                                        <Rectangle Classes="segmentedDivider" />
+                                                        <RadioButton x:Name="RadTranslateInpaintStandard" GroupName="GrpTranslateInpaintQuality" Classes="segmented" Content="标准" />
+                                                        <Rectangle Classes="segmentedDivider" />
+                                                        <RadioButton x:Name="RadTranslateInpaintUltra" GroupName="GrpTranslateInpaintQuality" Classes="segmented" Content="精修" />
+                                                    </StackPanel>
+                                                </controls:ContinuousBorder>
+                                            </Grid>
+                                        </StackPanel>
                                         <controls:ContinuousBorder Classes="softDivider" />
                                         <!-- 只有「图片到文本」才有的选项：整体显隐，包含内部的分隔线 -->
                                         <StackPanel x:Name="PnlTranslateTextOnly" Spacing="12" IsVisible="False">

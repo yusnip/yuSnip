@@ -568,6 +568,10 @@ public partial class SettingsWindow : Window
         string trMode = s.ToTranslationConfig().Mode == TranslationMode.ImageToImage ? "ImageToImage" : "ImageToText";
         RadTranslateImageToText.IsChecked = trMode == "ImageToText";
         RadTranslateImageToImage.IsChecked = trMode == "ImageToImage";
+        string inpaintQ = AppSettings.NormalizeTranslateInpaintQuality(s.TranslateInpaintQuality);
+        if (RadTranslateInpaintFast != null) RadTranslateInpaintFast.IsChecked = inpaintQ == "Fast";
+        if (RadTranslateInpaintStandard != null) RadTranslateInpaintStandard.IsChecked = inpaintQ == "Standard";
+        if (RadTranslateInpaintUltra != null) RadTranslateInpaintUltra.IsChecked = inpaintQ == "Ultra";
         RadTranslateStreamOn.IsChecked = s.TranslateStreamEnabled;
         RadTranslateStreamOff.IsChecked = !s.TranslateStreamEnabled;
 
@@ -909,6 +913,9 @@ public partial class SettingsWindow : Window
         RadTranslateMiniCopyOn.IsCheckedChanged += (_, _) => AutoSaveSettings();
         RadTranslateStreamOff.IsCheckedChanged += (_, _) => AutoSaveSettings();
         RadTranslateStreamOn.IsCheckedChanged += (_, _) => AutoSaveSettings();
+        if (RadTranslateInpaintFast != null) RadTranslateInpaintFast.IsCheckedChanged += (_, _) => AutoSaveSettings();
+        if (RadTranslateInpaintStandard != null) RadTranslateInpaintStandard.IsCheckedChanged += (_, _) => AutoSaveSettings();
+        if (RadTranslateInpaintUltra != null) RadTranslateInpaintUltra.IsCheckedChanged += (_, _) => AutoSaveSettings();
 
         // AI
         RadAiUseDefaultPromptOn.IsCheckedChanged += (_, _) => AutoSaveSettings();
@@ -1086,6 +1093,9 @@ public partial class SettingsWindow : Window
 
             if (RadTranslateImageToImage?.IsChecked == true) _settings.TranslateMode = "ImageToImage";
             else if (RadTranslateImageToText?.IsChecked == true) _settings.TranslateMode = "ImageToText";
+            if (RadTranslateInpaintFast?.IsChecked == true) _settings.TranslateInpaintQuality = "Fast";
+            else if (RadTranslateInpaintUltra?.IsChecked == true) _settings.TranslateInpaintQuality = "Ultra";
+            else if (RadTranslateInpaintStandard?.IsChecked == true) _settings.TranslateInpaintQuality = "Standard";
             if (RadTranslateStreamOn != null) _settings.TranslateStreamEnabled = RadTranslateStreamOn.IsChecked == true;
 
             if (RadTranslateMiniPosCenter?.IsChecked == true)
@@ -2116,6 +2126,8 @@ public partial class SettingsWindow : Window
             YoudaoKeyCard.IsVisible = youdaoActive;
         if (TranslateOptionsCard != null)
             TranslateOptionsCard.IsVisible = baiduActive || youdaoActive || indexActive || testActive;
+        if (PnlTranslateInpaintQuality != null)
+            PnlTranslateInpaintQuality.IsVisible = testActive;
         if (RadTranslateImageToImage != null)
         {
             RadTranslateImageToImage.IsEnabled = true;

@@ -256,6 +256,8 @@ namespace ScreenCaptureTool.Core
         public string TranslateSecondaryTargetLanguage = "en";
         /// <summary>翻译模式：ImageToText / ImageToImage（默认 ImageToText）。</summary>
         public string TranslateMode = "ImageToText";
+        /// <summary>本机背景修复精细度：Fast（极速）/ Standard（标准，默认）/ Ultra（精修）。</summary>
+        public string TranslateInpaintQuality = "Standard";
         /// <summary>图片到文本按段流式翻译，逐段展示原译文对照（默认关闭，旧配置缺键也关闭）。</summary>
         public bool TranslateStreamEnabled = false;
         /// <summary>极简翻译浮窗位置：FollowSelection（跟随鼠标，在光标右下角弹出，默认）/ CenterScreen（屏幕居中）。值名沿用旧配置不改。</summary>
@@ -1162,6 +1164,7 @@ namespace ScreenCaptureTool.Core
                 lines.Add("TranslateTargetLanguage=" + (TranslateTargetLanguage ?? "zh"));
                 lines.Add("TranslateSecondaryTargetLanguage=" + (TranslateSecondaryTargetLanguage ?? "en"));
             lines.Add("TranslateMode=" + NormalizeTranslateMode(TranslateMode));
+            lines.Add("TranslateInpaintQuality=" + NormalizeTranslateInpaintQuality(TranslateInpaintQuality));
             lines.Add("TranslateStreamEnabled=" + TranslateStreamEnabled.ToString());
             lines.Add("TranslateMiniWindowPosition=" + NormalizeTranslateMiniWindowPosition(TranslateMiniWindowPosition));
             lines.Add("TranslateMiniWindowAutoClose=" + TranslateMiniWindowAutoClose.ToString());
@@ -1439,6 +1442,7 @@ namespace ScreenCaptureTool.Core
             TranslateTargetLanguage = other.TranslateTargetLanguage;
             TranslateSecondaryTargetLanguage = other.TranslateSecondaryTargetLanguage;
             TranslateMode = NormalizeTranslateMode(other.TranslateMode);
+            TranslateInpaintQuality = NormalizeTranslateInpaintQuality(other.TranslateInpaintQuality);
             TranslateStreamEnabled = other.TranslateStreamEnabled;
             TranslateMiniWindowPosition = NormalizeTranslateMiniWindowPosition(other.TranslateMiniWindowPosition);
             TranslateMiniWindowAutoClose = other.TranslateMiniWindowAutoClose;
@@ -1833,6 +1837,7 @@ namespace ScreenCaptureTool.Core
             else if (string.Equals(key, "TranslateTargetLanguage", StringComparison.OrdinalIgnoreCase)) TranslateTargetLanguage = string.IsNullOrWhiteSpace(value) ? "zh" : value;
             else if (string.Equals(key, "TranslateSecondaryTargetLanguage", StringComparison.OrdinalIgnoreCase)) TranslateSecondaryTargetLanguage = string.IsNullOrWhiteSpace(value) ? "en" : value;
             else if (string.Equals(key, "TranslateMode", StringComparison.OrdinalIgnoreCase)) TranslateMode = NormalizeTranslateMode(value);
+            else if (string.Equals(key, "TranslateInpaintQuality", StringComparison.OrdinalIgnoreCase)) TranslateInpaintQuality = NormalizeTranslateInpaintQuality(value);
             else if (string.Equals(key, "TranslateStreamEnabled", StringComparison.OrdinalIgnoreCase))
             {
                 if (bool.TryParse(value, out bool enabled)) TranslateStreamEnabled = enabled;
@@ -2503,6 +2508,7 @@ namespace ScreenCaptureTool.Core
                 Mode = string.Equals(NormalizeTranslateMode(TranslateMode), "ImageToImage", StringComparison.OrdinalIgnoreCase)
                     ? Translation.TranslationMode.ImageToImage
                     : Translation.TranslationMode.ImageToText,
+                InpaintQuality = ParseTranslateInpaintQuality(TranslateInpaintQuality),
             };
 
             return cfg;
@@ -2545,6 +2551,24 @@ namespace ScreenCaptureTool.Core
             if (string.Equals(v, "ImageToText", StringComparison.OrdinalIgnoreCase) || string.Equals(v, "图片到文本", StringComparison.OrdinalIgnoreCase)) return "ImageToText";
             return "ImageToText";
         }
+
+        /// <summary>规范化本机背景修复精细度字符串。</summary>
+        public static string NormalizeTranslateInpaintQuality(string value)
+        {
+            if (string.IsNullOrWhiteSpace(value)) return "Standard";
+            string v = value.Trim();
+            if (string.Equals(v, "Fast", StringComparison.OrdinalIgnoreCase) || string.Equals(v, "极速", StringComparison.OrdinalIgnoreCase)) return "Fast";
+            if (string.Equals(v, "Ultra", StringComparison.OrdinalIgnoreCase) || string.Equals(v, "精修", StringComparison.OrdinalIgnoreCase)) return "Ultra";
+            return "Standard";
+        }
+
+        /// <summary>将背景修复精细度字符串解析为枚举。</summary>
+        public static Translation.InpaintQuality ParseTranslateInpaintQuality(string value) => NormalizeTranslateInpaintQuality(value) switch
+        {
+            "Fast" => Translation.InpaintQuality.Fast,
+            "Ultra" => Translation.InpaintQuality.Ultra,
+            _ => Translation.InpaintQuality.Standard,
+        };
 
         /// <summary>规范化贴图双击动作字符串（Close 关闭 / Thumbnail 折叠为缩略图 / Copy 复制图像 / None 无操作）。</summary>
         public static string NormalizeStickerDoubleClickAction(string value)

@@ -63,7 +63,8 @@ public static class LocalImageTranslation
 
                     var inpaintTask = Task.Run(() =>
                     {
-                        var sk = NeuralInpaintingService.Instance.InpaintToSkBitmap(image, grouping.FullMask, grouping.MaskBoxes, ct);
+                        var sk = NeuralInpaintingService.Instance.InpaintToSkBitmap(
+                            image, grouping.FullMask, grouping.MaskBoxes, translator.Config.InpaintQuality, ct);
                         inpaintDoneMs = timer.ElapsedMilliseconds - parallelStart;
                         return sk;
                     }, ct);
@@ -94,7 +95,7 @@ public static class LocalImageTranslation
                     using var skData = skImg.Encode(SKEncodedImageFormat.Png, 100);
                     byte[] pngBytes = skData.ToArray();
 
-                    AppLogger.Info($"[本机图片翻译·神经] 完成 尺寸={image.Width}x{image.Height} OCR行={lines.Count} 段落={grouping.Blocks.Count} 去重={uniqueBlocks.Length} 跳过={nSkipped} 解码={decodedMs}ms OCR={recognizedMs - decodedMs}ms 聚类掩膜={groupedMs - recognizedMs}ms 并行翻译={transDoneMs}ms 并行LaMa={inpaintDoneMs}ms Skia排版={renderMs}ms 总计={timer.ElapsedMilliseconds}ms");
+                    AppLogger.Info($"[本机图片翻译·神经] 完成 精度={translator.Config.InpaintQuality} 尺寸={image.Width}x{image.Height} OCR行={lines.Count} 段落={grouping.Blocks.Count} 去重={uniqueBlocks.Length} 跳过={nSkipped} 解码={decodedMs}ms OCR={recognizedMs - decodedMs}ms 聚类掩膜={groupedMs - recognizedMs}ms 并行翻译={transDoneMs}ms 并行LaMa={inpaintDoneMs}ms Skia排版={renderMs}ms 总计={timer.ElapsedMilliseconds}ms");
                     return ImageTranslationResult.Ok(pngBytes, nSrc, timer.ElapsedMilliseconds, nSkipped);
                 }
             }

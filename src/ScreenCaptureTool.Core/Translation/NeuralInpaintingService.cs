@@ -16,9 +16,11 @@ using SkiaSharp;
 namespace ScreenCaptureTool.Core.Translation;
 
 /// <summary>
-/// 离线神经网络图片修复服务（LaMa 2025jan ONNX）。
-/// 采用局部 512×512 聚类 Tile + Reflect101 边界镜像 + 掩膜羽化回贴，
-/// 仅修改文字笔画掩膜内像素，非文字区域保持 100% 原画质无损。
+/// 离线神经网络图片修复服务（LaMa 2025jan ONNX，纯 CPU 单会话）。
+/// 支持 3 档短边归一化精细度（Fast 512 / Standard 1024 / Ultra 1536），
+/// 确保同一内容图在 1× 与 4× 分辨率下耗时基本一致；
+/// 内置纯色/渐变 2D 直出、宏观 ROI 去重、1:1 Atlas 拼图打包、边界/空间校色、局部颗粒还原与严格外羽化回贴，
+/// 非文字区域 100% 保留原始高分辨率像素。
 /// </summary>
 public sealed class NeuralInpaintingService : IDisposable
 {
@@ -26,8 +28,6 @@ public sealed class NeuralInpaintingService : IDisposable
 
     public const string ModelFileName = "inpainting_lama_2025jan.onnx";
     public const int TileSize = 512;
-    private const int SingleTileMaxSpan = 768;
-    private const int MergeMaxSpan = 640;
 
     private readonly object _syncLock = new();
     private InferenceSession? _session;
@@ -122,11 +122,11 @@ public sealed class NeuralInpaintingService : IDisposable
     }
 
     /// <summary>
-    /// 对 <paramref name="fullMask"/> 标出的文字笔画区域执行局部 512×512 聚类 LaMa 修复，
+    /// 按指定 <paramref name="quality"/> 档位执行短边归一化背景修复，
     /// 返回与原图同尺寸的 <see cref="SKBitmap"/>（非掩膜区域逐像素原样保留）。
     /// </summary>
     public unsafe SKBitmap InpaintToSkBitmap(Bitmap sourceBitmap, byte[] fullMask, IReadOnlyList<Rectangle> maskBoxes,
-        CancellationToken ct = default)
+        InpaintQuality quality = InpaintQuality.Standard, CancellationToken ct = default)
     {
         if (sourceBitmap == null) throw new ArgumentNullException(nameof(sourceBitmap));
         int w = sourceBitmap.Width;
@@ -141,142 +141,160 @@ public sealed class NeuralInpaintingService : IDisposable
         var sw = Stopwatch.StartNew();
         try
         {
-            var tiles = BuildClusters(maskBoxes, w, h);
-            if (tiles.Count == 0)
+            using var nativeBgr = BitmapToBgrMat(sourceBitmap);
+            using var nativeMask = new Mat(h, w, MatType.CV_8UC1);
+            Marshal.Copy(fullMask, 0, nativeMask.Data, fullMask.Length);
+
+            // 1. 短边归一化工作画布（保证同一内容 1× 与 4× 耗时基本一致，且不压扁竖长图）
+            int workShortCap = quality switch
+            {
+                InpaintQuality.Fast => 512,
+                InpaintQuality.Ultra => 1536,
+                _ => 1024,
+            };
+            int shortSide = Math.Min(w, h);
+            double workScale = shortSide > workShortCap ? (double)workShortCap / shortSide : 1.0;
+            bool needScale = workScale < 0.999;
+
+            int workW = needScale ? Math.Max(16, (int)Math.Round(w * workScale)) : w;
+            int workH = needScale ? Math.Max(16, (int)Math.Round(h * workScale)) : h;
+
+            using var origWorkBgr = needScale ? new Mat() : nativeBgr.Clone();
+            using var workMask = needScale ? new Mat() : nativeMask.Clone();
+            if (needScale)
+            {
+                Cv2.Resize(nativeBgr, origWorkBgr, new OpenCvSharp.Size(workW, workH), 0, 0, InterpolationFlags.Area);
+                Cv2.Resize(nativeMask, workMask, new OpenCvSharp.Size(workW, workH), 0, 0, InterpolationFlags.Nearest);
+                if (workScale < 0.5)
+                {
+                    using var k3 = Cv2.GetStructuringElement(MorphShapes.Ellipse, new OpenCvSharp.Size(3, 3));
+                    Cv2.Dilate(workMask, workMask, k3);
+                }
+            }
+
+            var workBounds = new Rectangle(0, 0, workW, workH);
+            var workBoxes = new List<Rectangle>(maskBoxes.Count);
+            foreach (var raw in maskBoxes)
+            {
+                var scaled = needScale
+                    ? new Rectangle(
+                        (int)Math.Floor(raw.X * workScale),
+                        (int)Math.Floor(raw.Y * workScale),
+                        Math.Max(1, (int)Math.Ceiling(raw.Width * workScale)),
+                        Math.Max(1, (int)Math.Ceiling(raw.Height * workScale)))
+                    : raw;
+                var clipped = Rectangle.Intersect(scaled, workBounds);
+                if (clipped.Width > 0 && clipped.Height > 0)
+                    workBoxes.Add(clipped);
+            }
+            if (workBoxes.Count == 0)
                 return result;
 
-            var session = GetOrCreateSession();
+            using var workResult = origWorkBgr.Clone();
+            using var workSrc = origWorkBgr.Clone();
+            using var lamaMask = workMask.Clone();
 
-            using var srcBgr = BitmapToBgrMat(sourceBitmap);
-            using var maskMat = new Mat(h, w, MatType.CV_8UC1);
-            Marshal.Copy(fullMask, 0, maskMat.Data, fullMask.Length);
-
-            IntPtr dstPtr = result.GetPixels();
-            int dstStride = result.RowBytes;
-
-            for (int ti = 0; ti < tiles.Count; ti++)
+            // 2. Stage A：纯色/极平滑底面 2D 线性渐变直出（< 3ms，零脑补杂纹）
+            int smoothCount = 0;
+            var remainingBoxes = new List<Rectangle>(workBoxes.Count);
+            foreach (var box in workBoxes)
             {
                 ct.ThrowIfCancellationRequested();
-                var clusterObj = tiles[ti];
-                Rectangle cluster = clusterObj.Rect;
-                if (cluster.Width <= 0 || cluster.Height <= 0) continue;
+                if (TryFillSmoothBackground(workResult, workSrc, lamaMask, box))
+                    smoothCount++;
+                else
+                    remainingBoxes.Add(box);
+            }
 
-                // 计算实际推理裁剪框：≤512 时居中扩展至 512×512 获取最大上下文；>512 时等比下采样。
-                bool scaled = cluster.Width > TileSize || cluster.Height > TileSize;
-                int cropX, cropY, cropW, cropH;
-                if (!scaled)
+            // 3. Stage B：自适应多尺度 LaMa 推理（仅在仍有非纯色区域时加载/调用会话）
+            int macroCount = 0, atlasCount = 0;
+            if (remainingBoxes.Count > 0 && Cv2.CountNonZero(lamaMask) > 0)
+            {
+                var session = GetOrCreateSession();
+                if (quality == InpaintQuality.Fast || (workW <= 768 && workH <= 768))
                 {
-                    cropW = TileSize;
-                    cropH = TileSize;
-                    cropX = cluster.X + (cluster.Width - TileSize) / 2;
-                    cropY = cluster.Y + (cluster.Height - TileSize) / 2;
-                    // 若整图该维度足够 512，尽量平移回图内，减少镜像填充。
-                    if (w >= TileSize) cropX = Math.Clamp(cropX, 0, w - TileSize);
-                    if (h >= TileSize) cropY = Math.Clamp(cropY, 0, h - TileSize);
+                    ct.ThrowIfCancellationRequested();
+                    var fullRoi = new Rect(0, 0, workW, workH);
+                    using var macroOut = RunMacroPass(session, workSrc, lamaMask, fullRoi);
+                    PasteMembersOnly(workResult, macroOut, lamaMask, fullRoi, remainingBoxes);
+                    macroCount = 1;
                 }
                 else
                 {
-                    cropX = cluster.X;
-                    cropY = cluster.Y;
-                    cropW = cluster.Width;
-                    cropH = cluster.Height;
+                    (macroCount, atlasCount) = RunAdaptiveMultiScale(session, workSrc, lamaMask, workResult, remainingBoxes, ct);
                 }
+            }
 
-                // 源图区域 + Reflect101 越界填充
-                int validL = Math.Max(0, cropX);
-                int validT = Math.Max(0, cropY);
-                int validR = Math.Min(w, cropX + cropW);
-                int validB = Math.Min(h, cropY + cropH);
-                if (validR <= validL || validB <= validT) continue;
+            // 4. Stage C：按档位执行边界/空间校色与局部颗粒质感还原
+            Mat finalWork;
+            if (quality == InpaintQuality.Standard)
+            {
+                finalWork = ApplyBoundaryColorMatch(origWorkBgr, workResult, workMask, 0.85f, 14f);
+            }
+            else if (quality == InpaintQuality.Ultra)
+            {
+                using var spatial = ApplySpatialBoundaryColorMatchFast(origWorkBgr, workResult, workMask, 40.0 * workScale, 18f);
+                finalWork = ApplyLocalGrainTransferFast(origWorkBgr, spatial, workMask);
+            }
+            else
+            {
+                finalWork = workResult.Clone();
+            }
 
-                var validRect = new Rect(validL, validT, validR - validL, validB - validT);
-                int padL = validL - cropX;
-                int padT = validT - cropY;
-                int padR = (cropX + cropW) - validR;
-                int padB = (cropY + cropH) - validB;
+            using (finalWork)
+            {
+                // 5. Stage D：放大回原图分辨率 + 严格仅外羽化回贴（掩膜内部恒为 alpha=1.0，零原字回透！）
+                using var nativeOut = needScale ? new Mat() : finalWork.Clone();
+                if (needScale)
+                    Cv2.Resize(finalWork, nativeOut, new OpenCvSharp.Size(w, h), 0, 0, InterpolationFlags.Cubic);
 
-                using var srcRoi = new Mat(srcBgr, validRect);
-                using var maskRoi = new Mat(maskMat, validRect);
-                using var tileBgr = (padL > 0 || padT > 0 || padR > 0 || padB > 0)
-                    ? new Mat()
-                    : srcRoi.Clone();
-                using var tileMask = (padL > 0 || padT > 0 || padR > 0 || padB > 0)
-                    ? new Mat()
-                    : maskRoi.Clone();
-
-                if (padL > 0 || padT > 0 || padR > 0 || padB > 0)
+                int kSize = quality switch
                 {
-                    Cv2.CopyMakeBorder(srcRoi, tileBgr, padT, padB, padL, padR, BorderTypes.Reflect101);
-                    Cv2.CopyMakeBorder(maskRoi, tileMask, padT, padB, padL, padR, BorderTypes.Constant, Scalar.Black);
-                }
-
-                if (Cv2.CountNonZero(tileMask) == 0) continue;
-
-                using var inputBgr = scaled ? new Mat() : tileBgr.Clone();
-                using var inputMask = scaled ? new Mat() : tileMask.Clone();
-                if (scaled)
+                    InpaintQuality.Fast => 3,
+                    InpaintQuality.Ultra => 7,
+                    _ => 5,
+                };
+                double sigma = quality switch
                 {
-                    Cv2.Resize(tileBgr, inputBgr, new OpenCvSharp.Size(TileSize, TileSize), 0, 0, InterpolationFlags.Area);
-                    Cv2.Resize(tileMask, inputMask, new OpenCvSharp.Size(TileSize, TileSize), 0, 0, InterpolationFlags.Nearest);
-                }
-
-                using var outBgr512 = RunLamaTile(session, inputBgr, inputMask);
-                using var outBgr = scaled ? new Mat() : outBgr512.Clone();
-                if (scaled)
-                {
-                    Cv2.Resize(outBgr512, outBgr, new OpenCvSharp.Size(cropW, cropH), 0, 0, InterpolationFlags.Cubic);
-                }
-
-                // 构建本 Tile 独占归属掩膜（仅允许回贴属于当前 cluster.Members 的像素，彻底消除跨 Tile 硬接缝）
-                using var ownMask = new Mat(tileMask.Rows, tileMask.Cols, MatType.CV_8UC1, Scalar.Black);
-                foreach (var mem in clusterObj.Members)
-                {
-                    int mx0 = Math.Clamp(mem.Left - 1 - cropX, 0, ownMask.Cols - 1);
-                    int my0 = Math.Clamp(mem.Top - 1 - cropY, 0, ownMask.Rows - 1);
-                    int mx1 = Math.Clamp(mem.Right + 1 - cropX, mx0, ownMask.Cols);
-                    int my1 = Math.Clamp(mem.Bottom + 1 - cropY, my0, ownMask.Rows);
-                    if (mx1 > mx0 && my1 > my0)
-                        Cv2.Rectangle(ownMask, new Rect(mx0, my0, mx1 - mx0, my1 - my0), Scalar.White, -1);
-                }
-                Cv2.BitwiseAnd(ownMask, tileMask, ownMask);
-
-                // 轻度羽化回贴：仅对本 Tile 归属掩膜覆盖及其 1~2px 过渡边写入，非文字区域与邻 Tile 像素原样不动。
+                    InpaintQuality.Fast => 0.9,
+                    InpaintQuality.Ultra => 1.8,
+                    _ => 1.3,
+                };
                 using var featherMask = new Mat();
-                Cv2.GaussianBlur(ownMask, featherMask, new OpenCvSharp.Size(3, 3), 0.9);
+                Cv2.GaussianBlur(nativeMask, featherMask, new OpenCvSharp.Size(kSize, kSize), sigma);
 
-                byte* inpaintBase = (byte*)outBgr.DataPointer;
-                int inpaintStep = (int)outBgr.Step();
+                byte* inpaintBase = (byte*)nativeOut.DataPointer;
+                int inpaintStep = (int)nativeOut.Step();
+                byte* rawMaskBase = (byte*)nativeMask.DataPointer;
+                int rawMaskStep = (int)nativeMask.Step();
                 byte* alphaBase = (byte*)featherMask.DataPointer;
                 int alphaStep = (int)featherMask.Step();
-                byte* rawMaskBase = (byte*)ownMask.DataPointer;
-                int rawMaskStep = (int)ownMask.Step();
-                byte* outBase = (byte*)dstPtr;
+                byte* outBase = (byte*)result.GetPixels();
+                int dstStride = result.RowBytes;
 
-                for (int y = validT; y < validB; y++)
+                for (int y = 0; y < h; y++)
                 {
-                    int ty = y - cropY;
-                    byte* ipRow = inpaintBase + (long)ty * inpaintStep;
-                    byte* aRow = alphaBase + (long)ty * alphaStep;
-                    byte* rmRow = rawMaskBase + (long)ty * rawMaskStep;
+                    byte* ipRow = inpaintBase + (long)y * inpaintStep;
+                    byte* rmRow = rawMaskBase + (long)y * rawMaskStep;
+                    byte* aRow = alphaBase + (long)y * alphaStep;
                     byte* dstRow = outBase + (long)y * dstStride;
 
-                    for (int x = validL; x < validR; x++)
+                    for (int x = 0; x < w; x++)
                     {
-                        int tx = x - cropX;
-                        byte rawA = rmRow[tx];
-                        byte softA = aRow[tx];
+                        byte rawA = rmRow[x];
+                        byte softA = aRow[x];
                         if (rawA == 0 && softA == 0) continue;
 
+                        // 严格外羽化：原掩膜内部强制 100% 替换，绝不让白字/黑字透出来
                         float alpha = rawA > 127 ? 1.0f : softA / 255.0f;
                         int px = x * 4;
                         byte dstA = dstRow[px + 3];
                         if (dstA == 0) continue;
 
-                        // BGRA Premul 混合：保持原始 Alpha 不变（不破坏透明贴图边缘）
                         float inv = 1.0f - alpha;
-                        byte nb = ipRow[tx * 3 + 0];
-                        byte ng = ipRow[tx * 3 + 1];
-                        byte nr = ipRow[tx * 3 + 2];
+                        byte nb = ipRow[x * 3 + 0];
+                        byte ng = ipRow[x * 3 + 1];
+                        byte nr = ipRow[x * 3 + 2];
 
                         if (dstA < 255)
                         {
@@ -297,7 +315,7 @@ public sealed class NeuralInpaintingService : IDisposable
 
             result.NotifyPixelsChanged();
             sw.Stop();
-            AppLogger.Info($"[图片修复] 完成 尺寸={w}x{h} 文本块={maskBoxes.Count} Tile数={tiles.Count} 耗时={sw.ElapsedMilliseconds}ms");
+            AppLogger.Info($"[图片修复] 完成 档位={quality} 尺寸={w}x{h} 工作={workW}x{workH} Smooth={smoothCount} Macro={macroCount} Atlas={atlasCount} 耗时={sw.ElapsedMilliseconds}ms");
             return result;
         }
         catch
@@ -305,6 +323,669 @@ public sealed class NeuralInpaintingService : IDisposable
             result.Dispose();
             throw;
         }
+    }
+
+    private sealed record AtlasPlacement(Rectangle SrcRect, int AtlasX, int AtlasY, List<Rectangle> Members);
+
+    private (int MacroCount, int AtlasCount) RunAdaptiveMultiScale(
+        InferenceSession session, Mat workSrc, Mat lamaMask, Mat workResult, List<Rectangle> remainingBoxes, CancellationToken ct)
+    {
+        int w = workSrc.Cols, h = workSrc.Rows;
+        var bounds = new Rectangle(0, 0, w, h);
+
+        // 1. 语义空间聚类（间距 <= 20/24px）
+        var clusters = new List<(Rectangle Rect, List<Rectangle> Members)>(remainingBoxes.Count);
+        foreach (var r in remainingBoxes)
+            clusters.Add((r, new List<Rectangle> { r }));
+
+        bool merged = true;
+        while (merged && clusters.Count > 1)
+        {
+            merged = false;
+            for (int i = 0; i < clusters.Count; i++)
+            {
+                for (int j = i + 1; j < clusters.Count; j++)
+                {
+                    var expI = Rectangle.Inflate(clusters[i].Rect, 20, 24);
+                    if (expI.IntersectsWith(clusters[j].Rect))
+                    {
+                        var u = Rectangle.Union(clusters[i].Rect, clusters[j].Rect);
+                        clusters[i].Members.AddRange(clusters[j].Members);
+                        clusters[i] = (u, clusters[i].Members);
+                        clusters.RemoveAt(j);
+                        merged = true;
+                        break;
+                    }
+                }
+                if (merged) break;
+            }
+        }
+
+        // 2. 分流：巨型块走去重宏观上下文；中小块走 1:1 Atlas 拼图打包
+        var macroByRoi = new Dictionary<Rect, List<Rectangle>>();
+        var localPatches = new List<(Rectangle Crop, List<Rectangle> Members)>();
+
+        foreach (var c in clusters)
+        {
+            if (c.Rect.Width > 420 || c.Rect.Height > 160)
+            {
+                var roi = ComputeMacroRoi(c.Rect, w, h, 2.2f);
+                if (!macroByRoi.TryGetValue(roi, out var list))
+                    macroByRoi[roi] = list = new List<Rectangle>();
+                list.AddRange(c.Members);
+            }
+            else
+            {
+                const int ctxPad = 28;
+                var crop = Rectangle.Intersect(Rectangle.Inflate(c.Rect, ctxPad, ctxPad), bounds);
+                if (crop.Width <= 496 && crop.Height <= 496)
+                {
+                    localPatches.Add((crop, c.Members));
+                }
+                else
+                {
+                    var roi = ComputeMacroRoi(crop, w, h, 1.4f);
+                    if (!macroByRoi.TryGetValue(roi, out var list))
+                        macroByRoi[roi] = list = new List<Rectangle>();
+                    list.AddRange(c.Members);
+                }
+            }
+        }
+
+        int macroCount = 0;
+        foreach (var (roi, members) in macroByRoi)
+        {
+            ct.ThrowIfCancellationRequested();
+            using var outRoi = RunMacroPass(session, workSrc, lamaMask, roi);
+            PasteMembersOnly(workResult, outRoi, lamaMask, roi, members);
+            macroCount++;
+        }
+
+        // 3. Shelf-pack 分散小块进共享 512×512 Atlas 画布
+        int atlasCount = 0;
+        if (localPatches.Count > 0)
+        {
+            localPatches.Sort((a, b) => b.Crop.Height.CompareTo(a.Crop.Height));
+            const int gutter = 6;
+            var bins = new List<List<AtlasPlacement>>();
+            var curBin = new List<AtlasPlacement>();
+            int curX = 0, curY = 0, shelfH = 0;
+
+            foreach (var (crop, members) in localPatches)
+            {
+                if (curX > 0 && curX + crop.Width > TileSize)
+                {
+                    curX = 0;
+                    curY += shelfH + gutter;
+                    shelfH = 0;
+                }
+                if (curY + crop.Height > TileSize && curBin.Count > 0)
+                {
+                    bins.Add(curBin);
+                    curBin = new List<AtlasPlacement>();
+                    curX = 0; curY = 0; shelfH = 0;
+                }
+                curBin.Add(new AtlasPlacement(crop, curX, curY, members));
+                curX += crop.Width + gutter;
+                if (crop.Height > shelfH) shelfH = crop.Height;
+            }
+            if (curBin.Count > 0) bins.Add(curBin);
+
+            foreach (var bin in bins)
+            {
+                ct.ThrowIfCancellationRequested();
+                using var atlasImg = new Mat(TileSize, TileSize, MatType.CV_8UC3, new Scalar(128, 128, 128));
+                using var atlasMsk = new Mat(TileSize, TileSize, MatType.CV_8UC1, Scalar.Black);
+                foreach (var p in bin)
+                {
+                    var srcRoi = new Rect(p.SrcRect.X, p.SrcRect.Y, p.SrcRect.Width, p.SrcRect.Height);
+                    var dstRoi = new Rect(p.AtlasX, p.AtlasY, p.SrcRect.Width, p.SrcRect.Height);
+                    using (var si = new Mat(workSrc, srcRoi))
+                    using (var di = new Mat(atlasImg, dstRoi))
+                        si.CopyTo(di);
+                    using (var sm = new Mat(lamaMask, srcRoi))
+                    using (var dm = new Mat(atlasMsk, dstRoi))
+                        sm.CopyTo(dm);
+                }
+                using var out512 = RunLamaTile(session, atlasImg, atlasMsk);
+                foreach (var p in bin)
+                {
+                    var aRoi = new Rect(p.AtlasX, p.AtlasY, p.SrcRect.Width, p.SrcRect.Height);
+                    var sRoi = new Rect(p.SrcRect.X, p.SrcRect.Y, p.SrcRect.Width, p.SrcRect.Height);
+                    using var patchOut = new Mat(out512, aRoi);
+                    PasteMembersOnly(workResult, patchOut, lamaMask, sRoi, p.Members);
+                }
+                atlasCount++;
+            }
+        }
+
+        return (macroCount, atlasCount);
+    }
+
+    private static Rect ComputeMacroRoi(Rectangle rect, int w, int h, float factor)
+    {
+        int span = (int)(Math.Max(rect.Width, rect.Height) * factor);
+        if (span >= Math.Min(w, h) * 0.75f)
+            return new Rect(0, 0, w, h);
+        int cx = rect.X + rect.Width / 2;
+        int cy = rect.Y + rect.Height / 2;
+        int x0 = Math.Clamp(cx - span / 2, 0, Math.Max(0, w - span));
+        int y0 = Math.Clamp(cy - span / 2, 0, Math.Max(0, h - span));
+        return new Rect(x0, y0, Math.Min(span, w - x0), Math.Min(span, h - y0));
+    }
+
+    private Mat RunMacroPass(InferenceSession session, Mat workSrc, Mat lamaMask, Rect roi)
+    {
+        using var srcRoi = new Mat(workSrc, roi);
+        using var mskRoi = new Mat(lamaMask, roi);
+        float scale = (float)TileSize / Math.Max(roi.Width, roi.Height);
+
+        using var img512 = new Mat();
+        using var msk512 = new Mat();
+        Cv2.Resize(srcRoi, img512, new OpenCvSharp.Size(TileSize, TileSize), 0, 0, InterpolationFlags.Area);
+        Cv2.Resize(mskRoi, msk512, new OpenCvSharp.Size(TileSize, TileSize), 0, 0, InterpolationFlags.Nearest);
+        if (scale < 0.5f)
+        {
+            using var k3 = Cv2.GetStructuringElement(MorphShapes.Ellipse, new OpenCvSharp.Size(3, 3));
+            Cv2.Dilate(msk512, msk512, k3);
+        }
+        using var out512 = RunLamaTile(session, img512, msk512);
+        var outFull = new Mat();
+        Cv2.Resize(out512, outFull, new OpenCvSharp.Size(roi.Width, roi.Height), 0, 0, InterpolationFlags.Cubic);
+        return outFull;
+    }
+
+    private static unsafe void PasteMembersOnly(Mat dstBgr, Mat srcRoiOut, Mat fullMask, Rect roi, List<Rectangle> members)
+    {
+        using var own = new Mat(roi.Height, roi.Width, MatType.CV_8UC1, Scalar.Black);
+        foreach (var m in members)
+        {
+            int mx0 = Math.Clamp(m.Left - 1 - roi.X, 0, roi.Width - 1);
+            int my0 = Math.Clamp(m.Top - 1 - roi.Y, 0, roi.Height - 1);
+            int mx1 = Math.Clamp(m.Right + 1 - roi.X, mx0, roi.Width);
+            int my1 = Math.Clamp(m.Bottom + 1 - roi.Y, my0, roi.Height);
+            if (mx1 > mx0 && my1 > my0)
+                Cv2.Rectangle(own, new Rect(mx0, my0, mx1 - mx0, my1 - my0), Scalar.White, -1);
+        }
+        using var mskRoi = new Mat(fullMask, roi);
+        Cv2.BitwiseAnd(own, mskRoi, own);
+
+        byte* pOut = (byte*)srcRoiOut.DataPointer;
+        int outStep = (int)srcRoiOut.Step();
+        byte* pOwn = (byte*)own.DataPointer;
+        int ownStep = (int)own.Step();
+        byte* pDst = (byte*)dstBgr.DataPointer;
+        int dstStep = (int)dstBgr.Step();
+
+        for (int y = 0; y < roi.Height; y++)
+        {
+            byte* oRow = pOut + (long)y * outStep;
+            byte* mRow = pOwn + (long)y * ownStep;
+            byte* dRow = pDst + (long)(roi.Y + y) * dstStep;
+            for (int x = 0; x < roi.Width; x++)
+            {
+                if (mRow[x] == 0) continue;
+                int dx = (roi.X + x) * 3;
+                dRow[dx + 0] = oRow[x * 3 + 0];
+                dRow[dx + 1] = oRow[x * 3 + 1];
+                dRow[dx + 2] = oRow[x * 3 + 2];
+            }
+        }
+    }
+
+    private static unsafe bool TryFillSmoothBackground(Mat dstBgr, Mat workSrc, Mat lamaMask, Rectangle box)
+    {
+        int w = workSrc.Cols, h = workSrc.Rows;
+        byte* pSrc = (byte*)workSrc.DataPointer;
+        int sStep = (int)workSrc.Step();
+        byte* pMsk = (byte*)lamaMask.DataPointer;
+        int mStep = (int)lamaMask.Step();
+        byte* pDst = (byte*)dstBgr.DataPointer;
+        int dStep = (int)dstBgr.Step();
+
+        var pts = new List<(int x, int y, byte b, byte g, byte r)>(256);
+        int maskCount = 0;
+
+        void SampleMargin(int pad, out int sx0, out int sy0, out int sx1, out int sy1)
+        {
+            pts.Clear();
+            maskCount = 0;
+            sx0 = Math.Max(0, box.Left - pad);
+            sy0 = Math.Max(0, box.Top - pad);
+            sx1 = Math.Min(w, box.Right + pad);
+            sy1 = Math.Min(h, box.Bottom + pad);
+            for (int y = sy0; y < sy1; y++)
+            {
+                for (int x = sx0; x < sx1; x++)
+                {
+                    if (pMsk[y * mStep + x] != 0)
+                    {
+                        maskCount++;
+                    }
+                    else
+                    {
+                        int px = y * sStep + x * 3;
+                        pts.Add((x, y, pSrc[px + 0], pSrc[px + 1], pSrc[px + 2]));
+                    }
+                }
+            }
+        }
+
+        // 先按紧贴 1px 采样（避免细边框胶囊如 TORONTO 越界采到外部背景）；不足 40 像素再放宽至 3px
+        SampleMargin(1, out int x0, out int y0, out int x1, out int y1);
+        if (pts.Count < 40)
+            SampleMargin(3, out x0, out y0, out x1, out y1);
+
+        if (pts.Count < 40 || maskCount == 0) return false;
+
+        double mB = 0, mG = 0, mR = 0;
+        foreach (var p in pts) { mB += p.b; mG += p.g; mR += p.r; }
+        mB /= pts.Count; mG /= pts.Count; mR /= pts.Count;
+
+        double vB = 0, vG = 0, vR = 0;
+        foreach (var p in pts)
+        {
+            vB += (p.b - mB) * (p.b - mB);
+            vG += (p.g - mG) * (p.g - mG);
+            vR += (p.r - mR) * (p.r - mR);
+        }
+        float maxStd = MathF.Max(
+            MathF.Sqrt((float)(vB / pts.Count)),
+            MathF.Max(MathF.Sqrt((float)(vG / pts.Count)), MathF.Sqrt((float)(vR / pts.Count))));
+        if (maxStd > 7.5f) return false;
+
+        float cx = (x0 + x1) * 0.5f, cy = (y0 + y1) * 0.5f;
+        float[] cA = new float[3], cB = new float[3], cD = new float[3];
+        if (maxStd <= 2.5f)
+        {
+            cD[0] = (float)mB; cD[1] = (float)mG; cD[2] = (float)mR;
+        }
+        else
+        {
+            double sXX = 0, sYY = 0, sXY = 0, sX = 0, sY = 0;
+            double[] sVal = new double[3], sXVal = new double[3], sYVal = new double[3];
+            foreach (var p in pts)
+            {
+                double dx = p.x - cx, dy = p.y - cy;
+                sXX += dx * dx; sYY += dy * dy; sXY += dx * dy; sX += dx; sY += dy;
+                sVal[0] += p.b; sXVal[0] += dx * p.b; sYVal[0] += dy * p.b;
+                sVal[1] += p.g; sXVal[1] += dx * p.g; sYVal[1] += dy * p.g;
+                sVal[2] += p.r; sXVal[2] += dx * p.r; sYVal[2] += dy * p.r;
+            }
+            double n = pts.Count;
+            for (int ch = 0; ch < 3; ch++)
+            {
+                if (Solve3x3(sXX, sXY, sX, sXY, sYY, sY, sX, sY, n, sXVal[ch], sYVal[ch], sVal[ch], out double a, out double b, out double d))
+                { cA[ch] = (float)a; cB[ch] = (float)b; cD[ch] = (float)d; }
+                else
+                { cA[ch] = 0f; cB[ch] = 0f; cD[ch] = (float)(sVal[ch] / n); }
+            }
+        }
+
+        for (int y = box.Top; y < box.Bottom; y++)
+        {
+            for (int x = box.Left; x < box.Right; x++)
+            {
+                if (pMsk[y * mStep + x] == 0) continue;
+                float dx = x - cx, dy = y - cy;
+                byte nb = (byte)Math.Clamp(cA[0] * dx + cB[0] * dy + cD[0], 0f, 255f);
+                byte ng = (byte)Math.Clamp(cA[1] * dx + cB[1] * dy + cD[1], 0f, 255f);
+                byte nr = (byte)Math.Clamp(cA[2] * dx + cB[2] * dy + cD[2], 0f, 255f);
+                int px = y * dStep + x * 3;
+                pDst[px + 0] = nb; pDst[px + 1] = ng; pDst[px + 2] = nr;
+                int sx = y * sStep + x * 3;
+                pSrc[sx + 0] = nb; pSrc[sx + 1] = ng; pSrc[sx + 2] = nr;
+                pMsk[y * mStep + x] = 0;
+            }
+        }
+        return true;
+    }
+
+    private static bool Solve3x3(
+        double a00, double a01, double a02,
+        double a10, double a11, double a12,
+        double a20, double a21, double a22,
+        double b0, double b1, double b2,
+        out double x0, out double x1, out double x2)
+    {
+        double det = a00 * (a11 * a22 - a12 * a21) - a01 * (a10 * a22 - a12 * a20) + a02 * (a10 * a21 - a11 * a20);
+        if (Math.Abs(det) < 1e-6) { x0 = x1 = x2 = 0; return false; }
+        double inv = 1.0 / det;
+        x0 = (b0 * (a11 * a22 - a12 * a21) - a01 * (b1 * a22 - a12 * b2) + a02 * (b1 * a21 - a11 * b2)) * inv;
+        x1 = (a00 * (b1 * a22 - a12 * b2) - b0 * (a10 * a22 - a12 * a20) + a02 * (a10 * b2 - b1 * a20)) * inv;
+        x2 = (a00 * (a11 * b2 - b1 * a21) - a01 * (a10 * b2 - b1 * a20) + b0 * (a10 * a21 - a11 * a20)) * inv;
+        return true;
+    }
+
+    private static unsafe Mat ApplyBoundaryColorMatch(Mat origBgr, Mat repairedBgr, Mat mask, float damping, float maxShift)
+    {
+        int w = origBgr.Cols, h = origBgr.Rows;
+        var adjusted = repairedBgr.Clone();
+        using var labels = new Mat();
+        using var stats = new Mat();
+        using var centroids = new Mat();
+        int numLabels = Cv2.ConnectedComponentsWithStats(mask, labels, stats, centroids, PixelConnectivity.Connectivity8);
+        if (numLabels <= 1) return adjusted;
+
+        using var kIn = Cv2.GetStructuringElement(MorphShapes.Ellipse, new OpenCvSharp.Size(5, 5));
+        using var kOut = Cv2.GetStructuringElement(MorphShapes.Ellipse, new OpenCvSharp.Size(7, 7));
+        byte* pOrig = (byte*)origBgr.DataPointer;
+        int oStep = (int)origBgr.Step();
+        byte* pRep = (byte*)repairedBgr.DataPointer;
+        int rStep = (int)repairedBgr.Step();
+        byte* pAdj = (byte*)adjusted.DataPointer;
+        int aStep = (int)adjusted.Step();
+        int* pLbl = (int*)labels.DataPointer;
+        int lStep = (int)(labels.Step() / sizeof(int));
+        byte* pMsk = (byte*)mask.DataPointer;
+        int mStep = (int)mask.Step();
+
+        for (int id = 1; id < numLabels; id++)
+        {
+            int bx = stats.At<int>(id, (int)ConnectedComponentsTypes.Left);
+            int by = stats.At<int>(id, (int)ConnectedComponentsTypes.Top);
+            int bw = stats.At<int>(id, (int)ConnectedComponentsTypes.Width);
+            int bh = stats.At<int>(id, (int)ConnectedComponentsTypes.Height);
+            int x0 = Math.Max(0, bx - 5), y0 = Math.Max(0, by - 5);
+            int x1 = Math.Min(w, bx + bw + 5), y1 = Math.Min(h, by + bh + 5);
+            int rw = x1 - x0, rh = y1 - y0;
+
+            using var comp = new Mat(rh, rw, MatType.CV_8UC1, Scalar.Black);
+            byte* pComp = (byte*)comp.DataPointer;
+            int cStep = (int)comp.Step();
+            for (int y = 0; y < rh; y++)
+                for (int x = 0; x < rw; x++)
+                    if (pLbl[(y0 + y) * lStep + (x0 + x)] == id) pComp[y * cStep + x] = 255;
+
+            using var eroded = new Mat();
+            Cv2.Erode(comp, eroded, kIn);
+            using var dilated = new Mat();
+            Cv2.Dilate(comp, dilated, kOut);
+            byte* pEro = (byte*)eroded.DataPointer;
+            int eStep = (int)eroded.Step();
+            byte* pDil = (byte*)dilated.DataPointer;
+            int dStep = (int)dilated.Step();
+
+            double sOB = 0, sOG = 0, sOR = 0; int cO = 0;
+            double sRB = 0, sRG = 0, sRR = 0; int cR = 0;
+            for (int y = 0; y < rh; y++)
+            {
+                int gy = y0 + y;
+                for (int x = 0; x < rw; x++)
+                {
+                    int gx = x0 + x;
+                    byte cv = pComp[y * cStep + x];
+                    if (cv != 0 && pEro[y * eStep + x] == 0)
+                    {
+                        int px = gy * rStep + gx * 3;
+                        sRB += pRep[px]; sRG += pRep[px + 1]; sRR += pRep[px + 2]; cR++;
+                    }
+                    else if (cv == 0 && pDil[y * dStep + x] != 0 && pMsk[gy * mStep + gx] == 0)
+                    {
+                        int px = gy * oStep + gx * 3;
+                        sOB += pOrig[px]; sOG += pOrig[px + 1]; sOR += pOrig[px + 2]; cO++;
+                    }
+                }
+            }
+            if (cO < 6 || cR < 6) continue;
+            float dB = Math.Clamp((float)(sOB / cO - sRB / cR) * damping, -maxShift, maxShift);
+            float dG = Math.Clamp((float)(sOG / cO - sRG / cR) * damping, -maxShift, maxShift);
+            float dR = Math.Clamp((float)(sOR / cO - sRR / cR) * damping, -maxShift, maxShift);
+            for (int y = 0; y < rh; y++)
+            {
+                int gy = y0 + y;
+                for (int x = 0; x < rw; x++)
+                {
+                    if (pComp[y * cStep + x] == 0) continue;
+                    int px = gy * aStep + (x0 + x) * 3;
+                    pAdj[px + 0] = (byte)Math.Clamp(pAdj[px + 0] + dB, 0f, 255f);
+                    pAdj[px + 1] = (byte)Math.Clamp(pAdj[px + 1] + dG, 0f, 255f);
+                    pAdj[px + 2] = (byte)Math.Clamp(pAdj[px + 2] + dR, 0f, 255f);
+                }
+            }
+        }
+        return adjusted;
+    }
+
+    private static unsafe Mat ApplySpatialBoundaryColorMatchFast(Mat origBgr, Mat repairedBgr, Mat mask, double sigma, float maxShift)
+    {
+        int w = origBgr.Cols, h = origBgr.Rows;
+        double safeSigma = Math.Max(4.0, sigma);
+        using var kOut = Cv2.GetStructuringElement(MorphShapes.Ellipse, new OpenCvSharp.Size(7, 7));
+        using var outerDil = new Mat();
+        Cv2.Dilate(mask, outerDil, kOut);
+
+        using var repBlur = new Mat();
+        Cv2.GaussianBlur(repairedBgr, repBlur, new OpenCvSharp.Size(5, 5), 1.5);
+
+        using var delta = new Mat(h, w, MatType.CV_32FC3, Scalar.All(0));
+        using var weight = new Mat(h, w, MatType.CV_32FC1, Scalar.All(0));
+
+        byte* pM = (byte*)mask.DataPointer;
+        int mS = (int)mask.Step();
+        byte* pO = (byte*)outerDil.DataPointer;
+        int oDS = (int)outerDil.Step();
+        byte* pOrig = (byte*)origBgr.DataPointer;
+        int origS = (int)origBgr.Step();
+        byte* pRepB = (byte*)repBlur.DataPointer;
+        int repS = (int)repBlur.Step();
+        float* pD = (float*)delta.DataPointer;
+        int dS = (int)(delta.Step() / sizeof(float));
+        float* pW = (float*)weight.DataPointer;
+        int wS = (int)(weight.Step() / sizeof(float));
+
+        for (int y = 0; y < h; y++)
+        {
+            for (int x = 0; x < w; x++)
+            {
+                if (pM[y * mS + x] == 0 && pO[y * oDS + x] != 0)
+                {
+                    int px = y * origS + x * 3;
+                    int rx = y * repS + x * 3;
+                    pD[y * dS + x * 3 + 0] = Math.Clamp(pOrig[px + 0] - pRepB[rx + 0], -maxShift, maxShift);
+                    pD[y * dS + x * 3 + 1] = Math.Clamp(pOrig[px + 1] - pRepB[rx + 1], -maxShift, maxShift);
+                    pD[y * dS + x * 3 + 2] = Math.Clamp(pOrig[px + 2] - pRepB[rx + 2], -maxShift, maxShift);
+                    pW[y * wS + x] = 1.0f;
+                }
+            }
+        }
+
+        Mat shiftFull;
+        if (Math.Max(w, h) > 640)
+        {
+            const double scale = 0.25;
+            int sw = Math.Max(16, (int)Math.Round(w * scale));
+            int sh = Math.Max(16, (int)Math.Round(h * scale));
+            using var dSmall = new Mat();
+            using var wSmall = new Mat();
+            Cv2.Resize(delta, dSmall, new OpenCvSharp.Size(sw, sh), 0, 0, InterpolationFlags.Area);
+            Cv2.Resize(weight, wSmall, new OpenCvSharp.Size(sw, sh), 0, 0, InterpolationFlags.Area);
+            using var num = new Mat();
+            using var den = new Mat();
+            Cv2.GaussianBlur(dSmall, num, new OpenCvSharp.Size(0, 0), Math.Max(1.0, safeSigma * scale));
+            Cv2.GaussianBlur(wSmall, den, new OpenCvSharp.Size(0, 0), Math.Max(1.0, safeSigma * scale));
+
+            using var shiftSmall = new Mat(sh, sw, MatType.CV_32FC3, Scalar.All(0));
+            float* pn = (float*)num.DataPointer;
+            int ns = (int)(num.Step() / sizeof(float));
+            float* pd = (float*)den.DataPointer;
+            int ds = (int)(den.Step() / sizeof(float));
+            float* ps = (float*)shiftSmall.DataPointer;
+            int ss = (int)(shiftSmall.Step() / sizeof(float));
+            for (int y = 0; y < sh; y++)
+            {
+                for (int x = 0; x < sw; x++)
+                {
+                    float dw = pd[y * ds + x];
+                    if (dw < 1e-5f) continue;
+                    float inv = 0.88f / dw;
+                    ps[y * ss + x * 3 + 0] = Math.Clamp(pn[y * ns + x * 3 + 0] * inv, -maxShift, maxShift);
+                    ps[y * ss + x * 3 + 1] = Math.Clamp(pn[y * ns + x * 3 + 1] * inv, -maxShift, maxShift);
+                    ps[y * ss + x * 3 + 2] = Math.Clamp(pn[y * ns + x * 3 + 2] * inv, -maxShift, maxShift);
+                }
+            }
+            shiftFull = new Mat();
+            Cv2.Resize(shiftSmall, shiftFull, new OpenCvSharp.Size(w, h), 0, 0, InterpolationFlags.Linear);
+        }
+        else
+        {
+            using var num = new Mat();
+            using var den = new Mat();
+            Cv2.GaussianBlur(delta, num, new OpenCvSharp.Size(0, 0), safeSigma);
+            Cv2.GaussianBlur(weight, den, new OpenCvSharp.Size(0, 0), safeSigma);
+            shiftFull = new Mat(h, w, MatType.CV_32FC3, Scalar.All(0));
+            float* pn = (float*)num.DataPointer;
+            int ns = (int)(num.Step() / sizeof(float));
+            float* pd = (float*)den.DataPointer;
+            int ds = (int)(den.Step() / sizeof(float));
+            float* ps = (float*)shiftFull.DataPointer;
+            int ss = (int)(shiftFull.Step() / sizeof(float));
+            for (int y = 0; y < h; y++)
+            {
+                for (int x = 0; x < w; x++)
+                {
+                    float dw = pd[y * ds + x];
+                    if (dw < 1e-4f) continue;
+                    float inv = 0.88f / dw;
+                    ps[y * ss + x * 3 + 0] = Math.Clamp(pn[y * ns + x * 3 + 0] * inv, -maxShift, maxShift);
+                    ps[y * ss + x * 3 + 1] = Math.Clamp(pn[y * ns + x * 3 + 1] * inv, -maxShift, maxShift);
+                    ps[y * ss + x * 3 + 2] = Math.Clamp(pn[y * ns + x * 3 + 2] * inv, -maxShift, maxShift);
+                }
+            }
+        }
+
+        using (shiftFull)
+        {
+            var adjusted = repairedBgr.Clone();
+            byte* pAdj = (byte*)adjusted.DataPointer;
+            int aS = (int)adjusted.Step();
+            float* pSh = (float*)shiftFull.DataPointer;
+            int shS = (int)(shiftFull.Step() / sizeof(float));
+            for (int y = 0; y < h; y++)
+            {
+                for (int x = 0; x < w; x++)
+                {
+                    if (pM[y * mS + x] == 0) continue;
+                    int px = y * aS + x * 3;
+                    pAdj[px + 0] = (byte)Math.Clamp(pAdj[px + 0] + pSh[y * shS + x * 3 + 0], 0f, 255f);
+                    pAdj[px + 1] = (byte)Math.Clamp(pAdj[px + 1] + pSh[y * shS + x * 3 + 1], 0f, 255f);
+                    pAdj[px + 2] = (byte)Math.Clamp(pAdj[px + 2] + pSh[y * shS + x * 3 + 2], 0f, 255f);
+                }
+            }
+            return adjusted;
+        }
+    }
+
+    private static unsafe Mat ApplyLocalGrainTransferFast(Mat origBgr, Mat repairedBgr, Mat mask)
+    {
+        int w = origBgr.Cols, h = origBgr.Rows;
+        var outBgr = repairedBgr.Clone();
+
+        using var labels = new Mat();
+        using var stats = new Mat();
+        using var centroids = new Mat();
+        int numLabels = Cv2.ConnectedComponentsWithStats(mask, labels, stats, centroids, PixelConnectivity.Connectivity8);
+        if (numLabels <= 1) return outBgr;
+
+        using var kRing = Cv2.GetStructuringElement(MorphShapes.Ellipse, new OpenCvSharp.Size(49, 49));
+        int* pLbl = (int*)labels.DataPointer;
+        int lStep = (int)(labels.Step() / sizeof(int));
+        byte* pMsk = (byte*)mask.DataPointer;
+        int mStep = (int)mask.Step();
+        byte* pOut = (byte*)outBgr.DataPointer;
+        int outStep = (int)outBgr.Step();
+
+        uint rngState = 0x13572468u;
+        static float NextUniform(ref uint s)
+        {
+            s ^= s << 13;
+            s ^= s >> 17;
+            s ^= s << 5;
+            return (s & 0x00FFFFFFu) * (1f / 16777216f);
+        }
+
+        for (int id = 1; id < numLabels; id++)
+        {
+            int bx = stats.At<int>(id, (int)ConnectedComponentsTypes.Left);
+            int by = stats.At<int>(id, (int)ConnectedComponentsTypes.Top);
+            int bw = stats.At<int>(id, (int)ConnectedComponentsTypes.Width);
+            int bh = stats.At<int>(id, (int)ConnectedComponentsTypes.Height);
+            int x0 = Math.Max(0, bx - 26), y0 = Math.Max(0, by - 26);
+            int x1 = Math.Min(w, bx + bw + 26), y1 = Math.Min(h, by + bh + 26);
+            int rw = x1 - x0, rh = y1 - y0;
+            var roi = new Rect(x0, y0, rw, rh);
+
+            using var origRoi = new Mat(origBgr, roi);
+            using var repRoi = new Mat(repairedBgr, roi);
+            using var origBlur = new Mat();
+            Cv2.GaussianBlur(origRoi, origBlur, new OpenCvSharp.Size(3, 3), 0.8);
+            using var repBlur = new Mat();
+            Cv2.GaussianBlur(repRoi, repBlur, new OpenCvSharp.Size(3, 3), 0.8);
+
+            using var comp = new Mat(rh, rw, MatType.CV_8UC1, Scalar.Black);
+            byte* pComp = (byte*)comp.DataPointer;
+            int cStep = (int)comp.Step();
+            for (int y = 0; y < rh; y++)
+                for (int x = 0; x < rw; x++)
+                    if (pLbl[(y0 + y) * lStep + (x0 + x)] == id) pComp[y * cStep + x] = 255;
+
+            using var dil = new Mat();
+            Cv2.Dilate(comp, dil, kRing);
+            byte* pDil = (byte*)dil.DataPointer;
+            int dStep = (int)dil.Step();
+
+            byte* pO = (byte*)origRoi.DataPointer;
+            byte* pOB = (byte*)origBlur.DataPointer;
+            int oS = (int)origRoi.Step();
+            int oBS = (int)origBlur.Step();
+            byte* pR = (byte*)repRoi.DataPointer;
+            byte* pRB = (byte*)repBlur.DataPointer;
+            int rS = (int)repRoi.Step();
+            int rBS = (int)repBlur.Step();
+
+            double oS1 = 0, oS2 = 0; int oCnt = 0;
+            double rS1 = 0, rS2 = 0; int rCnt = 0;
+            for (int y = 0; y < rh; y++)
+            {
+                int gy = y0 + y;
+                for (int x = 0; x < rw; x++)
+                {
+                    int gx = x0 + x;
+                    if (pComp[y * cStep + x] != 0)
+                    {
+                        int px = y * rS + x * 3, bxP = y * rBS + x * 3;
+                        double l = 0.299 * (pR[px + 2] - pRB[bxP + 2]) + 0.587 * (pR[px + 1] - pRB[bxP + 1]) + 0.114 * (pR[px] - pRB[bxP]);
+                        rS1 += l; rS2 += l * l; rCnt++;
+                    }
+                    else if (pDil[y * dStep + x] != 0 && pMsk[gy * mStep + gx] == 0)
+                    {
+                        int px = y * oS + x * 3, bxP = y * oBS + x * 3;
+                        double l = 0.299 * (pO[px + 2] - pOB[bxP + 2]) + 0.587 * (pO[px + 1] - pOB[bxP + 1]) + 0.114 * (pO[px] - pOB[bxP]);
+                        oS1 += l; oS2 += l * l; oCnt++;
+                    }
+                }
+            }
+            if (oCnt < 40 || rCnt < 16) continue;
+            float oStd = MathF.Sqrt(MathF.Max(0f, (float)(oS2 / oCnt - (oS1 / oCnt) * (oS1 / oCnt))));
+            float rStd = MathF.Sqrt(MathF.Max(0f, (float)(rS2 / rCnt - (rS1 / rCnt) * (rS1 / rCnt))));
+            if (oStd <= 1.2f || rStd >= oStd * 0.85f) continue;
+
+            float addStd = MathF.Min(oStd - rStd, 5.5f);
+            for (int y = 0; y < rh; y++)
+            {
+                int gy = y0 + y;
+                for (int x = 0; x < rw; x++)
+                {
+                    if (pComp[y * cStep + x] == 0) continue;
+                    float z = (NextUniform(ref rngState) + NextUniform(ref rngState) + NextUniform(ref rngState) - 1.5f) * 2.0f * addStd;
+                    int px = gy * outStep + (x0 + x) * 3;
+                    pOut[px + 0] = (byte)Math.Clamp(pOut[px + 0] + z, 0f, 255f);
+                    pOut[px + 1] = (byte)Math.Clamp(pOut[px + 1] + z, 0f, 255f);
+                    pOut[px + 2] = (byte)Math.Clamp(pOut[px + 2] + z, 0f, 255f);
+                }
+            }
+        }
+        return outBgr;
     }
 
     private unsafe Mat RunLamaTile(InferenceSession session, Mat bgr512, Mat mask512)
@@ -367,81 +1048,6 @@ public sealed class NeuralInpaintingService : IDisposable
         }
 
         return outBgr;
-    }
-
-    private sealed class TileCluster
-    {
-        public Rectangle Rect;
-        public List<Rectangle> Members = new();
-    }
-
-    private static List<TileCluster> BuildClusters(IReadOnlyList<Rectangle> maskBoxes, int imgW, int imgH)
-    {
-        var bounds = new Rectangle(0, 0, imgW, imgH);
-        var validMembers = new List<Rectangle>(maskBoxes.Count);
-        Rectangle allUnion = Rectangle.Empty;
-
-        foreach (var raw in maskBoxes)
-        {
-            var r = Rectangle.Intersect(raw, bounds);
-            if (r.Width <= 0 || r.Height <= 0) continue;
-            validMembers.Add(r);
-            allUnion = allUnion.IsEmpty ? r : Rectangle.Union(allUnion, r);
-        }
-
-        if (validMembers.Count == 0)
-            return new List<TileCluster>();
-
-        // 整体文字跨度 <= 768px 时合并为单个 Tile 一次推理，彻底消除跨 Tile 硬接缝并显著提速
-        var globalRect = Rectangle.Intersect(Rectangle.Inflate(allUnion, 48, 48), bounds);
-        if (globalRect.Width <= SingleTileMaxSpan && globalRect.Height <= SingleTileMaxSpan)
-        {
-            var singleRect = (imgW <= SingleTileMaxSpan && imgH <= SingleTileMaxSpan) ? bounds : globalRect;
-            return new List<TileCluster> { new() { Rect = singleRect, Members = validMembers } };
-        }
-
-        var clusters = new List<TileCluster>(validMembers.Count);
-        foreach (var r in validMembers)
-        {
-            int pad = Math.Clamp(Math.Max(r.Width, r.Height) / 3, 24, 56);
-            var padded = Rectangle.Intersect(Rectangle.Inflate(r, pad, pad), bounds);
-            if (padded.Width <= 0 || padded.Height <= 0) continue;
-            clusters.Add(new TileCluster { Rect = padded, Members = new List<Rectangle> { r } });
-        }
-
-        // 空间最佳拟合合并：每轮挑选合并后包围盒仍可放入 MergeMaxSpan 且面积最小的一对。
-        while (clusters.Count > 1)
-        {
-            int bestI = -1, bestJ = -1;
-            long bestArea = long.MaxValue;
-            Rectangle bestUnion = Rectangle.Empty;
-
-            for (int i = 0; i < clusters.Count; i++)
-            {
-                for (int j = i + 1; j < clusters.Count; j++)
-                {
-                    var u = Rectangle.Union(clusters[i].Rect, clusters[j].Rect);
-                    if (u.Width <= MergeMaxSpan && u.Height <= MergeMaxSpan)
-                    {
-                        long area = (long)u.Width * u.Height;
-                        if (area < bestArea)
-                        {
-                            bestArea = area;
-                            bestI = i;
-                            bestJ = j;
-                            bestUnion = u;
-                        }
-                    }
-                }
-            }
-
-            if (bestI < 0) break;
-            clusters[bestI].Rect = bestUnion;
-            clusters[bestI].Members.AddRange(clusters[bestJ].Members);
-            clusters.RemoveAt(bestJ);
-        }
-
-        return clusters;
     }
 
     private static unsafe SKBitmap BitmapToPremulSkBitmap(Bitmap src)

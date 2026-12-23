@@ -238,10 +238,9 @@ public static class TextBlockGrouper
     {
         int dilateR = lineThickness <= 11.5f
             ? 2
-            : Math.Clamp((int)MathF.Round(lineThickness * 0.22f), 3, 8);
+            : Math.Clamp((int)MathF.Round(lineThickness * 0.18f), 3, 14);
         int extR = lineThickness >= 24f ? Math.Clamp((int)MathF.Round(lineThickness * 0.18f), 4, 14) : 0;
-        int ringPad = Math.Clamp((int)MathF.Round(lineThickness * 0.2f), 3, 8);
-        int margin = Math.Max(ringPad + dilateR + 2, extR + dilateR + 2);
+        int margin = Math.Max(dilateR + 6, extR + dilateR + 2);
 
         int rx0 = Math.Max(0, (int)MathF.Floor(bounds.Left) - margin);
         int ry0 = Math.Max(0, (int)MathF.Floor(bounds.Top) - margin);
@@ -270,44 +269,48 @@ public static class TextBlockGrouper
             Cv2.Rectangle(polyMask, new Rect(bx0, by0, bx1 - bx0, by1 - by0), Scalar.White, -1);
         }
 
-        // 外扩允许掩膜区（绝不越出多边形 + dilateR + 2）
-        using var polyGuard = new Mat();
-        using var guardKernel = Cv2.GetStructuringElement(MorphShapes.Ellipse, new OpenCvSharp.Size(dilateR * 2 + 3, dilateR * 2 + 3));
-        Cv2.Dilate(polyMask, polyGuard, guardKernel);
-
-        // 采样环（poly 外扩 ringPad 且不在 poly 内）
+        // 紧贴多边形外缘 2px 采样ring，防止越过细胶囊边框（如 TORONTO）采到相反背景色
         using var ringOuter = new Mat();
-        using var ringKernel = Cv2.GetStructuringElement(MorphShapes.Ellipse, new OpenCvSharp.Size(ringPad * 2 + 1, ringPad * 2 + 1));
+        using var ringKernel = Cv2.GetStructuringElement(MorphShapes.Ellipse, new OpenCvSharp.Size(5, 5));
         Cv2.Dilate(polyMask, ringOuter, ringKernel);
 
-        var bgR = new List<int>(128);
-        var bgG = new List<int>(128);
-        var bgB = new List<int>(128);
         byte* pPoly = (byte*)polyMask.DataPointer;
         int polyStep = (int)polyMask.Step();
         byte* pRing = (byte*)ringOuter.DataPointer;
         int ringStep = (int)ringOuter.Step();
 
-        for (int y = 0; y < rh; y++)
+        var (outR, outG, outB, outStd) = SampleRingMedianAndStd(pixels, width, rx0, ry0, rw, rh, pPoly, polyStep, pRing, ringStep, innerRim: false);
+        float medBgR = outR, medBgG = outG, medBgB = outB;
+        bool usedPillSafeRim = false;
+
+        // 若外缘方差过大（紧贴高对比边框/胶囊），回退到多边形 2px 内缘采样
+        if (outStd > 35f)
         {
-            int py = (ry0 + y) * width;
-            byte* mRow = pPoly + y * polyStep;
-            byte* rRow = pRing + y * ringStep;
-            for (int x = 0; x < rw; x++)
+            using var ringInner = new Mat();
+            Cv2.Erode(polyMask, ringInner, ringKernel);
+            byte* pInner = (byte*)ringInner.DataPointer;
+            int innerStep = (int)ringInner.Step();
+            var (inR, inG, inB, inStd) = SampleRingMedianAndStd(pixels, width, rx0, ry0, rw, rh, pPoly, polyStep, pInner, innerStep, innerRim: true);
+            if (inStd < outStd)
             {
-                if (mRow[x] == 0 && rRow[x] != 0)
-                {
-                    int argb = pixels[py + rx0 + x];
-                    bgR.Add((argb >> 16) & 0xFF);
-                    bgG.Add((argb >> 8) & 0xFF);
-                    bgB.Add(argb & 0xFF);
-                }
+                medBgR = inR; medBgG = inG; medBgB = inB;
+                usedPillSafeRim = true;
+                dilateR = Math.Clamp((int)MathF.Round(lineThickness * 0.10f), 2, 5);
+                extR = 0;
             }
         }
 
-        float medBgR = bgR.Count > 0 ? Median(bgR) : 255f;
-        float medBgG = bgG.Count > 0 ? Median(bgG) : 255f;
-        float medBgB = bgB.Count > 0 ? Median(bgB) : 255f;
+        // 外扩允许掩膜区（若走胶囊保护内缘，严格限幅在 polyMask 内避免吃掉细边框）
+        using var polyGuard = new Mat();
+        if (usedPillSafeRim)
+        {
+            polyMask.CopyTo(polyGuard);
+        }
+        else
+        {
+            using var guardKernel = Cv2.GetStructuringElement(MorphShapes.Ellipse, new OpenCvSharp.Size(dilateR * 2 + 3, dilateR * 2 + 3));
+            Cv2.Dilate(polyMask, polyGuard, guardKernel);
+        }
 
         // 2. 在多边形内部计算距外环背景色的色距分布，精准分离笔画与背景缝隙
         var dists = new List<float>(rw * rh / 2);
@@ -453,11 +456,15 @@ public static class TextBlockGrouper
         using var dilated = new Mat();
         using var closeK = Cv2.GetStructuringElement(MorphShapes.Ellipse, new OpenCvSharp.Size(3, 3));
         Cv2.MorphologyEx(inkMask, dilated, MorphTypes.Close, closeK);
-        // 海报/描边字稍加膨胀防止残留一圈黑边或色晕
-        int finalR = style.HasStroke ? Math.Min(12, dilateR + 3) : dilateR;
+        // 海报/描边字稍加膨胀防止残留一圈黑边或色晕（胶囊保护模式严禁外扩吃掉边框）
+        int finalR = usedPillSafeRim ? dilateR : (style.HasStroke ? Math.Min(16, dilateR + 3) : dilateR);
         using var dilateK = Cv2.GetStructuringElement(MorphShapes.Ellipse, new OpenCvSharp.Size(finalR * 2 + 1, finalR * 2 + 1));
         Cv2.Dilate(dilated, dilated, dilateK);
-        if (finalR > dilateR || extR > 0)
+        if (usedPillSafeRim)
+        {
+            Cv2.BitwiseAnd(dilated, polyMask, dilated);
+        }
+        else if (finalR > dilateR || extR > 0)
         {
             using var finalGuardK = Cv2.GetStructuringElement(MorphShapes.Ellipse, new OpenCvSharp.Size(finalR * 2 + 3, finalR * 2 + 3));
             using var finalGuard = new Mat();
@@ -858,5 +865,34 @@ public static class TextBlockGrouper
         values.Sort();
         int mid = values.Count / 2;
         return (values.Count & 1) == 1 ? values[mid] : (values[mid - 1] + values[mid]) * 0.5f;
+    }
+
+    private static unsafe (float R, float G, float B, float Std) SampleRingMedianAndStd(
+        int[] pixels, int imgW, int rx0, int ry0, int rw, int rh,
+        byte* pPoly, int polyStep, byte* pOther, int otherStep, bool innerRim)
+    {
+        var rs = new List<int>(128);
+        var gs = new List<int>(128);
+        var bs = new List<int>(128);
+        var lums = new List<float>(128);
+        for (int y = 0; y < rh; y++)
+        {
+            int py = (ry0 + y) * imgW;
+            byte* mRow = pPoly + y * polyStep;
+            byte* oRow = pOther + y * otherStep;
+            for (int x = 0; x < rw; x++)
+            {
+                bool take = innerRim ? (mRow[x] != 0 && oRow[x] == 0) : (mRow[x] == 0 && oRow[x] != 0);
+                if (!take) continue;
+                int argb = pixels[py + rx0 + x];
+                int r = (argb >> 16) & 0xFF, g = (argb >> 8) & 0xFF, b = argb & 0xFF;
+                rs.Add(r); gs.Add(g); bs.Add(b);
+                lums.Add(0.299f * r + 0.587f * g + 0.114f * b);
+            }
+        }
+        if (lums.Count == 0) return (255f, 255f, 255f, 999f);
+        double mean = lums.Average();
+        float std = MathF.Sqrt((float)lums.Average(v => (v - mean) * (v - mean)));
+        return (Median(rs), Median(gs), Median(bs), std);
     }
 }
