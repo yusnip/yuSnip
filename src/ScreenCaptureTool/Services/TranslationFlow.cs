@@ -124,10 +124,12 @@ public static class TranslationFlow
         if (!config.IsValid) return;
 
         bool ocrReady = DependencyManager.IsReady(DepIds.Ocr);
+        string activeMtId = AppSettings.ParseTranslateLocalTier(settings.TranslateLocalTier) == LocalMtTier.Lite
+            ? DepIds.MtLite
+            : DepIds.MtPro;
         bool ready = config.Provider switch
         {
-            TranslationProvider.Local => ocrReady && (DependencyManager.IsLocalMtBundleReady(DepIds.MtLite)
-                                                      || DependencyManager.IsLocalMtBundleReady(DepIds.MtPro)),
+            TranslationProvider.Local => ocrReady && DependencyManager.IsLocalMtBundleReady(activeMtId),
             TranslationProvider.Bing or TranslationProvider.BilibiliIndex =>
                 ocrReady && (candidate.Kind == PendingKind.OcrText || DependencyManager.IsInpaintAvailable()),
             TranslationProvider.Baidu or TranslationProvider.Youdao =>
@@ -209,9 +211,11 @@ public static class TranslationFlow
         TranslationService activeTranslator = translator;
         if (translator.Config.Provider == TranslationProvider.Local)
         {
-            bool anyLocalReady = DependencyManager.IsLocalMtBundleReady(DepIds.MtLite)
-                                 || DependencyManager.IsLocalMtBundleReady(DepIds.MtPro);
-            if (!anyLocalReady) onStageStatus?.Invoke("正在准备翻译模型…");
+            string preferredMtId = AppSettings.ParseTranslateLocalTier(AppSettings.Current.TranslateLocalTier) == LocalMtTier.Lite
+                ? DepIds.MtLite
+                : DepIds.MtPro;
+            if (!DependencyManager.IsLocalMtBundleReady(preferredMtId))
+                onStageStatus?.Invoke("正在准备翻译模型…");
             var outcome = await DependencyGate.EnsureLocalMtWithOutcomeAsync(AppSettings.Current).ConfigureAwait(false);
             if (outcome != DependencyGate.LocalMtEnsureOutcome.Ready)
             {

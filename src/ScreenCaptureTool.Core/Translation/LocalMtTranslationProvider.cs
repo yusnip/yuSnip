@@ -29,14 +29,7 @@ public sealed class LocalMtTranslationProvider : ITranslationProvider
         return Task.FromResult<(bool, string?)>((false, "尚未下载本地翻译模型，请先下载轻量包或高精包"));
     }
 
-    public LocalMtTier ResolveEffectiveTier()
-    {
-        bool proReady = LocalMtProWorker.Instance.IsModelAvailable;
-        bool liteReady = BergamotService.Instance.IsModelAvailable;
-        if (_config.LocalTier == LocalMtTier.Lite)
-            return liteReady ? LocalMtTier.Lite : (proReady ? LocalMtTier.Pro : LocalMtTier.Lite);
-        return proReady ? LocalMtTier.Pro : (liteReady ? LocalMtTier.Lite : LocalMtTier.Pro);
-    }
+    public LocalMtTier ResolveEffectiveTier() => _config.LocalTier;
 
     public async Task<TextTranslationResult> TranslateTextAsync(
         string text, string sourceLang, string targetLang, CancellationToken ct = default)

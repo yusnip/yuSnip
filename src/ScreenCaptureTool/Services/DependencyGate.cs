@@ -62,20 +62,23 @@ public static class DependencyGate
         if (preferLite && liteReady) return await EnsureLocalMtBundleOutcomeAsync(DepIds.MtLite).ConfigureAwait(false);
         if (!preferLite && proReady) return await EnsureLocalMtBundleOutcomeAsync(DepIds.MtPro).ConfigureAwait(false);
 
-        // 另一档已安装时自动无缝切换，不打扰用户重复下载
-        if (preferLite && proReady)
+        // 仅在用户尚未显式指定档位时，自动沿用另一已装档位；若用户已在设置页明确切换，则绝不反向切回，直接下载用户选中的包
+        if (!settings.TranslateLocalTierChosen)
         {
-            settings.TranslateLocalTier = "Pro";
-            settings.TranslateLocalTierChosen = true;
-            settings.Save();
-            return await EnsureLocalMtBundleOutcomeAsync(otherId).ConfigureAwait(false);
-        }
-        if (!preferLite && liteReady)
-        {
-            settings.TranslateLocalTier = "Lite";
-            settings.TranslateLocalTierChosen = true;
-            settings.Save();
-            return await EnsureLocalMtBundleOutcomeAsync(otherId).ConfigureAwait(false);
+            if (preferLite && proReady)
+            {
+                settings.TranslateLocalTier = "Pro";
+                settings.TranslateLocalTierChosen = true;
+                settings.Save();
+                return await EnsureLocalMtBundleOutcomeAsync(otherId).ConfigureAwait(false);
+            }
+            if (!preferLite && liteReady)
+            {
+                settings.TranslateLocalTier = "Lite";
+                settings.TranslateLocalTierChosen = true;
+                settings.Save();
+                return await EnsureLocalMtBundleOutcomeAsync(otherId).ConfigureAwait(false);
+            }
         }
 
         // 先尝试拉一次清单（不阻断弹窗）
