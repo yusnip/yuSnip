@@ -1,5 +1,6 @@
 using System;
 using System.Drawing;
+using System.Threading;
 using System.Threading.Tasks;
 using ScreenCaptureTool.Platform.Accessibility;
 
@@ -37,6 +38,8 @@ namespace ScreenCaptureTool.Core.Capture.AutoDetect
         private bool _isPaused;
         private Rectangle? _currentHighlight;
         private Point _latestPointer;
+        private volatile int _latestPointerX;
+        private volatile int _latestPointerY;
         private Rectangle? _latestWindowHighlight;
         private Rectangle[]? _activeElementChain;
         private int _currentChainIndex;
@@ -66,6 +69,12 @@ namespace ScreenCaptureTool.Core.Capture.AutoDetect
         private int _elementDwellVersion;
         private Point _elementLastMovePoint;
         private bool _elementHasLastMovePoint;
+        private readonly object _timerLock = new object();
+        private Timer? _elementDwellTimer;
+        private int _elementDwellScheduledVersion;
+        private Timer? _autoStableProbeTimer;
+        private int _autoStableProbeScheduledVersion;
+        private Point _autoStableScheduledPoint;
         // 层级保持仅服务 +/- 手动切换：用户手动调整过层级后，新检测结果若仍包含
         // 当前高亮则保持该层级；否则（包括检测默认的最深层）总是跟随最新结果，
         // 否则悬停进入大容器内部的小元素时会被旧容器高亮锁死、无法细化
@@ -220,6 +229,11 @@ namespace ScreenCaptureTool.Core.Capture.AutoDetect
             _started = false;
 
             try { _worker.Stop(); } catch { /* 优雅停止失败也不抛 */ }
+            lock (_timerLock)
+            {
+                _elementDwellTimer?.Change(Timeout.Infinite, Timeout.Infinite);
+                _autoStableProbeTimer?.Change(Timeout.Infinite, Timeout.Infinite);
+            }
             ClearHighlight();
             ResetElementDwell();
             _activeElementChain = null;
@@ -231,6 +245,8 @@ namespace ScreenCaptureTool.Core.Capture.AutoDetect
         {
             if (_disposed || !_started || _isPaused) return;
             _latestPointer = screenPoint;
+            _latestPointerX = screenPoint.X;
+            _latestPointerY = screenPoint.Y;
 
             // 计算鼠标移动的瞬时速度，用于判定是否快速划过
             long now = Environment.TickCount64;
@@ -313,6 +329,8 @@ namespace ScreenCaptureTool.Core.Capture.AutoDetect
         /// 指针停稳 <see cref="ElementDwellMs"/> 且期间无超出死区的移动时，
         /// 才向 worker 提交一次检测点。移动期间高亮保持冻结，暗遮罩不闪烁。
         /// </summary>
+        private Point GetLatestPointer() => new Point(_latestPointerX, _latestPointerY);
+
         private void UpdateElementDwell(Point screenPoint)
         {
             // 死区过滤：与上次移动距离小于死区半径视为手抖，不重置悬停计时
@@ -321,20 +339,27 @@ namespace ScreenCaptureTool.Core.Capture.AutoDetect
             _elementHasLastMovePoint = true;
             _elementLastMovePoint = screenPoint;
 
-            int version = ++_elementDwellVersion;
-            _ = Task.Run(async () =>
+            int version = Interlocked.Increment(ref _elementDwellVersion);
+            lock (_timerLock)
             {
-                try
-                {
-                    await Task.Delay(ElementDwellMs);
-                    if (_disposed || !_started || _isPaused || _mode != DetectMode.Element) return;
-                    if (version != _elementDwellVersion) return; // 期间又发生移动，由最新计时接管
+                if (_disposed) return;
+                _elementDwellScheduledVersion = version;
+                _elementDwellTimer ??= new Timer(OnElementDwellTimer, null, Timeout.Infinite, Timeout.Infinite);
+                _elementDwellTimer.Change(Math.Max(0, ElementDwellMs), Timeout.Infinite);
+            }
+        }
 
-                    // 停稳：提交检测点（worker 侧有结果去重，同一元素不会重复触发事件）
-                    _worker.NotifyPointerMoved(_latestPointer);
-                }
-                catch { }
-            });
+        private void OnElementDwellTimer(object? _)
+        {
+            try
+            {
+                if (_disposed || !_started || _isPaused || _mode != DetectMode.Element) return;
+                if (Volatile.Read(ref _elementDwellScheduledVersion) != Volatile.Read(ref _elementDwellVersion)) return;
+
+                // 停稳：提交检测点（worker 侧有结果去重，同一元素不会重复触发事件）
+                _worker.NotifyPointerMoved(GetLatestPointer());
+            }
+            catch { }
         }
 
         private void ApplyAutoWindowFirst(Point pointer)
@@ -477,31 +502,50 @@ namespace ScreenCaptureTool.Core.Capture.AutoDetect
         /// <summary>清空 Element 模式悬停检测状态（取消进行中的停稳计时与手动层级标记）。</summary>
         private void ResetElementDwell()
         {
-            _elementDwellVersion++;
+            Interlocked.Increment(ref _elementDwellVersion);
             _elementHasLastMovePoint = false;
             _elementChainManual = false;
+            lock (_timerLock)
+            {
+                _elementDwellTimer?.Change(Timeout.Infinite, Timeout.Infinite);
+            }
         }
 
         private void ScheduleAutoStableProbe(int delayMs)
         {
             if (_mode != DetectMode.Auto || !_started || _disposed || _isPaused) return;
-            int version = ++_autoStableProbeVersion;
-            Point scheduledPoint = _latestPointer;
-            _ = Task.Run(async () =>
+            int version = Interlocked.Increment(ref _autoStableProbeVersion);
+            lock (_timerLock)
             {
-                try
+                if (_disposed) return;
+                _autoStableProbeScheduledVersion = version;
+                _autoStableScheduledPoint = GetLatestPointer();
+                _autoStableProbeTimer ??= new Timer(OnAutoStableProbeTimer, null, Timeout.Infinite, Timeout.Infinite);
+                _autoStableProbeTimer.Change(Math.Max(1, delayMs), Timeout.Infinite);
+            }
+        }
+
+        private void OnAutoStableProbeTimer(object? _)
+        {
+            try
+            {
+                if (_disposed || !_started || _isPaused || _mode != DetectMode.Auto) return;
+                Point scheduledPoint;
+                int scheduledVersion;
+                lock (_timerLock)
                 {
-                    await Task.Delay(Math.Max(1, delayMs));
-                    if (_disposed || !_started || _isPaused || _mode != DetectMode.Auto) return;
-                    if (version != _autoStableProbeVersion) return;
-                    if (Distance(scheduledPoint, _latestPointer) > AutoStableRadiusPx) return;
-                    long now = Environment.TickCount64;
-                    if (now - _lastAutoStableProbeTick < 45) return;
-                    _lastAutoStableProbeTick = now;
-                    ProbeAutoChildWindow(_latestPointer);
+                    scheduledVersion = _autoStableProbeScheduledVersion;
+                    scheduledPoint = _autoStableScheduledPoint;
                 }
-                catch { }
-            });
+                if (scheduledVersion != Volatile.Read(ref _autoStableProbeVersion)) return;
+                Point latest = GetLatestPointer();
+                if (Distance(scheduledPoint, latest) > AutoStableRadiusPx) return;
+                long now = Environment.TickCount64;
+                if (now - _lastAutoStableProbeTick < 45) return;
+                _lastAutoStableProbeTick = now;
+                ProbeAutoChildWindow(latest);
+            }
+            catch { }
         }
 
         private void LockAutoElement(Rectangle rect)
@@ -711,6 +755,13 @@ namespace ScreenCaptureTool.Core.Capture.AutoDetect
             _disposed = true;
 
             Stop();
+            lock (_timerLock)
+            {
+                _elementDwellTimer?.Dispose();
+                _elementDwellTimer = null;
+                _autoStableProbeTimer?.Dispose();
+                _autoStableProbeTimer = null;
+            }
 
             try { _worker.ElementChanged -= OnWorkerElementChanged; } catch { }
             try { _worker.Dispose(); } catch { }

@@ -96,6 +96,60 @@ public static class SelectionVisuals
         return geo;
     }
 
+    /// <summary>
+    /// 按圆角半径缓存的四枚角部遮罩楔形，每枚都以各自的外角顶点为局部原点 (0,0)。
+    /// 只随圆角半径变化，选区/高亮框缩放平移时无需重建任何 <see cref="StreamGeometry"/>。
+    /// </summary>
+    public sealed class MaskCornerWedges
+    {
+        public Geometry TopLeft { get; }
+        public Geometry TopRight { get; }
+        public Geometry BottomRight { get; }
+        public Geometry BottomLeft { get; }
+
+        public MaskCornerWedges(Geometry topLeft, Geometry topRight, Geometry bottomRight, Geometry bottomLeft)
+        {
+            TopLeft = topLeft;
+            TopRight = topRight;
+            BottomRight = bottomRight;
+            BottomLeft = bottomLeft;
+        }
+    }
+
+    /// <summary>
+    /// 仅按圆角半径生成四枚外角原点对齐的遮罩楔形。直角（半径 ≤ 0.5）返回 null。
+    /// </summary>
+    public static MaskCornerWedges? BuildMaskCornerWedgesForRadius(double radiusDip)
+    {
+        if (radiusDip <= 0.5) return null;
+        float r = (float)radiusDip;
+        float span = r * 2f;
+        PointF[] hole = SelectionEffects.BuildOutline(new RectangleF(0f, 0f, span, span), r);
+        if (hole == null || hole.Length <= 4 || (hole.Length & 3) != 0) return null;
+        int cn = hole.Length / 4;
+        return new MaskCornerWedges(
+            BuildCornerWedgeAtOrigin(hole, 0, cn, 0.0, 0.0),
+            BuildCornerWedgeAtOrigin(hole, cn, cn, -span, 0.0),
+            BuildCornerWedgeAtOrigin(hole, cn * 2, cn, -span, -span),
+            BuildCornerWedgeAtOrigin(hole, cn * 3, cn, 0.0, -span));
+    }
+
+    private static Geometry BuildCornerWedgeAtOrigin(PointF[] hole, int offset, int count, double shiftX, double shiftY)
+    {
+        var geo = new StreamGeometry();
+        using (var ctx = geo.Open())
+        {
+            ctx.BeginFigure(new Point(0.0, 0.0), true);
+            for (int i = 0; i < count; i++)
+            {
+                PointF p = hole[offset + i];
+                ctx.LineTo(new Point(p.X + shiftX, p.Y + shiftY));
+            }
+            ctx.EndFigure(true);
+        }
+        return geo;
+    }
+
     /// <summary>矩形洞版：<see cref="BuildMaskGeometry"/> 的洞轮廓由这里现算，调用方不必自己铺点
     /// （两条路径共用同一份 EvenOdd 实现，不存在"暗窗画法有两种"）。
     /// <para><paramref name="radiusDip"/>＝洞的圆角半径（<b>窗口 DIP</b>，与截图层 <c>EffectRadiusDip</c> 同口径），

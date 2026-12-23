@@ -892,9 +892,8 @@ public partial class CaptureWindow : Window
 
         // 文本拖拽和旋转通过 CaptureSession→TryHandleTextToolInteraction 统一处理
         // 全局 PointerPressed/Moved/Released 只处理拖拽和旋转的连续性
+        // 只挂在窗口层接收冒泡事件，避免 OverlayCanvas 与 Window 双重订阅导致每次移动触发两遍。
         OverlayCanvas.Focusable = true;
-        OverlayCanvas.PointerMoved += OnOverlayCanvasPointerMoved;
-        OverlayCanvas.PointerReleased += OnOverlayCanvasPointerReleased;
         PointerMoved += OnOverlayCanvasPointerMoved;
         PointerReleased += OnOverlayCanvasPointerReleased;
         AddHandler(KeyDownEvent, Text.OnTextEditingKeyDown, RoutingStrategies.Tunnel | RoutingStrategies.Bubble, true);
@@ -1222,8 +1221,8 @@ public partial class CaptureWindow : Window
             return;
         }
 
-        // 拖框时提示内容固定，只在内容／主题／DPI 变化后实测；不可见时不能量成 0。
-        if (ShortcutHintPill.IsVisible && (!GlobalMouseDragActive || _shortcutHintMeasureDirty))
+        // 提示内容/主题/字体/DPI 变化时已标脏 _shortcutHintMeasureDirty，此处仅在脏时重测，避免随鼠标移动每帧递归 Measure。
+        if (ShortcutHintPill.IsVisible && _shortcutHintMeasureDirty)
         {
             // 行内容刚被 SetShortcutHintState 整批换过 ⇒ 递归失效后才量得到本帧尺寸
             long start = _captureDiagnostics ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
@@ -2007,7 +2006,11 @@ public partial class CaptureWindow : Window
     public bool IsOverlayHit(object? source)
     {
         if (source is not Visual visual) return false;
-        return IsOverlayVisual(visual) || visual.GetVisualAncestors().Any(IsOverlayVisual);
+        for (Visual? current = visual; current != null; current = current.GetVisualParent())
+        {
+            if (IsOverlayVisual(current)) return true;
+        }
+        return false;
     }
 
     /// <summary>
@@ -2026,7 +2029,11 @@ public partial class CaptureWindow : Window
     {
         if (source is not Visual visual) return false;
         if (IsSelectionSizeReadout(visual)) return false;
-        return IsOverlayVisual(visual) || visual.GetVisualAncestors().Any(IsOverlayVisual);
+        for (Visual? current = visual; current != null; current = current.GetVisualParent())
+        {
+            if (IsOverlayVisual(current)) return true;
+        }
+        return false;
     }
 
     /// <summary>
@@ -2035,10 +2042,11 @@ public partial class CaptureWindow : Window
     /// </summary>
     private bool IsSelectionSizeReadout(Visual visual)
     {
-        if (ReferenceEquals(visual, TxtSelectionSize)) return true;
-        return visual.GetVisualAncestors()
-            .TakeWhile(a => !ReferenceEquals(a, InfoPill))
-            .Any(a => ReferenceEquals(a, TxtSelectionSize));
+        for (Visual? current = visual; current != null && !ReferenceEquals(current, InfoPill); current = current.GetVisualParent())
+        {
+            if (ReferenceEquals(current, TxtSelectionSize)) return true;
+        }
+        return false;
     }
 
     private bool IsOverlayVisual(Visual visual)
