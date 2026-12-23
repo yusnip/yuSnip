@@ -98,6 +98,13 @@ namespace ScreenCaptureTool.Core.Deps
             }
         }
 
+        /// <summary>当前清单里是否声明了指定依赖 id（不触发网络）。</summary>
+        public static bool IsInManifest(string id)
+        {
+            var m = CurrentManifest();
+            return m?.Find(id) != null;
+        }
+
         /// <summary>是否已就绪（廉价判断：登记在案＋体积吻合，不重算全量哈希）。</summary>
         public static bool IsReady(string id)
         {
@@ -229,6 +236,7 @@ namespace ScreenCaptureTool.Core.Deps
         {
             DepIds.Ocr => new[] { Path.Combine(AppSettings.SettingsDirectory, "ocr") },
             DepIds.Matting => new[] { Path.Combine(AppSettings.SettingsDirectory, "matting") },
+            DepIds.Inpaint => new[] { Path.Combine(AppSettings.SettingsDirectory, "inpaint") },
             DepIds.Ffmpeg => new[] { DependencyCatalog.LegacyFfmpegDir },
             _ => Array.Empty<string>(),
         };
@@ -713,6 +721,7 @@ namespace ScreenCaptureTool.Core.Deps
         {
             // 先把自家进程里握着模型文件的会话放掉，否则下面删的是「正被占用」的 .onnx
             if (id == DepIds.Matting) Matting.MattingService.Instance.UnloadModels();
+            if (id == DepIds.Inpaint) Translation.NeuralInpaintingService.Instance.UnloadModels();
 
             long freed = 0;
             var failed = new List<string>();

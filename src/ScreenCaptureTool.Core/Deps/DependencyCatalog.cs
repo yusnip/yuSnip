@@ -14,6 +14,7 @@ namespace ScreenCaptureTool.Core.Deps
         public const string Ocr = "ocr";
         public const string Matting = "matting";
         public const string Ffmpeg = "ffmpeg";
+        public const string Inpaint = "inpaint";
     }
 
     /// <summary>单个依赖的生命周期状态。UI 侧只按此枚举出文案，不自行推断。</summary>

@@ -10,6 +10,7 @@ using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using ScreenCaptureTool.Core.Capture;
+using SkiaSharp;
 
 namespace ScreenCaptureTool.Core.Translation;
 
@@ -35,6 +36,69 @@ public static class LocalImageTranslation
             var lines = await RecognizeTiledAsync(image, recognize, ct).ConfigureAwait(false);
             long recognizedMs = timer.ElapsedMilliseconds;
             if (lines.Count == 0) return ImageTranslationResult.Fail(ImageTranslationFailure.NoText);
+
+            // 若 LaMa 神经网络图片修复模型就绪，走「精准笔画掩膜 + 段落聚类 + 并行(bilibili-index 翻译 & LaMa 修复) + Skia 风格还原重排」零妥协管线。
+            if (NeuralInpaintingService.Instance.IsModelAvailable)
+            {
+                stage = "聚类掩膜";
+                var grouping = TextBlockGrouper.Build(pixels, image.Width, image.Height, lines);
+                long groupedMs = timer.ElapsedMilliseconds;
+                if (grouping.Blocks.Count > 0)
+                {
+                    string blockSource = string.Join('\n', grouping.Blocks.Select(b => b.CombinedText));
+                    var (nSrc, nTgt, _, _) = LanguageDetector.ResolveLanguages(blockSource, translator.Config.SourceLanguage,
+                        translator.Config.TargetLanguage, translator.Config.SecondaryTargetLanguage);
+                    var uniqueBlocks = grouping.Blocks.Select(b => b.CombinedText).Distinct(StringComparer.Ordinal).ToArray();
+
+                    stage = "并行翻译与LaMa修复";
+                    long parallelStart = timer.ElapsedMilliseconds;
+                    long transDoneMs = 0, inpaintDoneMs = 0;
+
+                    var translateTask = Task.Run(async () =>
+                    {
+                        var r = await translator.TranslateSegmentsAsync(uniqueBlocks, nSrc, nTgt, ct).ConfigureAwait(false);
+                        transDoneMs = timer.ElapsedMilliseconds - parallelStart;
+                        return r;
+                    }, ct);
+
+                    var inpaintTask = Task.Run(() =>
+                    {
+                        var sk = NeuralInpaintingService.Instance.InpaintToSkBitmap(image, grouping.FullMask, grouping.MaskBoxes, ct);
+                        inpaintDoneMs = timer.ElapsedMilliseconds - parallelStart;
+                        return sk;
+                    }, ct);
+
+                    await Task.WhenAll(translateTask, inpaintTask).ConfigureAwait(false);
+                    var nResult = translateTask.Result;
+                    using var repairedBitmap = inpaintTask.Result;
+
+                    ct.ThrowIfCancellationRequested();
+                    if (!nResult.Success)
+                    {
+                        AppLogger.Warn($"[本机图片翻译·神经] 翻译未完成 段落={grouping.Blocks.Count} 去重={uniqueBlocks.Length} 联网={transDoneMs}ms LaMa={inpaintDoneMs}ms");
+                        return Fail(nResult.ErrorMessage ?? "图片文字翻译失败");
+                    }
+
+                    var blockMap = uniqueBlocks.Select((t, idx) => (t, idx))
+                        .ToDictionary(item => item.t, item => nResult.Translations[item.idx], StringComparer.Ordinal);
+                    var blockTranslations = grouping.Blocks.Select(b => blockMap[b.CombinedText]).ToArray();
+
+                    stage = "Skia重排";
+                    long renderStart = timer.ElapsedMilliseconds;
+                    int rendered = SkiaTextRenderer.RenderBlocks(repairedBitmap, grouping.Blocks, blockTranslations, nTgt, ct);
+                    int nSkipped = Math.Max(0, grouping.Blocks.Count - rendered);
+                    long renderMs = timer.ElapsedMilliseconds - renderStart;
+
+                    stage = "PNG编码";
+                    using var skImg = SKImage.FromBitmap(repairedBitmap);
+                    using var skData = skImg.Encode(SKEncodedImageFormat.Png, 100);
+                    byte[] pngBytes = skData.ToArray();
+
+                    AppLogger.Info($"[本机图片翻译·神经] 完成 尺寸={image.Width}x{image.Height} OCR行={lines.Count} 段落={grouping.Blocks.Count} 去重={uniqueBlocks.Length} 跳过={nSkipped} 解码={decodedMs}ms OCR={recognizedMs - decodedMs}ms 聚类掩膜={groupedMs - recognizedMs}ms 并行翻译={transDoneMs}ms 并行LaMa={inpaintDoneMs}ms Skia排版={renderMs}ms 总计={timer.ElapsedMilliseconds}ms");
+                    return ImageTranslationResult.Ok(pngBytes, nSrc, timer.ElapsedMilliseconds, nSkipped);
+                }
+            }
+
             string source = string.Join('\n', lines.Select(line => line.Text));
             var (src, tgt, _, _) = LanguageDetector.ResolveLanguages(source, translator.Config.SourceLanguage,
                 translator.Config.TargetLanguage, translator.Config.SecondaryTargetLanguage);

@@ -21,6 +21,7 @@ public static class DependencyGate
     {
         DepIds.Ocr => "OCR 识别引擎",
         DepIds.Matting => "智能抠图模型",
+        DepIds.Inpaint => "图片修复模型",
         DepIds.Ffmpeg => "FFmpeg 录屏引擎",
         _ => "运行组件",
     };

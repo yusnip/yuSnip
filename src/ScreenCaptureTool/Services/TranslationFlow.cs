@@ -27,6 +27,10 @@ public static class TranslationFlow
         if (!await DependencyGate.EnsureAsync(Core.Deps.DepIds.Ocr).ConfigureAwait(false))
             return ImageTranslationResult.Fail(ImageTranslationFailure.Unknown, "OCR 组件尚未就绪，已取消图片翻译");
         ct.ThrowIfCancellationRequested();
+        // 若服务器已发布图片修复模型且本机尚未安装，弹窗引导下载（取消则自动回退传统本地回填，不阻断翻译）。
+        if (!NeuralInpaintingService.Instance.IsModelAvailable && Core.Deps.DependencyManager.IsInManifest(Core.Deps.DepIds.Inpaint))
+            await DependencyGate.EnsureAsync(Core.Deps.DepIds.Inpaint).ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
         return await Task.Run(() => LocalImageTranslation.TranslateAsync(png, translator,
             bitmap => CaptureSession.GetSharedOcrService().ExtractLinesWithBoxesAsync(bitmap), ct), ct).ConfigureAwait(false);
     }

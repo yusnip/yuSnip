@@ -3407,10 +3407,11 @@ public partial class SettingsWindow : Window
     {
         DepIds.Ocr => (PillDepOcr, TxtDepOcrPill, BtnDepOcr, BtnDepUninstallOcr, PnlDepOcrDl, TrackDepOcr, FillDepOcr, TxtDepOcrDl, TxtDepOcrErr),
         DepIds.Matting => (PillDepMatting, TxtDepMattingPill, BtnDepMatting, BtnDepUninstallMatting, PnlDepMattingDl, TrackDepMatting, FillDepMatting, TxtDepMattingDl, TxtDepMattingErr),
+        DepIds.Inpaint => (PillDepInpaint, TxtDepInpaintPill, BtnDepInpaint, BtnDepUninstallInpaint, PnlDepInpaintDl, TrackDepInpaint, FillDepInpaint, TxtDepInpaintDl, TxtDepInpaintErr),
         _ => (PillDepFfmpeg, TxtDepFfmpegPill, BtnDepFfmpeg, BtnDepUninstallFfmpeg, PnlDepFfmpegDl, TrackDepFfmpeg, FillDepFfmpeg, TxtDepFfmpegDl, TxtDepFfmpegErr),
     };
 
-    private static readonly string[] DepIdsInRowOrder = { DepIds.Ocr, DepIds.Matting, DepIds.Ffmpeg };
+    private static readonly string[] DepIdsInRowOrder = { DepIds.Ocr, DepIds.Matting, DepIds.Inpaint, DepIds.Ffmpeg };
 
     private void EnsureDepsLoaded()
     {
@@ -3421,6 +3422,7 @@ public partial class SettingsWindow : Window
             DependencyManager.ProgressTick += OnDependencyProgress;
             TrackDepOcr.SizeChanged += (_, _) => ApplyTrackFill(DepIds.Ocr);
             TrackDepMatting.SizeChanged += (_, _) => ApplyTrackFill(DepIds.Matting);
+            TrackDepInpaint.SizeChanged += (_, _) => ApplyTrackFill(DepIds.Inpaint);
             TrackDepFfmpeg.SizeChanged += (_, _) => ApplyTrackFill(DepIds.Ffmpeg);
         }
         RefreshDepsUi();
@@ -3683,6 +3685,7 @@ public partial class SettingsWindow : Window
     {
         DepIds.Ocr => "OCR 识别引擎",
         DepIds.Matting => "抠图模型",
+        DepIds.Inpaint => "图片修复模型",
         _ => "FFmpeg 录屏引擎",
     };
 
@@ -8007,6 +8010,7 @@ public partial class SettingsWindow : Window
             {
                 DepIds.Ocr => ("OCR 模型", "本地文字识别"),
                 DepIds.Matting => ("抠图模型", "智能移除背景"),
+                DepIds.Inpaint => ("图片修复模型", "图片翻译无痕去字"),
                 _ => ("FFmpeg", "录屏与视频处理")
             };
             string state = snapshot.State switch

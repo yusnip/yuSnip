@@ -1,0 +1,487 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Threading;
+using SkiaSharp;
+
+namespace ScreenCaptureTool.Core.Translation;
+
+/// <summary>
+/// SkiaSharp 专业风格还原排版渲染器。
+/// 复用原文采样字色、描边、粗细、倾角与对齐方式，支持段落自适应断行、二分字号拟合、
+/// 竖排 CJK 列排版及复杂背景自动对比描边（无生硬纯色承托板）。
+/// </summary>
+public static class SkiaTextRenderer
+{
+    private const float KeepOutPx = 3f;
+    private const float LineHeightFactor = 1.18f;
+
+    public static int RenderBlocks(SKBitmap canvasBitmap, IReadOnlyList<GroupedTextBlock> blocks,
+        IReadOnlyList<string> translations, string targetLanguage, CancellationToken ct = default)
+    {
+        if (blocks.Count != translations.Count)
+            throw new ArgumentException("译文数量与文本块数量不一致。");
+        if (blocks.Count == 0) return 0;
+
+        int imgW = canvasBitmap.Width;
+        int imgH = canvasBitmap.Height;
+        bool targetIsCjk = targetLanguage is "zh" or "cht" or "ja" or "ko";
+
+        using var canvas = new SKCanvas(canvasBitmap);
+        int rendered = 0;
+
+        // 预计算全部排版框以便碰撞避让
+        var layoutBoxes = new RectangleF[blocks.Count];
+        for (int i = 0; i < blocks.Count; i++)
+            layoutBoxes[i] = ComputeExpandedBox(blocks[i].Bounds, blocks, i, imgW, imgH);
+
+        for (int i = 0; i < blocks.Count; i++)
+        {
+            ct.ThrowIfCancellationRequested();
+            string text = (translations[i] ?? string.Empty).Trim();
+            if (text.Length == 0) continue;
+
+            var block = blocks[i];
+            var box = layoutBoxes[i];
+            if (box.Width < 6f || box.Height < 6f) continue;
+
+            using var typeface = ResolveTypeface(targetLanguage, block.Style.IsBold);
+            var (bgMean, bgStd) = SampleBackgroundStats(canvasBitmap, box);
+
+            bool drawVertical = block.IsVertical && targetIsCjk && box.Height > box.Width * 1.4f;
+            // OCR 框高度含上下留白/笔画描边余量，取 0.82 更贴合原文字真实视觉字号
+            float maxFont = MathF.Max(11f, block.MedianLineHeight * 0.82f);
+            float minFont = MathF.Min(9f, maxFont);
+
+            canvas.Save();
+            if (MathF.Abs(block.AngleDeg) >= 3.5f)
+            {
+                float cx = box.Left + box.Width * 0.5f;
+                float cy = box.Top + box.Height * 0.5f;
+                canvas.RotateDegrees(block.AngleDeg, cx, cy);
+            }
+
+            if (drawVertical)
+            {
+                DrawVerticalBlock(canvas, typeface, text, box, block.Style, bgMean, bgStd, minFont, maxFont);
+            }
+            else
+            {
+                // 若原单行译文位于画面中部（如海报大标题），居中对齐更自然平衡
+                var effectiveAlign = block.Alignment;
+                if (block.Lines.Count == 1 && MathF.Abs(block.AngleDeg) < 3.5f)
+                {
+                    float origCenter = block.Bounds.Left + block.Bounds.Width * 0.5f;
+                    bool roughlyCentered = MathF.Abs(origCenter - imgW * 0.5f) < imgW * 0.14f;
+                    if (roughlyCentered) effectiveAlign = TextAlign.Center;
+                }
+                DrawHorizontalBlock(canvas, typeface, text, box, effectiveAlign, block.Style, bgMean, bgStd, minFont, maxFont);
+            }
+
+            canvas.Restore();
+            rendered++;
+        }
+
+        return rendered;
+    }
+
+    private static void DrawHorizontalBlock(SKCanvas canvas, SKTypeface typeface, string text, RectangleF box,
+        TextAlign alignment, TextBlockStyle style, SKColor bgMean, float bgStd, float minFont, float maxFont)
+    {
+        using var font = new SKFont(typeface, maxFont) { Edging = SKFontEdging.Antialias, Subpixel = true };
+        using var measurePaint = new SKPaint(font) { IsAntialias = true };
+
+        float padX = MathF.Min(3f, box.Width * 0.04f);
+        float maxW = MathF.Max(4f, box.Width - padX * 2f);
+        float maxH = MathF.Max(4f, box.Height);
+
+        // 二分搜索最大可容纳字号
+        float bestSize = minFont;
+        List<string> bestLines = WrapLines(text, maxW, measurePaint);
+        bool foundFit = false;
+
+        float lo = 8f;
+        float hi = maxFont;
+        for (int pass = 0; pass < 10; pass++)
+        {
+            float mid = (lo + hi) * 0.5f;
+            font.Size = mid;
+            measurePaint.TextSize = mid;
+            var wrapped = WrapLines(text, maxW, measurePaint);
+            float totalH = wrapped.Count * mid * LineHeightFactor;
+            bool allWidthFit = true;
+            foreach (var ln in wrapped)
+            {
+                if (measurePaint.MeasureText(ln) > maxW + 1.5f) { allWidthFit = false; break; }
+            }
+            if (totalH <= maxH + 2f && allWidthFit)
+            {
+                foundFit = true;
+                bestSize = mid;
+                bestLines = wrapped;
+                lo = mid;
+            }
+            else
+            {
+                hi = mid;
+            }
+        }
+
+        if (!foundFit)
+        {
+            bestSize = MathF.Max(8f, lo);
+            font.Size = bestSize;
+            measurePaint.TextSize = bestSize;
+            bestLines = WrapLines(text, maxW, measurePaint);
+        }
+
+        font.Size = bestSize;
+        var (fillPaint, strokePaint) = BuildPaints(font, bestSize, style, bgMean, bgStd);
+        try
+        {
+            float lineH = bestSize * LineHeightFactor;
+            float totalH = bestLines.Count * lineH;
+            float startY = box.Top + (box.Height - totalH) * 0.5f;
+            var fm = font.Metrics;
+            float baselineOffset = (lineH - (fm.Descent - fm.Ascent)) * 0.5f - fm.Ascent;
+
+            for (int li = 0; li < bestLines.Count; li++)
+            {
+                string line = bestLines[li];
+                float tw = fillPaint.MeasureText(line);
+                float x = alignment switch
+                {
+                    TextAlign.Center => box.Left + (box.Width - tw) * 0.5f,
+                    TextAlign.Right => box.Right - padX - tw,
+                    _ => box.Left + padX,
+                };
+                float y = startY + li * lineH + baselineOffset;
+                if (strokePaint != null)
+                    canvas.DrawText(line, x, y, strokePaint);
+                canvas.DrawText(line, x, y, fillPaint);
+            }
+        }
+        finally
+        {
+            fillPaint.Dispose();
+            strokePaint?.Dispose();
+        }
+    }
+
+    private static void DrawVerticalBlock(SKCanvas canvas, SKTypeface typeface, string text, RectangleF box,
+        TextBlockStyle style, SKColor bgMean, float bgStd, float minFont, float maxFont)
+    {
+        using var font = new SKFont(typeface, maxFont) { Edging = SKFontEdging.Antialias, Subpixel = true };
+
+        float lo = MathF.Max(9f, minFont * 0.85f);
+        float hi = maxFont;
+        float bestSize = lo;
+
+        for (int pass = 0; pass < 9; pass++)
+        {
+            float mid = (lo + hi) * 0.5f;
+            float charStep = mid * 1.08f;
+            float colStep = mid * 1.25f;
+            int rowsPerCol = Math.Max(1, (int)MathF.Floor(box.Height / charStep));
+            int colsNeeded = (int)MathF.Ceiling((float)text.Length / rowsPerCol);
+            if (colsNeeded * colStep <= box.Width + 2f)
+            {
+                bestSize = mid;
+                lo = mid;
+            }
+            else
+            {
+                hi = mid;
+            }
+        }
+
+        font.Size = bestSize;
+        var (fillPaint, strokePaint) = BuildPaints(font, bestSize, style, bgMean, bgStd);
+        try
+        {
+            float charStep = bestSize * 1.08f;
+            float colStep = bestSize * 1.25f;
+            int rowsPerCol = Math.Max(1, (int)MathF.Floor(box.Height / charStep));
+            int colsNeeded = (int)MathF.Ceiling((float)text.Length / rowsPerCol);
+            float totalW = colsNeeded * colStep;
+            float startRight = box.Right - (box.Width - totalW) * 0.5f - colStep * 0.5f;
+            float startTop = box.Top + MathF.Max(0f, (box.Height - Math.Min(rowsPerCol, text.Length) * charStep) * 0.5f);
+            var fm = font.Metrics;
+            float vCenterOffset = -(fm.Ascent + fm.Descent) * 0.5f;
+
+            for (int idx = 0; idx < text.Length; idx++)
+            {
+                int col = idx / rowsPerCol;
+                int row = idx % rowsPerCol;
+                char ch = text[idx];
+                string s = ch.ToString();
+                float cx = startRight - col * colStep;
+                float cy = startTop + row * charStep + charStep * 0.5f;
+
+                if (ShouldRotateInVertical(ch))
+                {
+                    canvas.Save();
+                    canvas.RotateDegrees(90f, cx, cy);
+                    float w = fillPaint.MeasureText(s);
+                    if (strokePaint != null)
+                        canvas.DrawText(s, cx - w * 0.5f, cy + vCenterOffset, strokePaint);
+                    canvas.DrawText(s, cx - w * 0.5f, cy + vCenterOffset, fillPaint);
+                    canvas.Restore();
+                }
+                else
+                {
+                    float w = fillPaint.MeasureText(s);
+                    if (strokePaint != null)
+                        canvas.DrawText(s, cx - w * 0.5f, cy + vCenterOffset, strokePaint);
+                    canvas.DrawText(s, cx - w * 0.5f, cy + vCenterOffset, fillPaint);
+                }
+            }
+        }
+        finally
+        {
+            fillPaint.Dispose();
+            strokePaint?.Dispose();
+        }
+    }
+
+    private static (SKPaint Fill, SKPaint? Stroke) BuildPaints(SKFont font, float fontSize, TextBlockStyle style, SKColor bgMean, float bgStd)
+    {
+        var fill = new SKPaint(font)
+        {
+            IsAntialias = true,
+            Style = SKPaintStyle.Fill,
+            Color = style.FillColor,
+        };
+
+        if (style.HasStroke)
+        {
+            float sw = Math.Clamp(style.StrokeWidthPx * 2f, 2.5f, fontSize * 0.24f);
+            var stroke = new SKPaint(font)
+            {
+                IsAntialias = true,
+                Style = SKPaintStyle.Stroke,
+                StrokeWidth = sw,
+                StrokeJoin = SKStrokeJoin.Round,
+                StrokeCap = SKStrokeCap.Round,
+                Color = style.StrokeColor,
+            };
+            return (fill, stroke);
+        }
+
+        // 未检测到原描边时，仅在背景与文字对比不足或高方差复杂纹理上才加克制柔和描边；
+        // 对普通深浅 UI/气泡（对比度 >= 3.2 且纹理平滑）绝不加多余粗边。
+        double contrast = WcagContrast(style.FillColor, bgMean);
+        if (contrast < 3.2 || bgStd > 38f)
+        {
+            float fillLum = RelativeLuminance(style.FillColor);
+            SKColor haloColor = fillLum >= 0.45f
+                ? new SKColor(18, 18, 22, 220)
+                : new SKColor(250, 250, 252, 225);
+            float sw = Math.Clamp(fontSize * 0.10f, 1.8f, 3.2f);
+            var stroke = new SKPaint(font)
+            {
+                IsAntialias = true,
+                Style = SKPaintStyle.Stroke,
+                StrokeWidth = sw,
+                StrokeJoin = SKStrokeJoin.Round,
+                StrokeCap = SKStrokeCap.Round,
+                Color = haloColor,
+            };
+            return (fill, stroke);
+        }
+
+        return (fill, null);
+    }
+
+    private static List<string> WrapLines(string text, float maxWidth, SKPaint paint)
+    {
+        var result = new List<string>();
+        var paragraphs = text.Replace("\r\n", "\n").Split('\n');
+
+        foreach (var para in paragraphs)
+        {
+            string trimmed = para.Trim();
+            if (trimmed.Length == 0) continue;
+
+            if (paint.MeasureText(trimmed) <= maxWidth)
+            {
+                result.Add(trimmed);
+                continue;
+            }
+
+            string current = "";
+            int i = 0;
+            while (i < trimmed.Length)
+            {
+                // 拉丁连续单词/数字尽量保持完整换行，并把行尾标点粘连在前一个词上避免标点孤立落行首
+                int start = i;
+                if (IsWordChar(trimmed[i]))
+                {
+                    while (i < trimmed.Length && IsWordChar(trimmed[i])) i++;
+                }
+                else
+                {
+                    i++;
+                }
+                while (i < trimmed.Length && IsClosingPunct(trimmed[i])) i++;
+                string token = trimmed.Substring(start, i - start);
+                string candidate = current + token;
+                if (current.Length == 0 || paint.MeasureText(candidate) <= maxWidth)
+                {
+                    current = candidate;
+                }
+                else
+                {
+                    if (!string.IsNullOrWhiteSpace(current))
+                        result.Add(current.TrimEnd());
+                    string t = token.TrimStart();
+                    if (paint.MeasureText(t) <= maxWidth)
+                    {
+                        current = t;
+                    }
+                    else
+                    {
+                        // 超长单词强制按字符折行
+                        current = "";
+                        foreach (char ch in t)
+                        {
+                            string c2 = current + ch;
+                            if (current.Length > 0 && paint.MeasureText(c2) > maxWidth)
+                            {
+                                result.Add(current);
+                                current = ch.ToString();
+                            }
+                            else
+                            {
+                                current = c2;
+                            }
+                        }
+                    }
+                }
+            }
+            if (!string.IsNullOrWhiteSpace(current))
+                result.Add(current.TrimEnd());
+        }
+
+        if (result.Count == 0 && text.Length > 0) result.Add(text);
+        return result;
+    }
+
+    private static bool IsWordChar(char c)
+        => (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c is '\'' or '-' or '%' or '.';
+
+    private static bool IsClosingPunct(char c)
+        => c is '!' or '?' or '.' or ',' or ';' or ':' or ')' or ']'
+           or '！' or '？' or '。' or '，' or '、' or '；' or '：' or '）' or '】' or '」' or '』' or '…';
+
+    private static bool ShouldRotateInVertical(char c)
+        => c is '—' or '–' or '-' or '…' or '（' or '）' or '(' or ')' or '[' or ']' or '【' or '】' or '「' or '」' or '『' or '』' or '～' or '~' or ':' or '：';
+
+    private static RectangleF ComputeExpandedBox(RectangleF orig, IReadOnlyList<GroupedTextBlock> all, int selfIdx, int imgW, int imgH)
+    {
+        float padX = MathF.Max(24f, orig.Width * 0.25f);
+        float padY = MathF.Max(16f, orig.Height * 0.20f);
+        float left = MathF.Max(0f, orig.Left - padX * 0.5f);
+        float right = MathF.Min(imgW, orig.Right + padX * 0.5f);
+        float top = MathF.Max(0f, orig.Top - padY * 0.5f);
+        float bottom = MathF.Min(imgH, orig.Bottom + padY * 0.5f);
+
+        for (int j = 0; j < all.Count; j++)
+        {
+            if (j == selfIdx) continue;
+            var other = all[j].Bounds;
+            if (other.Bottom > orig.Top && other.Top < orig.Bottom)
+            {
+                if (other.Right <= orig.Left) left = MathF.Max(left, other.Right + KeepOutPx);
+                if (other.Left >= orig.Right) right = MathF.Min(right, other.Left - KeepOutPx);
+            }
+            if (other.Right > orig.Left && other.Left < orig.Right)
+            {
+                if (other.Bottom <= orig.Top) top = MathF.Max(top, other.Bottom + KeepOutPx);
+                if (other.Top >= orig.Bottom) bottom = MathF.Min(bottom, other.Top - KeepOutPx);
+            }
+        }
+
+        // 确保不会比原框更小
+        left = MathF.Min(left, orig.Left);
+        right = MathF.Max(right, orig.Right);
+        top = MathF.Min(top, orig.Top);
+        bottom = MathF.Max(bottom, orig.Bottom);
+        return RectangleF.FromLTRB(left, top, right, bottom);
+    }
+
+    private static unsafe (SKColor Mean, float StdDev) SampleBackgroundStats(SKBitmap bmp, RectangleF box)
+    {
+        int x0 = Math.Clamp((int)MathF.Floor(box.Left), 0, bmp.Width - 1);
+        int y0 = Math.Clamp((int)MathF.Floor(box.Top), 0, bmp.Height - 1);
+        int x1 = Math.Clamp((int)MathF.Ceiling(box.Right), x0 + 1, bmp.Width);
+        int y1 = Math.Clamp((int)MathF.Ceiling(box.Bottom), y0 + 1, bmp.Height);
+
+        int stepX = Math.Max(1, (x1 - x0) / 16);
+        int stepY = Math.Max(1, (y1 - y0) / 16);
+        double sr = 0, sg = 0, sb = 0, sLum = 0, sLum2 = 0;
+        int count = 0;
+
+        byte* basePtr = (byte*)bmp.GetPixels();
+        int stride = bmp.RowBytes;
+        for (int y = y0; y < y1; y += stepY)
+        {
+            byte* row = basePtr + (long)y * stride;
+            for (int x = x0; x < x1; x += stepX)
+            {
+                int px = x * 4;
+                byte b = row[px + 0], g = row[px + 1], r = row[px + 2];
+                double lum = 0.299 * r + 0.587 * g + 0.114 * b;
+                sr += r; sg += g; sb += b;
+                sLum += lum; sLum2 += lum * lum;
+                count++;
+            }
+        }
+        if (count == 0) return (SKColors.White, 0f);
+        double meanLum = sLum / count;
+        float std = MathF.Sqrt(MathF.Max(0f, (float)(sLum2 / count - meanLum * meanLum)));
+        var meanColor = new SKColor((byte)(sr / count), (byte)(sg / count), (byte)(sb / count));
+        return (meanColor, std);
+    }
+
+    private static float RelativeLuminance(SKColor c)
+    {
+        static float Chan(byte v)
+        {
+            float s = v / 255f;
+            return s <= 0.03928f ? s / 12.92f : MathF.Pow((s + 0.055f) / 1.055f, 2.4f);
+        }
+        return 0.2126f * Chan(c.Red) + 0.7152f * Chan(c.Green) + 0.0722f * Chan(c.Blue);
+    }
+
+    private static double WcagContrast(SKColor a, SKColor b)
+    {
+        float la = RelativeLuminance(a);
+        float lb = RelativeLuminance(b);
+        float l1 = MathF.Max(la, lb), l2 = MathF.Min(la, lb);
+        return (l1 + 0.05) / (l2 + 0.05);
+    }
+
+    private static SKTypeface ResolveTypeface(string targetLanguage, bool bold)
+    {
+        string[] candidates = targetLanguage switch
+        {
+            "ja" => new[] { "Yu Gothic UI", "Yu Gothic", "Meiryo", "Microsoft YaHei UI" },
+            "ko" => new[] { "Malgun Gothic", "Microsoft YaHei UI" },
+            "ru" or "uk" or "bg" or "sr" => new[] { "Segoe UI", "Arial" },
+            "ar" or "he" or "fa" or "ur" => new[] { "Segoe UI", "Tahoma" },
+            "th" => new[] { "Leelawadee UI", "Tahoma" },
+            _ => new[] { "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI" }
+        };
+        var weight = bold ? SKFontStyleWeight.Bold : SKFontStyleWeight.Normal;
+        var style = new SKFontStyle(weight, SKFontStyleWidth.Normal, SKFontStyleSlant.Upright);
+        foreach (var name in candidates)
+        {
+            var tf = SKTypeface.FromFamilyName(name, style);
+            if (tf != null && string.Equals(tf.FamilyName, name, StringComparison.OrdinalIgnoreCase))
+                return tf;
+            tf?.Dispose();
+        }
+        return SKTypeface.FromFamilyName(candidates[0], style) ?? SKTypeface.Default;
+    }
+}
