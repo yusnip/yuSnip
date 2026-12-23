@@ -145,14 +145,13 @@ public sealed class BingTranslationProvider : ITranslationProvider
         // 预热会话一次，避免后续分批各自抢刷
         try { await EnsureSessionAsync(forceRefresh: false, ct).ConfigureAwait(false); } catch { }
 
-        const int maxBatchItems = 25;
-        const int maxBatchChars = 1500;
-        var results = new string[segments.Count];
+        const int maxBatchItems = 12;
+        const int maxBatchChars = 1000;
+        var slices = new List<(int Start, string[] Items)>();
 
         int i = 0;
         while (i < segments.Count)
         {
-            ct.ThrowIfCancellationRequested();
             int start = i;
             int chars = 0;
             while (i < segments.Count && (i - start) < maxBatchItems)
@@ -165,11 +164,39 @@ public sealed class BingTranslationProvider : ITranslationProvider
 
             var slice = new string[i - start];
             for (int k = 0; k < slice.Length; k++) slice[k] = segments[start + k];
-
-            var batchRes = await TranslateSliceDivideAndConquerAsync(slice, sourceLang, targetLang, ct).ConfigureAwait(false);
-            if (!batchRes.Success) return batchRes;
-            for (int k = 0; k < slice.Length; k++) results[start + k] = batchRes.Translations[k];
+            slices.Add((start, slice));
         }
+
+        var results = new string[segments.Count];
+        TextSegmentsTranslationResult? firstFailure = null;
+        using var gate = new SemaphoreSlim(4, 4);
+        var tasks = new Task[slices.Count];
+        for (int idx = 0; idx < slices.Count; idx++)
+        {
+            var (start, slice) = slices[idx];
+            tasks[idx] = Task.Run(async () =>
+            {
+                await gate.WaitAsync(ct).ConfigureAwait(false);
+                try
+                {
+                    if (Volatile.Read(ref firstFailure) != null) return;
+                    var batchRes = await TranslateSliceDivideAndConquerAsync(slice, sourceLang, targetLang, ct).ConfigureAwait(false);
+                    if (!batchRes.Success)
+                    {
+                        Interlocked.CompareExchange(ref firstFailure, batchRes, null);
+                        return;
+                    }
+                    for (int k = 0; k < slice.Length; k++) results[start + k] = batchRes.Translations[k];
+                }
+                finally
+                {
+                    gate.Release();
+                }
+            }, ct);
+        }
+
+        await Task.WhenAll(tasks).ConfigureAwait(false);
+        if (firstFailure != null) return firstFailure;
 
         return new TextSegmentsTranslationResult { Success = true, Translations = results };
     }

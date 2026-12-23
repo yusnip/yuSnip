@@ -8144,6 +8144,14 @@ internal void ApplyInitialActionOptions(bool? shadow, bool lockInitially, bool c
     }
 }
 
+/// <summary>供组件下载完成/重试成功或设置页切换引擎后，自动续跑上次被中断的贴图翻译任务。</summary>
+public void TryRestartPendingTranslation()
+{
+    if (IsClosed || _isShowingTranslation || _bitmap == null) return;
+    if (_originalBeforeTranslate != null && _translatedImage != null) return;
+    OnTranslateClick(null, new RoutedEventArgs());
+}
+
 /// <summary>右键菜单"翻译"：对贴图图片或文本执行翻译（支持 Toggle 切换原文/译文）。</summary>
 private void OnTranslateClick(object? sender, RoutedEventArgs e)
     {
@@ -8264,7 +8272,12 @@ private void OnTranslateClick(object? sender, RoutedEventArgs e)
                             // ② 产商图片翻译。走无语言参数重载：产商回传的图上文字语种
                             //    与目标语言同族时自动改翻次级目标语言
                             var translator = new TranslationService(config);
-                var result = await TranslationFlow.TranslateImageAsync(translator, pngBytes).ConfigureAwait(false);
+                // 仅在尚未译完时重启（供组件下载重试成功或设置切换引擎后自动续跑）
+                var result = await TranslationFlow.TranslateImageAsync(
+                    translator,
+                    pngBytes,
+                    ownerSticker: this,
+                    onStageStatus: msg => Dispatcher.UIThread.Post(() => ShowTranslatingOverlay(msg))).ConfigureAwait(false);
 
                             if (!result.Success || result.ImageBytes == null)
                             {

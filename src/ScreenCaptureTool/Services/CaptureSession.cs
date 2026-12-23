@@ -1698,7 +1698,11 @@ public sealed class CaptureSession
                             // ② 产商图片翻译：识别、擦除、译文绘制一次完成，本地不参与任何渲染。
                             //    走无语言参数重载：产商回传的图上文字语种与目标语言同族时自动改翻次级目标语言
                             var translator = new TranslationService(config);
-                            var result = await TranslationFlow.TranslateImageAsync(translator, pngBytes).ConfigureAwait(false);
+                            var result = await TranslationFlow.TranslateImageAsync(
+                                translator,
+                                pngBytes,
+                                ownerSticker: sticker,
+                                onStageStatus: msg => Dispatcher.UIThread.Post(() => sticker?.ShowTranslatingOverlay(msg))).ConfigureAwait(false);
 
                             if (!result.Success || result.ImageBytes == null)
                             {

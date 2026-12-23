@@ -3980,6 +3980,8 @@ public partial class SettingsWindow : Window
         ClearSearchHighlight();
         HideStatus(); // 顺带取消并释放状态条的淡出计时 CTS，防止关闭后延时回调打到已销毁控件
         base.OnClosed(e);
+        // 若用户在设置中切换了可用引擎或刚完成组件下载，自动续跑被中断的翻译任务
+        Services.TranslationFlow.TryResumePendingIfReady();
     }
 
     // -------------------- 截图选框样式 --------------------

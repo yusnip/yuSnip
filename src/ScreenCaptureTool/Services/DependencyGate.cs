@@ -30,12 +30,27 @@ public static class DependencyGate
         _ => "运行组件",
     };
 
+    /// <summary>本地模型检查结果：区分用户主动取消与可自动续跑的失败/去设置。</summary>
+    public enum LocalMtEnsureOutcome
+    {
+        Ready = 0,
+        Cancelled = 1,
+        OpenedSettings = 2,
+        Failed = 3,
+    }
+
+    /// <summary>
+    /// 本地翻译就绪检查（返回 bool 兼容旧调用方）。
+    /// </summary>
+    public static async Task<bool> EnsureLocalMtAsync(AppSettings? settings = null)
+        => await EnsureLocalMtWithOutcomeAsync(settings).ConfigureAwait(false) == LocalMtEnsureOutcome.Ready;
+
     /// <summary>
     /// 本地翻译就绪检查：优先当前档位；若当前未装但另一档已就绪，自动切换使用已装档位；
     /// 任一档就绪时都会隐式补齐 LaMa 背景修复模型（已存在则秒过）。
     /// 两档都未安装时：若用户已在设置页明确选过档位，则跳过选择窗直接下载对应组合包；否则弹出模型选择窗。
     /// </summary>
-    public static async Task<bool> EnsureLocalMtAsync(AppSettings? settings = null)
+    public static async Task<LocalMtEnsureOutcome> EnsureLocalMtWithOutcomeAsync(AppSettings? settings = null)
     {
         settings ??= AppSettings.Current;
         bool preferLite = AppSettings.ParseTranslateLocalTier(settings.TranslateLocalTier) == LocalMtTier.Lite;
@@ -44,8 +59,8 @@ public static class DependencyGate
         bool liteReady = BergamotService.Instance.IsModelAvailable || DependencyManager.IsReady(DepIds.MtLite);
         bool proReady = LocalMtProWorker.Instance.IsModelAvailable || DependencyManager.IsReady(DepIds.MtPro);
 
-        if (preferLite && liteReady) return await EnsureLocalMtBundleAsync(DepIds.MtLite).ConfigureAwait(false);
-        if (!preferLite && proReady) return await EnsureLocalMtBundleAsync(DepIds.MtPro).ConfigureAwait(false);
+        if (preferLite && liteReady) return await EnsureLocalMtBundleOutcomeAsync(DepIds.MtLite).ConfigureAwait(false);
+        if (!preferLite && proReady) return await EnsureLocalMtBundleOutcomeAsync(DepIds.MtPro).ConfigureAwait(false);
 
         // 另一档已安装时自动无缝切换，不打扰用户重复下载
         if (preferLite && proReady)
@@ -53,14 +68,14 @@ public static class DependencyGate
             settings.TranslateLocalTier = "Pro";
             settings.TranslateLocalTierChosen = true;
             settings.Save();
-            return await EnsureLocalMtBundleAsync(otherId).ConfigureAwait(false);
+            return await EnsureLocalMtBundleOutcomeAsync(otherId).ConfigureAwait(false);
         }
         if (!preferLite && liteReady)
         {
             settings.TranslateLocalTier = "Lite";
             settings.TranslateLocalTierChosen = true;
             settings.Save();
-            return await EnsureLocalMtBundleAsync(otherId).ConfigureAwait(false);
+            return await EnsureLocalMtBundleOutcomeAsync(otherId).ConfigureAwait(false);
         }
 
         // 先尝试拉一次清单（不阻断弹窗）
@@ -68,7 +83,7 @@ public static class DependencyGate
 
         // 已在设置页明确选过档位：不再重复弹选择窗，直接拉起对应组合包下载
         if (settings.TranslateLocalTierChosen)
-            return await EnsureLocalMtBundleAsync(preferredId).ConfigureAwait(false);
+            return await EnsureLocalMtBundleOutcomeAsync(preferredId).ConfigureAwait(false);
 
         var tcs = new TaskCompletionSource<LocalMtPickerResult>();
         await Dispatcher.UIThread.InvokeAsync(() =>
@@ -86,10 +101,10 @@ public static class DependencyGate
             {
                 try { (Avalonia.Application.Current as App)?.OpenSettingsTranslate(); } catch { }
             });
-            return false;
+            return LocalMtEnsureOutcome.OpenedSettings;
         }
         if (choice == LocalMtPickerResult.Cancel)
-            return false;
+            return LocalMtEnsureOutcome.Cancelled;
 
         bool choosePro = choice == LocalMtPickerResult.DownloadPro;
         settings.TranslateLocalTier = choosePro ? "Pro" : "Lite";
@@ -97,7 +112,16 @@ public static class DependencyGate
         settings.Save();
 
         string depId = choosePro ? DepIds.MtPro : DepIds.MtLite;
-        return await EnsureLocalMtBundleAsync(depId).ConfigureAwait(false);
+        return await EnsureLocalMtBundleOutcomeAsync(depId).ConfigureAwait(false);
+    }
+
+    private static async Task<LocalMtEnsureOutcome> EnsureLocalMtBundleOutcomeAsync(string mtId)
+    {
+        if (await EnsureLocalMtBundleAsync(mtId).ConfigureAwait(false))
+            return LocalMtEnsureOutcome.Ready;
+        return DependencyManager.GetBundleSnapshot(mtId).State == DepState.Failed
+            ? LocalMtEnsureOutcome.Failed
+            : LocalMtEnsureOutcome.Cancelled;
     }
 
     /// <summary>本地翻译组合包入口：合并下载语言模型与隐式绑定的 LaMa 背景修复模型。</summary>

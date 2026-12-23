@@ -91,7 +91,7 @@ public static class LocalImageTranslation
                     ct.ThrowIfCancellationRequested();
                     if (!nResult.Success)
                     {
-                        AppLogger.Warn($"[本机图片翻译·神经] 翻译未完成 段落={grouping.Blocks.Count} 去重={uniqueBlocks.Length} 联网={transDoneMs}ms LaMa={inpaintDoneMs}ms");
+                        AppLogger.Warn($"[本机图片翻译·神经] 翻译未完成 provider={translator.Config.Provider} err={nResult.ErrorCode ?? "-"} 段落={grouping.Blocks.Count} 去重={uniqueBlocks.Length} 联网={transDoneMs}ms LaMa={inpaintDoneMs}ms");
                         return Fail(nResult.ErrorMessage ?? "图片文字翻译失败");
                     }
 
