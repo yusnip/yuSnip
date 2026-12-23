@@ -676,6 +676,7 @@ namespace ScreenCaptureTool.Core.Deps
                         r.OnDisk = need;
                     }
                     SetState(r, id, DepState.Ready);
+                    CleanupOldVersionDirs(p);
                     AppLogger.Info($"Deps: {id} {p.Version} 已就绪（落盘 {need / (1024 * 1024)} MB）");
                     PostReady(id);
                     return true;
@@ -712,6 +713,31 @@ namespace ScreenCaptureTool.Core.Deps
         private static void PostReady(string id)
         {
             if (id == DepIds.Ffmpeg) RefreshFfmpegProbe();
+        }
+
+        /// <summary>新版本就绪后，顺手清理同组件目录下的历史旧版本目录（如 mt-lite/1.4.0），避免白占磁盘。</summary>
+        private static void CleanupOldVersionDirs(DepPackageDef p)
+        {
+            try
+            {
+                string idDir = Path.Combine(DependencyCatalog.RootDir, p.Id);
+                if (!Directory.Exists(idDir)) return;
+                foreach (string sub in Directory.EnumerateDirectories(idDir))
+                {
+                    string ver = Path.GetFileName(sub);
+                    if (string.Equals(ver, p.Version, StringComparison.OrdinalIgnoreCase)) continue;
+                    try
+                    {
+                        Directory.Delete(sub, true);
+                        AppLogger.Info($"Deps: 已清理旧版本目录 {p.Id}/{ver}");
+                    }
+                    catch (Exception ex)
+                    {
+                        AppLogger.Warn($"Deps: 清理旧版本目录 {p.Id}/{ver} 失败：{ex.Message}");
+                    }
+                }
+            }
+            catch { }
         }
 
         /// <summary>重跑一遍 FFmpeg 定位与探测：就绪、卸载两条路都要它，缓存里那份路径才算数。</summary>

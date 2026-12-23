@@ -21,7 +21,4 @@ public enum TranslationProvider
 
     /// <summary>Microsoft Bing Translator（国内直连，免密钥）。</summary>
     Bing = 4,
-
-    /// <summary>Bilibili Index-Translate（35B 翻译模型，国内直连，免密钥，支持流式输出）。</summary>
-    BilibiliIndex = 5,
 }

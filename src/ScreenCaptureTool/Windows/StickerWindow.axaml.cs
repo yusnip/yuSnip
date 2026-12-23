@@ -8197,7 +8197,7 @@ private void OnTranslateClick(object? sender, RoutedEventArgs e)
             var config = settings.ToTranslationConfig();
             if (!config.IsValid)
             {
-                StickerToastWindow.ShowAtTop("请先在设置中配置翻译服务 API 密钥");
+                StickerToastWindow.ShowAtTop("请在设置中开启翻译服务，或配置百度/有道 API 密钥");
                 return;
             }
 

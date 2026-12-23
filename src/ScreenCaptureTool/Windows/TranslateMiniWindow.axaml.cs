@@ -337,7 +337,7 @@ public partial class TranslateMiniWindow : Window
         if (!_config.IsValid)
         {
             _cts?.Cancel();
-            ShowError("CONFIG_ERROR", "未配置翻译服务密钥，请在设置中配置");
+            ShowError("CONFIG_ERROR", "请在设置中开启翻译服务，或配置百度/有道 API 密钥");
             return;
         }
         _ = TranslateAsync(new TranslationService(_config));
@@ -368,6 +368,21 @@ public partial class TranslateMiniWindow : Window
             var sw = Stopwatch.StartNew();
             try
             {
+                if (_config.Provider == TranslationProvider.Local)
+                {
+                    if (!await Services.DependencyGate.EnsureLocalMtAsync(_settings).ConfigureAwait(false))
+                    {
+                        await Dispatcher.UIThread.InvokeAsync(() =>
+                        {
+                            if (ct.IsCancellationRequested || _closing) return;
+                            _translating = false;
+                            ShowError("CANCELLED", "已取消模型下载");
+                        });
+                        return;
+                    }
+                    translator = new TranslationService(AppSettings.Current.ToTranslationConfig());
+                    engine = TranslationFlow.GetEngineName(translator.Config);
+                }
                 var r = streaming
                     ? await translator.TranslateTextStreamAsync(source, sourceLang, targetLang, async snapshot =>
                     {

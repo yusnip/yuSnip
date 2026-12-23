@@ -130,7 +130,7 @@ public static class TranslationFlow
         bool ready = config.Provider switch
         {
             TranslationProvider.Local => ocrReady && DependencyManager.IsLocalMtBundleReady(activeMtId),
-            TranslationProvider.Bing or TranslationProvider.BilibiliIndex =>
+            TranslationProvider.Bing =>
                 ocrReady && (candidate.Kind == PendingKind.OcrText || DependencyManager.IsInpaintAvailable()),
             TranslationProvider.Baidu or TranslationProvider.Youdao =>
                 candidate.Kind == PendingKind.StickerImage || ocrReady,
@@ -178,7 +178,7 @@ public static class TranslationFlow
         }
     }
 
-    /// <summary>免密钥在线引擎（Microsoft Bing / Bilibili Index-Translate）与本地离线模型在本机生成译文图；付费服务（百度/有道）继续使用各自产商图片接口。</summary>
+    /// <summary>Microsoft Bing Translator 与本地离线模型在本机生成译文图；付费服务（百度/有道）继续使用各自产商图片接口。</summary>
     public static async Task<ImageTranslationResult> TranslateImageAsync(TranslationService translator, byte[] png,
         CancellationToken ct = default)
         => await TranslateImageAsync(translator, png, null, null, ct).ConfigureAwait(false);
@@ -273,7 +273,6 @@ public static class TranslationFlow
         return config.Provider switch
         {
             TranslationProvider.Bing => "Microsoft Bing",
-            TranslationProvider.BilibiliIndex => "Index-Translate",
             TranslationProvider.Baidu => "百度翻译 API",
             TranslationProvider.Youdao => "有道智云 API",
             TranslationProvider.Local => config.LocalTier == LocalMtTier.Lite ? "Mozilla Bergamot" : "混元 Hy-MT3",
@@ -383,6 +382,7 @@ public static class TranslationFlow
                         }
                         return;
                     }
+                    settings = AppSettings.Current;
                     if (AppSettings.ParseTranslateLocalTier(settings.TranslateLocalTier) == LocalMtTier.Pro)
                         LocalMtProWorker.Instance.PrewarmAsync(settings.TranslateLocalIdleMinutes);
                 }

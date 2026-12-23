@@ -2167,7 +2167,6 @@ public partial class SettingsWindow : Window
         bool enabled = RadTranslateOn?.IsChecked == true;
         string activeTag = GetSelectedTranslateProviderTag();
         bool bingActive = enabled && activeTag == "Bing";
-        bool biliActive = enabled && activeTag == "BilibiliIndex";
         bool localActive = enabled && activeTag == "Local";
         bool baiduActive = enabled && activeTag == "Baidu";
         bool youdaoActive = enabled && activeTag == "Youdao";
@@ -2183,7 +2182,6 @@ public partial class SettingsWindow : Window
             TxtTranslateProviderHint.Text = activeTag switch
             {
                 "Bing" => "免配置国内直连，支持百余语种；图片到图片模式复用本机 LaMa 无痕修复。",
-                "BilibiliIndex" => "免配置国内直连（35B 翻译模型），支持流式输出；图片到图片模式复用本机 LaMa 无痕修复。",
                 "Local" => "完全离线运行，按需下载 Mozilla Bergamot（中英互译）或腾讯混元 Hy-MT3（102 语种）。",
                 "Baidu" => "使用自有百度翻译开放平台密钥，支持云端文本与图片翻译。",
                 "Youdao" => "使用自有有道智云密钥，支持云端文本与图片翻译。",
@@ -2192,11 +2190,11 @@ public partial class SettingsWindow : Window
         }
 
         if (TxtTranslateModeHint != null)
-            TxtTranslateModeHint.Text = (localActive || bingActive || biliActive)
+            TxtTranslateModeHint.Text = (localActive || bingActive)
                 ? "图片到图片：本机 OCR + LaMa 无痕背景修复与重排；文字翻译由所选引擎完成。"
                 : "图片到文本：OCR 识别后翻译为纯文本；图片到图片：由服务商接口将译文覆盖回原图对应位置。";
 
-        bool showLocalPipelineCard = localActive || bingActive || biliActive;
+        bool showLocalPipelineCard = localActive || bingActive;
         if (LocalMtCard != null) LocalMtCard.IsVisible = showLocalPipelineCard;
         if (RowLocalMtTier != null) RowLocalMtTier.IsVisible = localActive;
         if (DividerLocalMtTier != null) DividerLocalMtTier.IsVisible = localActive;
@@ -2209,7 +2207,7 @@ public partial class SettingsWindow : Window
         if (RadTranslateImageToImage != null)
         {
             RadTranslateImageToImage.IsEnabled = true;
-            ToolTip.SetTip(RadTranslateImageToImage, (localActive || bingActive || biliActive) ? "复用本机 OCR + LaMa 修复 + 所选翻译引擎" : null);
+            ToolTip.SetTip(RadTranslateImageToImage, (localActive || bingActive) ? "复用本机 OCR + LaMa 修复 + 所选翻译引擎" : null);
         }
 
         if (localActive)
@@ -3895,7 +3893,7 @@ public partial class SettingsWindow : Window
         if (id == DepIds.Ocr) Services.CaptureSession.ShutdownSharedOcr();
 
         var (freed, err) = await DependencyManager.UninstallAsync(id);
-        // 若卸载的是当前选中的翻译包而另一档仍就绪，自动切换至已就绪档位
+        // 若卸载的是当前选中的翻译包而另一档仍就绪，自动切换至已就绪档位；若两档均已卸空则重置选择标记
         if (id == DepIds.MtPro && _settings.TranslateLocalTier == "Pro" && BergamotService.Instance.IsModelAvailable)
         {
             _settings.TranslateLocalTier = "Lite";
@@ -3906,6 +3904,13 @@ public partial class SettingsWindow : Window
         {
             _settings.TranslateLocalTier = "Pro";
             if (RadLocalMtPro != null) RadLocalMtPro.IsChecked = true;
+            AutoSaveSettings();
+        }
+        else if (id is DepIds.MtLite or DepIds.MtPro
+            && !BergamotService.Instance.IsModelAvailable
+            && !LocalMtProWorker.Instance.IsModelAvailable)
+        {
+            _settings.TranslateLocalTierChosen = false;
             AutoSaveSettings();
         }
         RefreshDepsUi();
@@ -7675,8 +7680,8 @@ public partial class SettingsWindow : Window
             Page = SettingsPage.Translate,
             Category = "OCR与翻译",
             Title = "翻译服务商",
-            Description = "选择 Microsoft Bing Translator、Bilibili Index-Translate、本地离线模型（Mozilla Bergamot / 腾讯混元 Hy-MT3），或配置百度/有道 API。",
-            Keywords = "fanyi translate bing microsoft bilibili index local offline bergamot firefox 混元 轻量包 高精包 离线翻译 本地模型 baidu youdao 百度翻译 有道翻译 服务商 引擎 翻译接口",
+            Description = "选择 Microsoft Bing Translator、本地离线模型（Mozilla Bergamot / 腾讯混元 Hy-MT3），或配置百度/有道 API。",
+            Keywords = "fanyi translate bing microsoft local offline bergamot firefox 混元 轻量包 高精包 离线翻译 本地模型 baidu youdao 百度翻译 有道翻译 服务商 引擎 翻译接口",
             GetTarget = () => CmbTranslateProvider
         });
         _searchIndex.Add(new SettingSearchItem

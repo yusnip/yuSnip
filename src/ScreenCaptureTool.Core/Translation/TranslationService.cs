@@ -172,7 +172,7 @@ public sealed partial class TranslationService
         }
         if (imageBytes == null || imageBytes.Length == 0)
             return ImageTranslationResult.Fail(ImageTranslationFailure.Unknown, "图片数据为空");
-        if (_config.Provider is TranslationProvider.Local or TranslationProvider.Bing or TranslationProvider.BilibiliIndex)
+        if (_config.Provider is TranslationProvider.Local or TranslationProvider.Bing)
             return ImageTranslationResult.Fail(ImageTranslationFailure.Unknown, "该引擎图片翻译走本机管线，不调用云端图片接口");
 
         // 百度图片翻译 V2.0 的语种表比文本接口窄（少繁体中文/泰/越/阿）。
@@ -292,7 +292,6 @@ public sealed partial class TranslationService
             return config.Provider switch
             {
                 TranslationProvider.Bing => new BingTranslationProvider(config.TimeoutMs),
-                TranslationProvider.BilibiliIndex => new BilibiliIndexTranslationProvider(SharedHttpClient, config.TimeoutMs),
                 TranslationProvider.Local => new LocalMtTranslationProvider(config),
                 TranslationProvider.Baidu => new BaiduTranslationProvider(
                     config.AppId, config.SecretKey, SharedHttpClient, config.TimeoutMs),

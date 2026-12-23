@@ -427,7 +427,7 @@ public partial class TranslationResultWindow : Window
 
         if (!_config.IsValid)
         {
-            SetStatus("请在设置中启用本地模型，或配置百度/有道翻译的密钥", true);
+            SetStatus("请在设置中开启翻译服务，或配置百度/有道 API 密钥", true);
             return;
         }
 
@@ -444,6 +444,21 @@ public partial class TranslationResultWindow : Window
 
         try
         {
+            if (_config.Provider == TranslationProvider.Local)
+            {
+                if (!await Services.DependencyGate.EnsureLocalMtAsync(AppSettings.Current).ConfigureAwait(false))
+                {
+                    await Dispatcher.UIThread.InvokeAsync(() =>
+                    {
+                        if (ct.IsCancellationRequested || text != TxtSource.Text) return;
+                        SetLoading(false);
+                        SetStatus("已取消模型下载", true);
+                    });
+                    return;
+                }
+                _config = AppSettings.Current.ToTranslationConfig();
+                translator = new TranslationService(_config);
+            }
             var result = await translator.TranslateDocumentAsync(text, sourceLang, targetLang, null, ct).ConfigureAwait(false);
             sw.Stop();
 

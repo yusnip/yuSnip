@@ -1542,6 +1542,11 @@ public sealed class CaptureSession
 
             var settings = AppSettings.Load();
             var config = settings.ToTranslationConfig();
+            if (!config.IsValid)
+            {
+                StickerToastWindow.ShowAtTop("请在设置中开启翻译服务，或配置百度/有道 API 密钥");
+                return;
+            }
 
             // 确定翻译模式：脚本指令优先，其次跟随设置
             //   TranslateImageToImage → 强制图片到图片
@@ -1611,7 +1616,13 @@ public sealed class CaptureSession
                             }
                             string sourceText = sb.ToString();
 
-                            // ③ 文本翻译（走无语言参数重载：源语言与目标语言相同时自动回退至次级目标语言）
+                            // ③ 文本翻译（本地模型未下载时先拉起选择与下载）
+                            if (config.Provider == TranslationProvider.Local)
+                            {
+                                if (!await DependencyGate.EnsureLocalMtAsync(settings).ConfigureAwait(false))
+                                    return;
+                                config = AppSettings.Current.ToTranslationConfig();
+                            }
                             var translator = new TranslationService(config);
                             var textResult = await translator.TranslateTextAsync(sourceText).ConfigureAwait(false);
 

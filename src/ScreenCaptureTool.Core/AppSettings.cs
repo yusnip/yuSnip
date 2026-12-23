@@ -233,7 +233,7 @@ namespace ScreenCaptureTool.Core
         public string OcrToastPosition = "BottomCenter";
         /// <summary>OCR 静默复制提示窗等待秒数：3 / 5（默认）/ 10。鼠标悬停期间倒计时暂停，不计入该时长。</summary>
         public int OcrToastSeconds = 5;
-        /// <summary>翻译服务商：Bing（默认 Microsoft Bing Translator）/ BilibiliIndex / Local / Baidu / Youdao / None。</summary>
+        /// <summary>翻译服务商：Bing（默认 Microsoft Bing Translator）/ Local / Baidu / Youdao / None。</summary>
         public string TranslateProvider = "Bing";
         /// <summary>最近一次启用的翻译服务商（用于在「关闭 / 开启」分段开关间记忆上次引擎）。</summary>
         public string TranslateLastActiveProvider = "Bing";
@@ -2564,12 +2564,12 @@ namespace ScreenCaptureTool.Core
                 || string.Equals(v, "Microsoft", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(v, "Microsoft Bing", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(v, "微软", StringComparison.OrdinalIgnoreCase)
-                || string.Equals(v, "必应", StringComparison.OrdinalIgnoreCase)) return "Bing";
-            if (string.Equals(v, "BilibiliIndex", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(v, "必应", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(v, "BilibiliIndex", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(v, "bilibili-index", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(v, "Index-Translate", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(v, "Bilibili", StringComparison.OrdinalIgnoreCase)
-                || string.Equals(v, "哔哩哔哩", StringComparison.OrdinalIgnoreCase)) return "BilibiliIndex";
+                || string.Equals(v, "哔哩哔哩", StringComparison.OrdinalIgnoreCase)) return "Bing";
             if (string.Equals(v, "Local", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(v, "本地", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(v, "本地模型", StringComparison.OrdinalIgnoreCase)
@@ -2587,7 +2587,6 @@ namespace ScreenCaptureTool.Core
             return v switch
             {
                 "Bing" => Translation.TranslationProvider.Bing,
-                "BilibiliIndex" => Translation.TranslationProvider.BilibiliIndex,
                 "Baidu" => Translation.TranslationProvider.Baidu,
                 "Local" => Translation.TranslationProvider.Local,
                 "Youdao" => Translation.TranslationProvider.Youdao,

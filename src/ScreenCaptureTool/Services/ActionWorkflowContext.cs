@@ -410,6 +410,13 @@ internal sealed class ActionWorkflowContext : IDisposable
         else
         {
             if (input.Image != null && !await DependencyGate.EnsureAsync(DepIds.Ocr)) return false;
+            if (config.Provider == TranslationProvider.Local)
+            {
+                if (!await DependencyGate.EnsureLocalMtAsync(settings)) return false;
+                config = settings.ToTranslationConfig();
+                if (!string.IsNullOrEmpty(targetLangOverride)) config.TargetLanguage = targetLangOverride;
+                translator = new TranslationService(config);
+            }
             using var pending = new PendingNotice("正在翻译本次内容...");
             string source = input.Image != null
                 ? await CaptureSession.GetSharedOcrService().ExtractTextAsync(input.Image) : input.RequireText();
