@@ -97,9 +97,17 @@ def parse_changelog_txt(txt_path: str) -> list[dict]:
             else:
                 col_idx = -1
                 for ch in ("：", ":"):
-                    pos = t_raw.find(ch)
-                    if pos != -1 and (col_idx == -1 or pos < col_idx):
-                        col_idx = pos
+                    start = 0
+                    while True:
+                        pos = t_raw.find(ch, start)
+                        if pos == -1:
+                            break
+                        if ch == ":" and t_raw[pos : pos + 3] == "://":
+                            start = pos + 3
+                            continue
+                        if col_idx == -1 or pos < col_idx:
+                            col_idx = pos
+                        break
                 if col_idx != -1 and col_idx < 30:
                     cur_item = {
                         "title": t_raw[:col_idx].strip(),
@@ -123,6 +131,11 @@ def parse_changelog_txt(txt_path: str) -> list[dict]:
 def fmt(s: str) -> str:
     if not s:
         return ""
+    s = re.sub(
+        r"\[([^\]]+)\]\((https?://[^\s)]+)\)",
+        r'<a href="\2" target="_blank" rel="noopener noreferrer">\1</a>',
+        s,
+    )
     s = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", s)
     q = chr(96)
     return re.sub(q + r"([^" + q + r"]+)" + q, r"<code>\1</code>", s)
