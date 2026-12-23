@@ -152,7 +152,7 @@ public sealed unsafe class BergamotService : IDisposable
                 return TextTranslationResult.Fail("MODEL_NOT_INSTALLED", "尚未下载轻量离线包（Mozilla Bergamot）");
             if (!IsSupportedDirection(text, sourceLang, targetLang, out bool zhToEn))
                 return TextTranslationResult.Fail("UNSUPPORTED_LANGUAGE",
-                    "Mozilla Bergamot 轻量包仅支持中英双向互译。请切换「腾讯混元 Hy-MT3（102 语种）」或 Microsoft Bing Translator。");
+                    "Mozilla Bergamot 轻量包仅支持中英双向互译。请切换「腾讯混元 Hy-MT3（102 语种）」或微软翻译。");
 
             EnterCall(idleMinutes);
             try
@@ -204,7 +204,7 @@ public sealed unsafe class BergamotService : IDisposable
             string sample = string.Join(' ', segments);
             if (!IsSupportedDirection(sample, sourceLang, targetLang, out bool zhToEn))
                 return TextSegmentsTranslationResult.Fail("UNSUPPORTED_LANGUAGE",
-                    "Mozilla Bergamot 轻量包仅支持中英双向互译。请切换「腾讯混元 Hy-MT3（102 语种）」或 Microsoft Bing Translator。");
+                    "Mozilla Bergamot 轻量包仅支持中英双向互译。请切换「腾讯混元 Hy-MT3（102 语种）」或微软翻译。");
 
             EnterCall(idleMinutes);
             try

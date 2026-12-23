@@ -2347,7 +2347,7 @@
                                                 <TextBlock x:Name="TxtTranslateProviderHint" Text="免配置国内直连，支持百余语种；图片到图片模式复用本机 LaMa 无痕修复。" Classes="fieldHint" TextWrapping="Wrap" />
                                             </StackPanel>
                                             <ComboBox x:Name="CmbTranslateProvider" Grid.Column="1" MinWidth="220" VerticalAlignment="Center" SelectionChanged="OnTranslateProviderSelectionChanged">
-                                                <ComboBoxItem Tag="Bing" Content="Microsoft Bing Translator"
+                                                <ComboBoxItem Tag="Bing" Content="微软翻译"
                                                               ToolTip.Tip="免下载、免配置密钥，国内直连支持百余语种；依赖在线公共接口，偶发限流或波动时可切换其他引擎。" />
                                                 <ComboBoxItem Tag="Local" Content="本地离线模型"
                                                               ToolTip.Tip="完全离线运行，不依赖外网、不上传截图内容；首次使用时按需下载模型（Mozilla Bergamot / 腾讯混元 Hy-MT3）。" />

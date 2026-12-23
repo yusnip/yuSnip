@@ -2563,6 +2563,7 @@ namespace ScreenCaptureTool.Core
             if (string.Equals(v, "Bing", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(v, "Microsoft", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(v, "Microsoft Bing", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(v, "微软翻译", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(v, "微软", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(v, "必应", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(v, "BilibiliIndex", StringComparison.OrdinalIgnoreCase)

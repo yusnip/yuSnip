@@ -7680,8 +7680,8 @@ public partial class SettingsWindow : Window
             Page = SettingsPage.Translate,
             Category = "OCR与翻译",
             Title = "翻译服务商",
-            Description = "选择 Microsoft Bing Translator、本地离线模型（Mozilla Bergamot / 腾讯混元 Hy-MT3），或配置百度/有道 API。",
-            Keywords = "fanyi translate bing microsoft local offline bergamot firefox 混元 轻量包 高精包 离线翻译 本地模型 baidu youdao 百度翻译 有道翻译 服务商 引擎 翻译接口",
+            Description = "选择微软翻译、本地离线模型（Mozilla Bergamot / 腾讯混元 Hy-MT3），或配置百度/有道 API。",
+            Keywords = "fanyi translate bing microsoft 微软翻译 必应 local offline bergamot firefox 混元 轻量包 高精包 离线翻译 本地模型 baidu youdao 百度翻译 有道翻译 服务商 引擎 翻译接口",
             GetTarget = () => CmbTranslateProvider
         });
         _searchIndex.Add(new SettingSearchItem

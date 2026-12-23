@@ -14,7 +14,7 @@ using System.Threading.Tasks;
 namespace ScreenCaptureTool.Core.Translation;
 
 /// <summary>
-/// Microsoft Bing Translator（国内直连 <c>cn.bing.com/ttranslatev3</c>，免密钥、免下载，支持百余语种）。
+/// 微软翻译（国内直连 <c>cn.bing.com/ttranslatev3</c>，免密钥、免下载，支持百余语种）。
 /// 会话凭据（Cookie / IG / IID / key / token）缓存 20 分钟并支持失效自动刷新一次。
 /// 全程使用 <see cref="JsonDocument"/>，100% NativeAOT 安全。
 /// </summary>
@@ -93,13 +93,13 @@ public sealed class BingTranslationProvider : ITranslationProvider
                 string body = await resp.Content.ReadAsStringAsync(timeout.Token).ConfigureAwait(false);
 
                 if (resp.StatusCode == HttpStatusCode.TooManyRequests)
-                    return TextTranslationResult.Fail("RATE_LIMITED", "Microsoft Bing Translator 请求过于频繁，请稍后重试");
+                    return TextTranslationResult.Fail("RATE_LIMITED", "微软翻译 请求过于频繁，请稍后重试");
 
                 if (!resp.IsSuccessStatusCode)
                 {
                     if (attempt == 0 && resp.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
                         continue;
-                    return TextTranslationResult.Fail("HTTP_" + (int)resp.StatusCode, "Microsoft Bing Translator 暂时不可用，请稍后重试或切换其他引擎");
+                    return TextTranslationResult.Fail("HTTP_" + (int)resp.StatusCode, "微软翻译 暂时不可用，请稍后重试或切换其他引擎");
                 }
 
                 if (TryParseTranslation(body, out string translated, out string? detected))
@@ -107,17 +107,17 @@ public sealed class BingTranslationProvider : ITranslationProvider
 
                 // 会话过期或返回状态异常对象（如 statusCode 205）→ 刷新一次会话重试
                 if (attempt == 0) continue;
-                return TextTranslationResult.Fail("BAD_RESPONSE", "Microsoft Bing Translator 未返回有效译文，请稍后重试或切换其他引擎");
+                return TextTranslationResult.Fail("BAD_RESPONSE", "微软翻译 未返回有效译文，请稍后重试或切换其他引擎");
             }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested)
             {
                 if (attempt == 0) continue;
-                return TextTranslationResult.Fail("TIMEOUT", "Microsoft Bing Translator 请求超时，请稍后重试");
+                return TextTranslationResult.Fail("TIMEOUT", "微软翻译 请求超时，请稍后重试");
             }
             catch (HttpRequestException)
             {
                 if (attempt == 0) continue;
-                return TextTranslationResult.Fail("NETWORK", "无法连接 Microsoft Bing Translator，请检查网络或切换其他引擎");
+                return TextTranslationResult.Fail("NETWORK", "无法连接 微软翻译，请检查网络或切换其他引擎");
             }
             catch (Exception ex) when (attempt == 0)
             {
@@ -125,11 +125,11 @@ public sealed class BingTranslationProvider : ITranslationProvider
             }
             catch (Exception ex)
             {
-                return TextTranslationResult.Fail("BING_ERROR", "Microsoft Bing Translator 调用失败：" + ex.Message);
+                return TextTranslationResult.Fail("BING_ERROR", "微软翻译 调用失败：" + ex.Message);
             }
         }
 
-        return TextTranslationResult.Fail("BAD_RESPONSE", "Microsoft Bing Translator 暂时不可用");
+        return TextTranslationResult.Fail("BAD_RESPONSE", "微软翻译 暂时不可用");
     }
 
     /// <summary>
@@ -251,7 +251,7 @@ public sealed class BingTranslationProvider : ITranslationProvider
         byte[] imageBytes, string sourceLang, string targetLang, CancellationToken ct = default)
     {
         return Task.FromResult(ImageTranslationResult.Fail(
-            ImageTranslationFailure.Unknown, "Microsoft Bing Translator 图片翻译请通过 LocalImageTranslation 管线调用"));
+            ImageTranslationFailure.Unknown, "微软翻译 图片翻译请通过 LocalImageTranslation 管线调用"));
     }
 
     private async Task<SessionInfo> EnsureSessionAsync(bool forceRefresh, CancellationToken ct)
@@ -277,7 +277,7 @@ public sealed class BingTranslationProvider : ITranslationProvider
             var iidM = IidRegex.Match(html);
             var abM = AbuseRegex.Match(html);
             if (!igM.Success || !abM.Success)
-                throw new InvalidOperationException("无法解析 Microsoft Bing Translator 会话凭据");
+                throw new InvalidOperationException("无法解析 微软翻译 会话凭据");
 
             string ig = igM.Groups[1].Value;
             string iid = iidM.Success ? iidM.Groups[1].Value : "translator.5028";
