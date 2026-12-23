@@ -5,8 +5,8 @@
         x:Class="ScreenCaptureTool.Windows.LocalMtPickerWindow"
         Icon="/Assets/Black.ico"
         Title="选择本地翻译模型 - yuSnip"
-        Width="520"
-        SizeToContent="Height"
+        Width="460"
+        Height="312"
         CanResize="False"
         ShowInTaskbar="True"
         Topmost="True"
@@ -21,109 +21,183 @@
     <Window.Styles>
         <StyleInclude Source="/Themes/Workspace.axaml" />
         <StyleInclude Source="/Themes/WorkspaceToolTips.axaml" />
+
+        <Style Selector="Border.mtPickerRow">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Padding" Value="16,12" />
+        </Style>
+        <Style Selector="Border.mtPickerRow:pointerover">
+            <Setter Property="Background" Value="{DynamicResource SctRowHoverBgBrush}" />
+        </Style>
+        <Style Selector="Border.mtPickerRow.selected, Border.mtPickerRow.selected:pointerover">
+            <Setter Property="Background" Value="#18797EFE" />
+        </Style>
+
+        <Style Selector="Border.mtRadioRing">
+            <Setter Property="Width" Value="16" />
+            <Setter Property="Height" Value="16" />
+            <Setter Property="CornerRadius" Value="8" />
+            <Setter Property="BorderThickness" Value="1.5" />
+            <Setter Property="BorderBrush" Value="{DynamicResource SctBorderBrush}" />
+            <Setter Property="Background" Value="Transparent" />
+        </Style>
+        <Style Selector="Border.mtPickerRow.selected Border.mtRadioRing">
+            <Setter Property="BorderBrush" Value="{DynamicResource SctAccentBrush}" />
+            <Setter Property="Background" Value="{DynamicResource SctAccentBrush}" />
+        </Style>
+
+        <Style Selector="Ellipse.mtRadioDot">
+            <Setter Property="Width" Value="6" />
+            <Setter Property="Height" Value="6" />
+            <Setter Property="Fill" Value="White" />
+            <Setter Property="IsVisible" Value="False" />
+        </Style>
+        <Style Selector="Border.mtPickerRow.selected Ellipse.mtRadioDot">
+            <Setter Property="IsVisible" Value="True" />
+        </Style>
+
+        <Style Selector="Button.mtLinkBtn">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="MinWidth" Value="0" />
+            <Setter Property="MinHeight" Value="0" />
+            <Setter Property="Foreground" Value="{DynamicResource SctTextTertiaryBrush}" />
+            <Setter Property="Cursor" Value="Hand" />
+        </Style>
+        <Style Selector="Button.mtLinkBtn:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Foreground" Value="{DynamicResource SctAccentBrush}" />
+        </Style>
+        <Style Selector="Button.mtLinkBtn:pressed /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Foreground" Value="{DynamicResource SctAccentPressedBrush}" />
+        </Style>
     </Window.Styles>
 
     <Border Background="{DynamicResource SctBackgroundBrush}"
-            BorderBrush="{DynamicResource SctSoftBorderBrush}" BorderThickness="1" ClipToBounds="True">
-        <Grid RowDefinitions="34,Auto,Auto">
+            BorderBrush="{DynamicResource SctCardBorderBrush}"
+            BorderThickness="1"
+            ClipToBounds="True">
+        <Grid>
+            <!-- 主布局：标题区 / 统一双行选择条 / 下方呼吸留白 / 底部操作栏 -->
+            <Grid RowDefinitions="Auto,Auto,*,Auto">
 
-            <!-- 标题栏 -->
-            <Border Grid.Row="0" Background="{DynamicResource SctPanelBrush}" PointerPressed="OnTitleBarPointerPressed">
-                <Grid ColumnDefinitions="Auto,*,Auto">
-                    <TextBlock Grid.Column="0" Text="选择本地翻译模型" VerticalAlignment="Center" FontSize="12.5" FontWeight="SemiBold"
-                               Foreground="{DynamicResource SctTextPrimaryBrush}" Margin="16,0,0,0" />
-                    <Button Grid.Column="2" Classes="titleIcon" CornerRadius="{DynamicResource SctRadiusControl}" AutomationProperties.Name="关闭"
-                            Width="30" Height="26" MinWidth="30" MinHeight="26"
-                            Click="OnCancelClick" Margin="0,0,4,0">
-                        <Path Classes="workspaceIcon" Width="10" Height="10" Data="{x:Static win:WorkspaceIconGeometry.Close}" />
-                    </Button>
-                </Grid>
-            </Border>
-
-            <!-- 内容区 -->
-            <StackPanel Grid.Row="1" Margin="18,14,18,10" Spacing="12">
-                <TextBlock Text="首次使用本地离线翻译，请选择要下载的模型包（后续可在设置中随时切换或卸载）。"
-                           FontSize="12.5" TextWrapping="Wrap"
-                           Foreground="{DynamicResource SctTextSecondaryBrush}" />
-
-                <Grid ColumnDefinitions="*,12,*">
-                    <!-- 轻量包：约 147 MB（含背景修复，仅英→中） -->
-                    <controls:ContinuousBorder x:Name="CardLite" Grid.Column="0"
-                                               CornerRadius="12" Padding="14,13"
-                                               Background="{DynamicResource SctCardBrush}"
-                                               BorderBrush="{DynamicResource SctSoftBorderBrush}"
-                                               BorderThickness="1.5"
-                                               Cursor="Hand"
-                                               PointerPressed="OnSelectLiteClick">
-                        <StackPanel Spacing="6">
-                            <Grid ColumnDefinitions="*,Auto">
-                                <TextBlock Text="轻量包" FontSize="14.5" FontWeight="SemiBold"
-                                           Foreground="{DynamicResource SctTextPrimaryBrush}" />
-                                <TextBlock Grid.Column="1" Text="约 147 MB" FontSize="11.5" VerticalAlignment="Center"
-                                           Foreground="{DynamicResource SctTextTertiaryBrush}" />
-                            </Grid>
-                            <TextBlock Text="Opus-MT 离线翻译 + 无痕背景修复 · 零额外运行库"
-                                       FontSize="11.5" TextWrapping="Wrap"
-                                       Foreground="{DynamicResource SctTextTertiaryBrush}" />
-                            <Border Margin="0,4,0,0" CornerRadius="6" Padding="8,5"
-                                    Background="{DynamicResource SctRowBgBrush}">
-                                <TextBlock Text="仅支持英语 → 中文，不支持中译英或其他语言"
-                                           FontSize="11.5" FontWeight="Medium" TextWrapping="Wrap"
-                                           Foreground="{DynamicResource SctWarnBrush}" />
-                            </Border>
-                        </StackPanel>
-                    </controls:ContinuousBorder>
-
-                    <!-- 高精包：约 574 MB（含背景修复，102 语种，默认推荐） -->
-                    <controls:ContinuousBorder x:Name="CardPro" Grid.Column="2"
-                                               CornerRadius="12" Padding="14,13"
-                                               Background="{DynamicResource SctCardBrush}"
-                                               BorderBrush="{DynamicResource SctAccentBrush}"
-                                               BorderThickness="1.5"
-                                               Cursor="Hand"
-                                               PointerPressed="OnSelectProClick">
-                        <StackPanel Spacing="6">
-                            <Grid ColumnDefinitions="Auto,*,Auto">
-                                <TextBlock Grid.Column="0" Text="高精包" FontSize="14.5" FontWeight="SemiBold"
-                                           Foreground="{DynamicResource SctTextPrimaryBrush}" />
-                                <Border Grid.Column="1" Margin="7,0,0,0" Padding="6,1" CornerRadius="4"
-                                        HorizontalAlignment="Left" VerticalAlignment="Center"
-                                        Background="{DynamicResource SctAccentBrush}">
-                                    <TextBlock Text="推荐" FontSize="10.5" FontWeight="SemiBold" Foreground="White" />
-                                </Border>
-                                <TextBlock Grid.Column="2" Text="约 574 MB" FontSize="11.5" VerticalAlignment="Center"
-                                           Foreground="{DynamicResource SctTextTertiaryBrush}" />
-                            </Grid>
-                            <TextBlock Text="混元 Hy-MT3 1.25-bit + 无痕背景修复 · 独立子进程用完自动释放内存"
-                                       FontSize="11.5" TextWrapping="Wrap"
-                                       Foreground="{DynamicResource SctTextTertiaryBrush}" />
-                            <TextBlock Margin="0,4,0,0" Text="支持中 / 英 / 日 / 韩等 102 语种互译，译文自然度接近在线大模型。"
-                                       FontSize="11.5" TextWrapping="Wrap"
-                                       Foreground="{DynamicResource SctTextSecondaryBrush}" />
-                        </StackPanel>
-                    </controls:ContinuousBorder>
-                </Grid>
-
-                <TextBlock x:Name="TxtSelectedNote" FontSize="11.5" TextWrapping="Wrap"
-                           Foreground="{DynamicResource SctTextTertiaryBrush}" />
-            </StackPanel>
-
-            <!-- 底部按钮栏 -->
-            <Border Grid.Row="2" Padding="18,8,18,16">
-                <Grid ColumnDefinitions="Auto,*,Auto">
-                    <Button Grid.Column="0" Classes="ghost" Content="改用在线翻译（百度 / 有道）"
-                            Height="30" MinHeight="30" Padding="8,0" FontSize="12"
-                            Click="OnOpenSettingsClick" />
-                    <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8">
-                        <Button Classes="secondary" Content="取消"
-                                Height="30" MinHeight="30" MinWidth="68" Padding="14,0" FontSize="12.5"
-                                Click="OnCancelClick" />
-                        <Button x:Name="BtnDownload" Classes="primary" Content="下载高精包"
-                                Height="30" MinHeight="30" MinWidth="104" Padding="16,0" FontSize="12.5"
-                                Click="OnConfirmClick" />
+                <!-- 标题区（可拖动） -->
+                <Border Grid.Row="0" Background="Transparent" Padding="28,24,28,0"
+                        PointerPressed="OnTitleBarPointerPressed">
+                    <StackPanel Spacing="4">
+                        <TextBlock Text="选择本地翻译模型"
+                                   FontSize="15" FontWeight="SemiBold"
+                                   Margin="0,0,28,0"
+                                   Foreground="{DynamicResource SctTextPrimaryBrush}" />
+                        <TextBlock Text="离线运行，均含 LaMa 背景修复 · 可在设置中随时切换"
+                                   FontSize="12"
+                                   Foreground="{DynamicResource SctTextTertiaryBrush}" />
                     </StackPanel>
-                </Grid>
-            </Border>
+                </Border>
+
+                <!-- 单层发丝线分隔双行容器 -->
+                <controls:ContinuousBorder Grid.Row="1"
+                                           Margin="28,18,28,0"
+                                           CornerRadius="10"
+                                           Background="{DynamicResource SctCardFillBrush}"
+                                           BorderBrush="{DynamicResource SctCardBorderBrush}"
+                                           BorderThickness="1"
+                                           ClipToBounds="True">
+                    <StackPanel>
+                        <!-- 行 1：高精包（默认推荐） -->
+                        <Border x:Name="RowPro" Classes="mtPickerRow selected"
+                                PointerPressed="OnSelectProClick">
+                            <Grid ColumnDefinitions="Auto,14,*">
+                                <Border Grid.Column="0" Classes="mtRadioRing" VerticalAlignment="Center">
+                                    <Ellipse Classes="mtRadioDot" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                </Border>
+                                <StackPanel Grid.Column="2" Spacing="3">
+                                    <Grid ColumnDefinitions="*,Auto">
+                                        <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                            <TextBlock Text="高精包" FontSize="13.5" FontWeight="SemiBold"
+                                                       Foreground="{DynamicResource SctTextPrimaryBrush}" />
+                                            <Border Padding="6,1" CornerRadius="4" VerticalAlignment="Center"
+                                                    Background="{DynamicResource SctBadgeBgBrush}">
+                                                <TextBlock Text="推荐" FontSize="10.5" FontWeight="SemiBold"
+                                                           Foreground="{DynamicResource SctWorkspaceBrandTextBrush}" />
+                                            </Border>
+                                            <TextBlock Text="腾讯混元 Hy-MT3" FontSize="11.5" Margin="2,0,0,0"
+                                                       VerticalAlignment="Center"
+                                                       Foreground="{DynamicResource SctTextTertiaryBrush}" />
+                                        </StackPanel>
+                                        <TextBlock Grid.Column="1" Text="574 MB" FontSize="12"
+                                                   VerticalAlignment="Center"
+                                                   Foreground="{DynamicResource SctTextTertiaryBrush}" />
+                                    </Grid>
+                                    <TextBlock Text="支持中英日韩等 102 语种互译，译文更自然"
+                                               FontSize="12"
+                                               Foreground="{DynamicResource SctTextTertiaryBrush}" />
+                                </StackPanel>
+                            </Grid>
+                        </Border>
+
+                        <!-- 内缩发丝分隔线 -->
+                        <Border Height="1" Margin="16,0" Background="{DynamicResource SctSoftBorderBrush}" />
+
+                        <!-- 行 2：轻量包（仅英→中） -->
+                        <Border x:Name="RowLite" Classes="mtPickerRow"
+                                PointerPressed="OnSelectLiteClick">
+                            <Grid ColumnDefinitions="Auto,14,*">
+                                <Border Grid.Column="0" Classes="mtRadioRing" VerticalAlignment="Center">
+                                    <Ellipse Classes="mtRadioDot" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                </Border>
+                                <StackPanel Grid.Column="2" Spacing="3">
+                                    <Grid ColumnDefinitions="*,Auto">
+                                        <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                            <TextBlock Text="轻量包" FontSize="13.5" FontWeight="SemiBold"
+                                                       Foreground="{DynamicResource SctTextPrimaryBrush}" />
+                                            <TextBlock Text="Opus-MT" FontSize="11.5" Margin="2,0,0,0"
+                                                       VerticalAlignment="Center"
+                                                       Foreground="{DynamicResource SctTextTertiaryBrush}" />
+                                        </StackPanel>
+                                        <TextBlock Grid.Column="1" Text="147 MB" FontSize="12"
+                                                   VerticalAlignment="Center"
+                                                   Foreground="{DynamicResource SctTextTertiaryBrush}" />
+                                    </Grid>
+                                    <TextBlock FontSize="12" Foreground="{DynamicResource SctTextTertiaryBrush}"><Run Text="仅支持英语 → 中文" FontWeight="Medium" Foreground="{DynamicResource SctWarnBrush}" /><Run Text="，体积小巧、启动更快" /></TextBlock>
+                                </StackPanel>
+                            </Grid>
+                        </Border>
+                    </StackPanel>
+                </controls:ContinuousBorder>
+
+                <!-- 下方留白（保持可拖动） -->
+                <Border Grid.Row="2" Background="Transparent" PointerPressed="OnTitleBarPointerPressed" />
+
+                <!-- 底部操作栏 -->
+                <Border Grid.Row="3" Padding="28,0,28,22">
+                    <Grid ColumnDefinitions="Auto,*,Auto">
+                        <Button Grid.Column="0" Classes="mtLinkBtn" Content="改用在线翻译"
+                                FontSize="12" VerticalAlignment="Center"
+                                Click="OnOpenSettingsClick" />
+                        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="10">
+                            <Button Classes="secondary" Content="取消"
+                                    Height="30" MinHeight="30" MinWidth="68" Padding="16,0" FontSize="12.5"
+                                    Click="OnCancelClick" />
+                            <Button x:Name="BtnDownload" Classes="primary" Content="开始下载"
+                                    Height="30" MinHeight="30" MinWidth="96" Padding="18,0" FontSize="12.5"
+                                    Click="OnConfirmClick" />
+                        </StackPanel>
+                    </Grid>
+                </Border>
+            </Grid>
+
+            <!-- 悬浮右上角关闭按钮 -->
+            <Button HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,12,12,0"
+                    Classes="titleIcon" CornerRadius="{DynamicResource SctRadiusControl}"
+                    AutomationProperties.Name="关闭"
+                    Width="28" Height="28" MinWidth="28" MinHeight="28"
+                    Click="OnCancelClick">
+                <Path Classes="workspaceIcon" Width="11" Height="11" Data="{x:Static win:WorkspaceIconGeometry.Close}" />
+            </Button>
         </Grid>
     </Border>
 </Window>

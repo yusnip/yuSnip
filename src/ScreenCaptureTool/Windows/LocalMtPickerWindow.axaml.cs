@@ -1,7 +1,6 @@
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
-using Avalonia.Media;
 
 namespace ScreenCaptureTool.Windows;
 
@@ -14,7 +13,7 @@ public enum LocalMtPickerResult
 }
 
 /// <summary>
-/// 首次使用本地翻译时弹出的模型包选择窗：轻量包（Opus-MT + 背景修复，约 147 MB，仅英→中）与高精包（混元 Hy-MT3 + 背景修复，约 574 MB，102 语种）。
+/// 首次使用本地翻译时弹出的模型包选择窗：高精包（腾讯混元 Hy-MT3 + LaMa，约 574 MB，102 语种）与轻量包（Opus-MT + LaMa，约 147 MB，仅英→中）。
 /// </summary>
 public partial class LocalMtPickerWindow : Window
 {
@@ -33,25 +32,46 @@ public partial class LocalMtPickerWindow : Window
 
     private void UpdateSelectionUi()
     {
-        var accent = this.FindResource("SctAccentBrush") as IBrush ?? Brushes.MediumSlateBlue;
-        var softBorder = this.FindResource("SctSoftBorderBrush") as IBrush ?? Brushes.Gray;
+        RowPro.Classes.Set("selected", _selectedPro);
+        RowLite.Classes.Set("selected", !_selectedPro);
+    }
 
-        CardLite.BorderBrush = _selectedPro ? softBorder : accent;
-        CardPro.BorderBrush = _selectedPro ? accent : softBorder;
-        BtnDownload.Content = _selectedPro ? "下载高精包" : "下载轻量包";
-        TxtSelectedNote.Text = _selectedPro
-            ? "已选高精包：下载完成后在独立子进程中按需运行，空闲 2 分钟自动退出归还全部内存。"
-            : "已选轻量包：请确认你只需要「英语 → 中文」翻译；若需日/韩/中译英等语言，请选择高精包或在线翻译。";
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        base.OnKeyDown(e);
+        if (e.Handled) return;
+
+        switch (e.Key)
+        {
+            case Key.Escape:
+                Result = LocalMtPickerResult.Cancel;
+                Close();
+                e.Handled = true;
+                break;
+            case Key.Enter:
+                Result = _selectedPro ? LocalMtPickerResult.DownloadPro : LocalMtPickerResult.DownloadLite;
+                Close();
+                e.Handled = true;
+                break;
+            case Key.Up:
+            case Key.Down:
+                _selectedPro = !_selectedPro;
+                UpdateSelectionUi();
+                e.Handled = true;
+                break;
+        }
     }
 
     private void OnSelectLiteClick(object? sender, PointerPressedEventArgs e)
     {
+        if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
         _selectedPro = false;
         UpdateSelectionUi();
     }
 
     private void OnSelectProClick(object? sender, PointerPressedEventArgs e)
     {
+        if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
         _selectedPro = true;
         UpdateSelectionUi();
     }
