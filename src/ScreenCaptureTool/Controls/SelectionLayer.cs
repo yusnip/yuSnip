@@ -554,6 +554,17 @@ public sealed class SelectionLayer : Control
         double y = displayRegion.Y;
         double w = displayRegion.Width;
         double h = displayRegion.Height;
+        if (w > 0 && h > 0)
+        {
+            double sx0 = Math.Clamp(SnapToPhysicalPixel(x), 0.0, screenW);
+            double sy0 = Math.Clamp(SnapToPhysicalPixel(y), 0.0, screenH);
+            double sx1 = Math.Clamp(SnapToPhysicalPixel(x + w), sx0, screenW);
+            double sy1 = Math.Clamp(SnapToPhysicalPixel(y + h), sy0, screenH);
+            x = sx0;
+            y = sy0;
+            w = sx1 - sx0;
+            h = sy1 - sy0;
+        }
 
         // 圆角跟随记忆值，检测框与选区/成品同口径；点击高亮元素转正式选区时圆角连续无跳变。
         double radiusDip = EffectRadiusDip(w, h);
@@ -562,10 +573,9 @@ public sealed class SelectionLayer : Control
         // 闸门只管画不画，所以反复悬浮不再整轮重建；拖动或缩放选区起手就收闸门，那一帧绝不带上阴影。
         bool showEffects = hasFormalRegion && EffectsVisible && (EffectShadow || EffectStrokePx > 0);
 
-        // 1) 遮罩：整屏 + 在选区位置挖洞。洞用「整屏矩形 ＋ 选区轮廓」两个子路径按 EvenOdd 一次填充
-        // 成型：既没有更旧版四矩形拼接在共享边上留下的亮线（自动悬停动画中尤其明显），也不用像上一版
-        // 那样每帧做一次多边形布尔运算——CombinedGeometry 要把上百个顶点的洞跟整屏求差，
-        // 是「开了圆角和描边后移动选区掉帧」的主因之一。
+        // 1) 遮罩：整屏 + 在选区位置挖洞。坐标已对齐物理像素边界，改用「四块不重叠外框矩形 ＋
+        // 四枚按半径缓存的超椭圆角部楔形」等价拼出圆角洞：既无亚像素亮缝，也避免整屏 4K 凹多边形
+        // EvenOdd 路径每帧触发 Skia GPU 重光栅化而锁死半刷新率。
         //
         // 全屏豁免：高亮区域几乎覆盖整屏（如全屏窗口检测）时跳过遮罩只画边框——
         // 否则遮罩先全屏暗下、又因高亮区覆盖全屏而全部亮回，产生一次无意义的
@@ -580,16 +590,24 @@ public sealed class SelectionLayer : Control
             }
             else
             {
-                long geometryStart = _renderDiagnostics ? Stopwatch.GetTimestamp() : 0;
-                var maskGeometry = SelVisuals.BuildMaskGeometry(shape.Hole, x, y, screenW, screenH);
-                if (_renderDiagnostics)
+                double x1 = x + w;
+                double y1 = y + h;
+                if (y > 0) context.DrawRectangle(mask, null, new Rect(0, 0, screenW, y));
+                if (y1 < screenH) context.DrawRectangle(mask, null, new Rect(0, y1, screenW, screenH - y1));
+                if (x > 0) context.DrawRectangle(mask, null, new Rect(0, y, x, h));
+                if (x1 < screenW) context.DrawRectangle(mask, null, new Rect(x1, y, screenW - x1, h));
+                SelVisuals.MaskCornerWedges? wedges = EnsureCornerWedges(radiusDip);
+                if (wedges != null)
                 {
-                    long took = Stopwatch.GetTimestamp() - geometryStart;
-                    _maskBuildCount++;
-                    _maskBuildTotalTicks += took;
-                    _maskBuildMaxTicks = Math.Max(_maskBuildMaxTicks, took);
+                    using (context.PushTransform(new Matrix(1, 0, 0, 1, x, y)))
+                        context.DrawGeometry(mask, null, wedges.TopLeft);
+                    using (context.PushTransform(new Matrix(1, 0, 0, 1, x1, y)))
+                        context.DrawGeometry(mask, null, wedges.TopRight);
+                    using (context.PushTransform(new Matrix(1, 0, 0, 1, x1, y1)))
+                        context.DrawGeometry(mask, null, wedges.BottomRight);
+                    using (context.PushTransform(new Matrix(1, 0, 0, 1, x, y1)))
+                        context.DrawGeometry(mask, null, wedges.BottomLeft);
                 }
-                context.DrawGeometry(mask, null, maskGeometry);
             }
         }
 
@@ -649,6 +667,13 @@ public sealed class SelectionLayer : Control
     /// <summary>DIP 折算系数；调用方没设置时按 1:1 处理，宁可预览偏大也不要画不出来。</summary>
     private double DipScale => ScreenToDipScale > 0 ? ScreenToDipScale : 1.0;
 
+    /// <summary>把 DIP 坐标对齐到物理像素边界，确保四块外框矩形与四角楔形拼接无亚像素亮缝。</summary>
+    private double SnapToPhysicalPixel(double dip)
+    {
+        double scale = DipScale;
+        return Math.Round(dip / scale) * scale;
+    }
+
     /// <summary>圆角预览半径（DIP）：物理半径折算后不超过短边一半，与成品 <c>EffectiveRadius</c> 同一算法。</summary>
     private double EffectRadiusDip(double widthDip, double heightDip)
     {
@@ -668,15 +693,34 @@ public sealed class SelectionLayer : Control
     // 半分辨率位图、每帧只贴四条边带**（详见 EnsureEffects 里的沿革注释），建好之后闸门反复开合完全
     // 命中，同一次悬浮里拖动滑块才是真的每次重建。
 
+    private double _cachedWedgeRadius = -1.0;
+    private SelVisuals.MaskCornerWedges? _cachedCornerWedges;
+
+    private SelVisuals.MaskCornerWedges? EnsureCornerWedges(double radiusDip)
+    {
+        if (radiusDip <= 0.5) return null;
+        if (_cachedWedgeRadius == radiusDip) return _cachedCornerWedges;
+
+        long geometryStart = _renderDiagnostics ? Stopwatch.GetTimestamp() : 0;
+        SelVisuals.MaskCornerWedges? wedges = SelVisuals.BuildMaskCornerWedgesForRadius(radiusDip);
+        if (_renderDiagnostics)
+        {
+            long took = Stopwatch.GetTimestamp() - geometryStart;
+            _maskBuildCount++;
+            _maskBuildTotalTicks += took;
+            _maskBuildMaxTicks = Math.Max(_maskBuildMaxTicks, took);
+        }
+        _cachedWedgeRadius = radiusDip;
+        _cachedCornerWedges = wedges;
+        return wedges;
+    }
+
     private ShapeCache _shape = new ShapeCache();
 
     /// <summary>一套"局部坐标（选区左上角为原点）"的缓存几何。形状口径全同才复用。</summary>
     private sealed class ShapeCache
     {
         public double W, H, Radius, Scale;
-
-        /// <summary>内容轮廓（挖洞用）。洞的外框是整屏、随选区位置变，故每帧带偏移发射一次。</summary>
-        public PointF[] Hole = Array.Empty<PointF>();
 
         /// <summary>边框轮廓（已含让 1px 线落在像素正中的 0.5px 外扩）。</summary>
         public Geometry Border = new RectangleGeometry();
@@ -751,7 +795,6 @@ public sealed class SelectionLayer : Control
         c.DropEffects();
 
         var local = new RectangleF(0f, 0f, (float)w, (float)h);
-        c.Hole = SelectionEffects.BuildOutline(local, (float)radiusDip);
 
         // 半像素偏移让 1px 线条画在像素正中（Avalonia 11.x 默认 PixelSnap 不一定开启）
         var borderLocal = w >= 2.0 && h >= 2.0
@@ -1099,26 +1142,36 @@ public sealed class SelectionLayer : Control
             double cx = Math.Clamp(cross.Value.X, 0.0, screenW);
             double cy = Math.Clamp(cross.Value.Y, 0.0, screenH);
 
-            // 横线：分段按背景对比色绘制
-            for (int s = 0; s < segsH.Length; s++)
+            // 横线：合并相邻同色分段，减少 DrawLine 指令数
+            int s = 0;
+            while (s < segsH.Length)
             {
                 double x0 = s * CrosshairSegmentDip;
                 if (x0 >= screenW) break;
-                double x1 = Math.Min((s + 1) * CrosshairSegmentDip, screenW);
                 byte code = segsH[s];
+                int end = s + 1;
+                while (end < segsH.Length && segsH[end] == code && end * CrosshairSegmentDip < screenW)
+                    end++;
+                double x1 = Math.Min(end * CrosshairSegmentDip, screenW);
                 IPen pen = code < CrosshairPens.Length ? CrosshairPens[code] : CrosshairPenWhite;
                 context.DrawLine(pen, new Point(x0, cy), new Point(x1, cy));
+                s = end;
             }
 
-            // 竖线：分段按背景对比色绘制
-            for (int s = 0; s < segsV.Length; s++)
+            // 竖线：合并相邻同色分段，减少 DrawLine 指令数
+            s = 0;
+            while (s < segsV.Length)
             {
                 double y0 = s * CrosshairSegmentDip;
                 if (y0 >= screenH) break;
-                double y1 = Math.Min((s + 1) * CrosshairSegmentDip, screenH);
                 byte code = segsV[s];
+                int end = s + 1;
+                while (end < segsV.Length && segsV[end] == code && end * CrosshairSegmentDip < screenH)
+                    end++;
+                double y1 = Math.Min(end * CrosshairSegmentDip, screenH);
                 IPen pen = code < CrosshairPens.Length ? CrosshairPens[code] : CrosshairPenWhite;
                 context.DrawLine(pen, new Point(cx, y0), new Point(cx, y1));
+                s = end;
             }
         }
     }

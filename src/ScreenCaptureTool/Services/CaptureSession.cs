@@ -926,6 +926,13 @@ public sealed class CaptureSession
         // 准星与辅助线合帧调度状态 (P0-1)
         bool guidelinesUpdateScheduled = false;
         int guidelinesUpdateToken = 0;
+        int scheduledGuidelinesToken = 0;
+        Action<TimeSpan>? guidelinesFrameCallback = null;
+        bool lastGuidelineWantLines = false;
+        Rectangle lastGuidelineBaseRect = Rectangle.Empty;
+        double lastGuidelineScale = 0;
+        double lastGuidelineOx = double.NaN;
+        double lastGuidelineOy = double.NaN;
 
         // 准星与十字线性能度量 (P1-4)
         int crosshairFlushCount = 0;
@@ -1062,7 +1069,6 @@ public sealed class CaptureSession
             if (clearVisual)
             {
                 window.Layer.AutoHoverRegion = default;
-                window.Layer.MousePosition = null;
             }
         }
 
@@ -3807,6 +3813,8 @@ public sealed class CaptureSession
             SetAimCursor(false);
             if (!guidelineShown) return;
             guidelineShown = false;
+            lastGuidelineWantLines = false;
+            lastGuidelineBaseRect = Rectangle.Empty;
             window.Layer.GuidelineVerticals = noGuidelineLines;
             window.Layer.GuidelineHorizontals = noGuidelineLines;
             window.Layer.Crosshair = null;
@@ -3859,41 +3867,47 @@ public sealed class CaptureSession
                 int colPhysX = aimScreen.X - frame.VirtualScreenRect.X;
                 colPhysX = Math.Clamp(colPhysX, 0, bmpW - 1);
 
-                try
+                bool sampledV = frame.TrySampleCrosshairColumn(colPhysX, winPhysY, SelectionLayer.CrosshairSegmentDip, s,
+                    CrosshairDarkThreshold, CrosshairLightThreshold, targetV);
+                if (!sampledV)
                 {
-                    var rectCol = new System.Drawing.Rectangle(colPhysX, 0, 1, bmpH);
-                    var data = bmp.LockBits(rectCol, ImageLockMode.ReadOnly, PixelFormat.Format32bppRgb);
                     try
                     {
-                        byte* scan0 = (byte*)data.Scan0;
-                        int stride = data.Stride;
-
-                        for (int sIdx = 0; sIdx < numSegsV; sIdx++)
+                        var rectCol = new System.Drawing.Rectangle(colPhysX, 0, 1, bmpH);
+                        var data = bmp.LockBits(rectCol, ImageLockMode.ReadOnly, PixelFormat.Format32bppRgb);
+                        try
                         {
-                            double midDip = (sIdx + 0.5) * SelectionLayer.CrosshairSegmentDip;
-                            int physY = winPhysY + (int)Math.Round(midDip * s);
-                            physY = Math.Clamp(physY, 0, bmpH - 1);
+                            byte* scan0 = (byte*)data.Scan0;
+                            int stride = data.Stride;
 
-                            byte* pixel = scan0 + physY * stride;
-                            byte b = pixel[0];
-                            byte g = pixel[1];
-                            byte r = pixel[2];
-                            float L = (0.299f * r + 0.587f * g + 0.114f * b) / 255.0f;
-                            targetV[sIdx] = (L < CrosshairDarkThreshold) ? (byte)1
-                                          : (L > CrosshairLightThreshold) ? (byte)0
-                                          : (byte)2;
+                            for (int sIdx = 0; sIdx < numSegsV; sIdx++)
+                            {
+                                double midDip = (sIdx + 0.5) * SelectionLayer.CrosshairSegmentDip;
+                                int physY = winPhysY + (int)Math.Round(midDip * s);
+                                physY = Math.Clamp(physY, 0, bmpH - 1);
+
+                                byte* pixel = scan0 + physY * stride;
+                                byte b = pixel[0];
+                                byte g = pixel[1];
+                                byte r = pixel[2];
+                                float L = (0.299f * r + 0.587f * g + 0.114f * b) / 255.0f;
+                                targetV[sIdx] = (L < CrosshairDarkThreshold) ? (byte)1
+                                              : (L > CrosshairLightThreshold) ? (byte)0
+                                              : (byte)2;
+                            }
+                            sampledV = true;
+                        }
+                        finally
+                        {
+                            bmp.UnlockBits(data);
                         }
                     }
-                    finally
+                    catch (Exception ex)
                     {
-                        bmp.UnlockBits(data);
+                        AppLogger.Warn("UpdateCrosshairSegments 列采样 LockBits 失败: " + ex.Message);
                     }
-                    window.Layer.CrosshairSegmentsV = targetV;
                 }
-                catch (Exception ex)
-                {
-                    AppLogger.Warn("UpdateCrosshairSegments 列采样 LockBits 失败: " + ex.Message);
-                }
+                if (sampledV) window.Layer.CrosshairSegmentsV = targetV;
             }
 
             // 横线采样：仅在 Y 坐标变动时重采
@@ -3906,40 +3920,46 @@ public sealed class CaptureSession
                 int rowPhysY = aimScreen.Y - frame.VirtualScreenRect.Y;
                 rowPhysY = Math.Clamp(rowPhysY, 0, bmpH - 1);
 
-                try
+                bool sampledH = frame.TrySampleCrosshairRow(rowPhysY, winPhysX, SelectionLayer.CrosshairSegmentDip, s,
+                    CrosshairDarkThreshold, CrosshairLightThreshold, targetH);
+                if (!sampledH)
                 {
-                    var rectRow = new System.Drawing.Rectangle(0, rowPhysY, bmpW, 1);
-                    var data = bmp.LockBits(rectRow, ImageLockMode.ReadOnly, PixelFormat.Format32bppRgb);
                     try
                     {
-                        byte* scan0 = (byte*)data.Scan0;
-
-                        for (int sIdx = 0; sIdx < numSegsH; sIdx++)
+                        var rectRow = new System.Drawing.Rectangle(0, rowPhysY, bmpW, 1);
+                        var data = bmp.LockBits(rectRow, ImageLockMode.ReadOnly, PixelFormat.Format32bppRgb);
+                        try
                         {
-                            double midDip = (sIdx + 0.5) * SelectionLayer.CrosshairSegmentDip;
-                            int physX = winPhysX + (int)Math.Round(midDip * s);
-                            physX = Math.Clamp(physX, 0, bmpW - 1);
+                            byte* scan0 = (byte*)data.Scan0;
 
-                            byte* pixel = scan0 + physX * 4;
-                            byte b = pixel[0];
-                            byte g = pixel[1];
-                            byte r = pixel[2];
-                            float L = (0.299f * r + 0.587f * g + 0.114f * b) / 255.0f;
-                            targetH[sIdx] = (L < CrosshairDarkThreshold) ? (byte)1
-                                          : (L > CrosshairLightThreshold) ? (byte)0
-                                          : (byte)2;
+                            for (int sIdx = 0; sIdx < numSegsH; sIdx++)
+                            {
+                                double midDip = (sIdx + 0.5) * SelectionLayer.CrosshairSegmentDip;
+                                int physX = winPhysX + (int)Math.Round(midDip * s);
+                                physX = Math.Clamp(physX, 0, bmpW - 1);
+
+                                byte* pixel = scan0 + physX * 4;
+                                byte b = pixel[0];
+                                byte g = pixel[1];
+                                byte r = pixel[2];
+                                float L = (0.299f * r + 0.587f * g + 0.114f * b) / 255.0f;
+                                targetH[sIdx] = (L < CrosshairDarkThreshold) ? (byte)1
+                                              : (L > CrosshairLightThreshold) ? (byte)0
+                                              : (byte)2;
+                            }
+                            sampledH = true;
+                        }
+                        finally
+                        {
+                            bmp.UnlockBits(data);
                         }
                     }
-                    finally
+                    catch (Exception ex)
                     {
-                        bmp.UnlockBits(data);
+                        AppLogger.Warn("UpdateCrosshairSegments 行采样 LockBits 失败: " + ex.Message);
                     }
-                    window.Layer.CrosshairSegmentsH = targetH;
                 }
-                catch (Exception ex)
-                {
-                    AppLogger.Warn("UpdateCrosshairSegments 行采样 LockBits 失败: " + ex.Message);
-                }
+                if (sampledH) window.Layer.CrosshairSegmentsH = targetH;
             }
         }
 
@@ -3947,14 +3967,15 @@ public sealed class CaptureSession
         {
             if (guidelinesUpdateScheduled) return;
             guidelinesUpdateScheduled = true;
-            int token = ++guidelinesUpdateToken;
-            window.RequestAnimationFrame(_ =>
+            scheduledGuidelinesToken = ++guidelinesUpdateToken;
+            guidelinesFrameCallback ??= _ =>
             {
-                if (!guidelinesUpdateScheduled || token != guidelinesUpdateToken) return;
+                if (!guidelinesUpdateScheduled || scheduledGuidelinesToken != guidelinesUpdateToken) return;
                 guidelinesUpdateScheduled = false;
                 if (!window.IsVisible || longScrollStarting) return;
                 UpdateGuidelines();
-            });
+            };
+            window.RequestAnimationFrame(guidelinesFrameCallback);
         }
 
         void UpdateGuidelines()
@@ -3974,6 +3995,15 @@ public sealed class CaptureSession
             if (dragging && frame != null)
                 UpdateMagnifier(window, corner ?? lastDragPointerScreen, frame, forceRefresh: true,
                     squareRegion: corner.HasValue ? selection.Region : null);
+            else if (_pendingShowMagnifier && frame != null)
+            {
+                bool stillShow = activeAnnotationTool == AnnotationTool.None
+                    && (mode == InteractionMode.ResizingHandle || (mode == InteractionMode.Idle && !selection.HasSelection));
+                if (stillShow)
+                    UpdateMagnifier(window, _pendingMagnifierScreen, frame);
+                else
+                    HideMagnifier(window);
+            }
             bool wantAim = wantCrosshair || corner.HasValue;
             if (!wantLines && !wantAim)
             {
@@ -3998,19 +4028,30 @@ public sealed class CaptureSession
 
             if (wantLines && baseRect.Width > 0 && baseRect.Height > 0)
             {
-                int[] v = GuidelineEngine.VerticalLines(baseRect);
-                int[] h = GuidelineEngine.HorizontalLines(baseRect);
-                double[] vDip = new double[v.Length];
-                for (int i = 0; i < v.Length; i++) vDip[i] = (v[i] - ox) / s;
-                double[] hDip = new double[h.Length];
-                for (int i = 0; i < h.Length; i++) hDip[i] = (h[i] - oy) / s;
-                layer.GuidelineVerticals = vDip;
-                layer.GuidelineHorizontals = hDip;
+                if (!lastGuidelineWantLines || baseRect != lastGuidelineBaseRect
+                    || s != lastGuidelineScale || ox != lastGuidelineOx || oy != lastGuidelineOy)
+                {
+                    int[] v = GuidelineEngine.VerticalLines(baseRect);
+                    int[] h = GuidelineEngine.HorizontalLines(baseRect);
+                    double[] vDip = new double[v.Length];
+                    for (int i = 0; i < v.Length; i++) vDip[i] = (v[i] - ox) / s;
+                    double[] hDip = new double[h.Length];
+                    for (int i = 0; i < h.Length; i++) hDip[i] = (h[i] - oy) / s;
+                    layer.GuidelineVerticals = vDip;
+                    layer.GuidelineHorizontals = hDip;
+                    lastGuidelineWantLines = true;
+                    lastGuidelineBaseRect = baseRect;
+                    lastGuidelineScale = s;
+                    lastGuidelineOx = ox;
+                    lastGuidelineOy = oy;
+                }
             }
-            else
+            else if (lastGuidelineWantLines)
             {
                 layer.GuidelineVerticals = noGuidelineLines;
                 layer.GuidelineHorizontals = noGuidelineLines;
+                lastGuidelineWantLines = false;
+                lastGuidelineBaseRect = Rectangle.Empty;
             }
 
             // 中心准星与十字瞄准光标：起框前跟随光标，按住拖拽拉框期间持续跟随鼠标活动角点辅助对齐；松手确立选区后收起
@@ -4151,7 +4192,6 @@ public sealed class CaptureSession
             if (mouseDragPending) { e.Handled = true; return; }
             if (e.Handled) return;
             var dip = e.GetPosition(window);
-            window.Layer.MousePosition = dip;
 
             bool isInteracting = mode != InteractionMode.Idle
                 || drawingStroke
@@ -4506,7 +4546,11 @@ public sealed class CaptureSession
 
             if (showMagnifier && frame != null)
             {
-                if (!IsDraggingNewRectangle()) UpdateMagnifier(window, screenPt, frame);
+                if (!IsDraggingNewRectangle())
+                {
+                    _pendingShowMagnifier = true;
+                    _pendingMagnifierScreen = screenPt;
+                }
             }
             else
             {
@@ -5834,6 +5878,7 @@ public sealed class CaptureSession
                 if (shiftPressedAlone)
                 {
                     _magnifierUseHexFormat = !_magnifierUseHexFormat;
+                    _magnifierLastColorHexMode = _magnifierUseHexFormat;
                     if (window.MagnifierHost != null && window.MagnifierHost.IsVisible)
                     {
                         string colorText = _magnifierUseHexFormat ?
@@ -7769,18 +7814,29 @@ public sealed class CaptureSession
     // ==========================================
     // 放大镜功能
     // ==========================================
+    private static readonly Avalonia.Media.IBrush MagnifierDarkCrossBrush =
+        new Avalonia.Media.SolidColorBrush(Avalonia.Media.Color.FromRgb(0x3A, 0x3A, 0x3A));
+
     private Avalonia.Media.Imaging.WriteableBitmap? _magnifierBitmap;
+    private Avalonia.Media.SolidColorBrush? _magnifierSwatchBrush;
     private long _magnifierLastUpdateTick = 0;
     private string? _magnifierLastColorStr;
     private bool _magnifierUseHexFormat = true;
     private byte _magnifierLastR = 0;
     private byte _magnifierLastG = 0;
     private byte _magnifierLastB = 0;
+    private int _magnifierLastSx = int.MinValue;
+    private int _magnifierLastSy = int.MinValue;
+    private bool _magnifierHasLastColor;
+    private bool _magnifierLastColorHexMode;
     private byte[]? _magnifierPixelBuffer;
     private bool _magnifierCrossUseBlack;
+    private bool _pendingShowMagnifier;
+    private System.Drawing.Point _pendingMagnifierScreen;
 
     private void HideMagnifier(CaptureWindow window)
     {
+        _pendingShowMagnifier = false;
         if (window.MagnifierHost != null && window.MagnifierHost.IsVisible)
         {
             window.MagnifierHost.IsVisible = false;
@@ -7854,22 +7910,25 @@ public sealed class CaptureSession
         try
         {
             if (rect.Width != sizePx || rect.Height != sizePx) Array.Clear(_magnifierPixelBuffer!);
-            var bmpData = frame.FullScreen.LockBits(rect, System.Drawing.Imaging.ImageLockMode.ReadOnly, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
-            try
+            if (!frame.TryCopyOpaqueDibRegionTo(rect, _magnifierPixelBuffer!, sizePx * 4, rect.Left - l, rect.Top - t))
             {
-                int stride = bmpData.Stride;
-                IntPtr scan0 = bmpData.Scan0;
-
-                for (int i = 0; i < rect.Height; i++)
+                var bmpData = frame.FullScreen.LockBits(rect, System.Drawing.Imaging.ImageLockMode.ReadOnly, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+                try
                 {
-                    IntPtr srcRow = IntPtr.Add(scan0, i * stride);
-                    int dest = ((rect.Top - t + i) * sizePx + rect.Left - l) * 4;
-                    System.Runtime.InteropServices.Marshal.Copy(srcRow, _magnifierPixelBuffer!, dest, rect.Width * 4);
+                    int stride = bmpData.Stride;
+                    IntPtr scan0 = bmpData.Scan0;
+
+                    for (int i = 0; i < rect.Height; i++)
+                    {
+                        IntPtr srcRow = IntPtr.Add(scan0, i * stride);
+                        int dest = ((rect.Top - t + i) * sizePx + rect.Left - l) * 4;
+                        System.Runtime.InteropServices.Marshal.Copy(srcRow, _magnifierPixelBuffer!, dest, rect.Width * 4);
+                    }
                 }
-            }
-            finally
-            {
-                frame.FullScreen.UnlockBits(bmpData);
+                finally
+                {
+                    frame.FullScreen.UnlockBits(bmpData);
+                }
             }
 
             using (var fb = _magnifierBitmap.Lock())
@@ -7882,31 +7941,51 @@ public sealed class CaptureSession
             byte gg = _magnifierPixelBuffer[centerIndex + 1];
             byte rr = _magnifierPixelBuffer[centerIndex + 2];
 
-            _magnifierLastR = rr;
-            _magnifierLastG = gg;
-            _magnifierLastB = bb;
-
-            string colorText = _magnifierUseHexFormat ? 
-                string.Format("#{0:X2}{1:X2}{2:X2}", rr, gg, bb) :
-                string.Format("{0}, {1}, {2}", rr, gg, bb);
-            Avalonia.Media.Color color = Avalonia.Media.Color.FromRgb(rr, gg, bb);
-
-            int lum = (rr * 2126 + gg * 7152 + bb * 722) / 10000;
-            bool useBlack = lum >= 200;
-            if (useBlack != _magnifierCrossUseBlack)
+            if (sx != _magnifierLastSx || sy != _magnifierLastSy)
             {
-                Avalonia.Media.IBrush crossBrush = useBlack
-                    ? new Avalonia.Media.SolidColorBrush(Avalonia.Media.Color.FromRgb(0x3A, 0x3A, 0x3A))
-                    : Avalonia.Media.Brushes.White;
-                window.MagnifierCrossLineH.Stroke = crossBrush;
-                window.MagnifierCrossLineV.Stroke = crossBrush;
-                _magnifierCrossUseBlack = useBlack;
+                _magnifierLastSx = sx;
+                _magnifierLastSy = sy;
+                window.MagnifierCoordText.Text = string.Format("X:{0}  Y:{1}", sx, sy);
             }
 
-            window.MagnifierCoordText.Text = string.Format("X:{0}  Y:{1}", sx, sy);
-            window.MagnifierColorText.Text = colorText;
-            window.MagnifierColorSwatch.Fill = new Avalonia.Media.SolidColorBrush(color);
-            _magnifierLastColorStr = colorText;
+            if (!_magnifierHasLastColor || rr != _magnifierLastR || gg != _magnifierLastG || bb != _magnifierLastB
+                || _magnifierUseHexFormat != _magnifierLastColorHexMode)
+            {
+                _magnifierLastR = rr;
+                _magnifierLastG = gg;
+                _magnifierLastB = bb;
+                _magnifierHasLastColor = true;
+                _magnifierLastColorHexMode = _magnifierUseHexFormat;
+
+                string colorText = _magnifierUseHexFormat ?
+                    string.Format("#{0:X2}{1:X2}{2:X2}", rr, gg, bb) :
+                    string.Format("{0}, {1}, {2}", rr, gg, bb);
+                Avalonia.Media.Color color = Avalonia.Media.Color.FromRgb(rr, gg, bb);
+
+                int lum = (rr * 2126 + gg * 7152 + bb * 722) / 10000;
+                bool useBlack = lum >= 200;
+                if (useBlack != _magnifierCrossUseBlack)
+                {
+                    Avalonia.Media.IBrush crossBrush = useBlack
+                        ? MagnifierDarkCrossBrush
+                        : Avalonia.Media.Brushes.White;
+                    window.MagnifierCrossLineH.Stroke = crossBrush;
+                    window.MagnifierCrossLineV.Stroke = crossBrush;
+                    _magnifierCrossUseBlack = useBlack;
+                }
+
+                window.MagnifierColorText.Text = colorText;
+                if (_magnifierSwatchBrush == null)
+                {
+                    _magnifierSwatchBrush = new Avalonia.Media.SolidColorBrush(color);
+                    window.MagnifierColorSwatch.Fill = _magnifierSwatchBrush;
+                }
+                else
+                {
+                    _magnifierSwatchBrush.Color = color;
+                }
+                _magnifierLastColorStr = colorText;
+            }
         }
         catch { }
     }

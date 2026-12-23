@@ -91,6 +91,100 @@ namespace ScreenCaptureTool.Core.Capture
             return true;
         }
 
+        /// <summary>
+        /// 从自有不透明 32bpp DIB 直接拷贝矩形子区到 BGRA 字节缓冲并强制写 Alpha=0xFF，
+        /// 供放大镜零 GDI+ LockBits 采样（源 Format32bppRgb 第四字节可能为 0，Avalonia 预乘位图需要 0xFF）。
+        /// </summary>
+        public unsafe bool TryCopyOpaqueDibRegionTo(Rectangle srcRect, byte[] destBuffer, int destStride, int destOffsetX, int destOffsetY)
+        {
+            if (_disposed || _opaqueDibPixels == IntPtr.Zero || destBuffer == null) return false;
+            if (srcRect.Width <= 0 || srcRect.Height <= 0 ||
+                srcRect.Left < 0 || srcRect.Top < 0 ||
+                srcRect.Right > FullScreen.Width || srcRect.Bottom > FullScreen.Height)
+                return false;
+            if (destOffsetX < 0 || destOffsetY < 0 || destStride < (destOffsetX + srcRect.Width) * 4)
+                return false;
+            long endByte = (long)(destOffsetY + srcRect.Height - 1) * destStride + (destOffsetX + srcRect.Width) * 4;
+            if (endByte > destBuffer.Length) return false;
+
+            fixed (byte* dstBase = destBuffer)
+            {
+                for (int row = 0; row < srcRect.Height; row++)
+                {
+                    byte* src = (byte*)_opaqueDibPixels + (long)(srcRect.Top + row) * _opaqueDibStride + srcRect.Left * 4;
+                    byte* dst = dstBase + (long)(destOffsetY + row) * destStride + destOffsetX * 4;
+                    for (int col = 0; col < srcRect.Width; col++)
+                    {
+                        dst[0] = src[0];
+                        dst[1] = src[1];
+                        dst[2] = src[2];
+                        dst[3] = 0xFF;
+                        src += 4;
+                        dst += 4;
+                    }
+                }
+            }
+            return true;
+        }
+
+        /// <summary>从自有不透明 32bpp DIB 直接采样十字准星竖线分段对比色，免除 GDI+ LockBits。</summary>
+        public unsafe bool TrySampleCrosshairColumn(int colPhysX, int winPhysY, double segDip, double scale,
+            float darkThreshold, float lightThreshold, byte[] target)
+        {
+            if (_disposed || _opaqueDibPixels == IntPtr.Zero || target == null || target.Length == 0) return false;
+            int bmpW = FullScreen.Width;
+            int bmpH = FullScreen.Height;
+            if (bmpW <= 0 || bmpH <= 0) return false;
+
+            colPhysX = Math.Clamp(colPhysX, 0, bmpW - 1);
+            byte* colBase = (byte*)_opaqueDibPixels + colPhysX * 4;
+            for (int sIdx = 0; sIdx < target.Length; sIdx++)
+            {
+                double midDip = (sIdx + 0.5) * segDip;
+                int physY = winPhysY + (int)Math.Round(midDip * scale);
+                physY = Math.Clamp(physY, 0, bmpH - 1);
+
+                byte* pixel = colBase + (long)physY * _opaqueDibStride;
+                byte b = pixel[0];
+                byte g = pixel[1];
+                byte r = pixel[2];
+                float L = (0.299f * r + 0.587f * g + 0.114f * b) / 255.0f;
+                target[sIdx] = (L < darkThreshold) ? (byte)1
+                             : (L > lightThreshold) ? (byte)0
+                             : (byte)2;
+            }
+            return true;
+        }
+
+        /// <summary>从自有不透明 32bpp DIB 直接采样十字准星横线分段对比色，免除 GDI+ LockBits。</summary>
+        public unsafe bool TrySampleCrosshairRow(int rowPhysY, int winPhysX, double segDip, double scale,
+            float darkThreshold, float lightThreshold, byte[] target)
+        {
+            if (_disposed || _opaqueDibPixels == IntPtr.Zero || target == null || target.Length == 0) return false;
+            int bmpW = FullScreen.Width;
+            int bmpH = FullScreen.Height;
+            if (bmpW <= 0 || bmpH <= 0) return false;
+
+            rowPhysY = Math.Clamp(rowPhysY, 0, bmpH - 1);
+            byte* rowBase = (byte*)_opaqueDibPixels + (long)rowPhysY * _opaqueDibStride;
+            for (int sIdx = 0; sIdx < target.Length; sIdx++)
+            {
+                double midDip = (sIdx + 0.5) * segDip;
+                int physX = winPhysX + (int)Math.Round(midDip * scale);
+                physX = Math.Clamp(physX, 0, bmpW - 1);
+
+                byte* pixel = rowBase + physX * 4;
+                byte b = pixel[0];
+                byte g = pixel[1];
+                byte r = pixel[2];
+                float L = (0.299f * r + 0.587f * g + 0.114f * b) / 255.0f;
+                target[sIdx] = (L < darkThreshold) ? (byte)1
+                             : (L > lightThreshold) ? (byte)0
+                             : (byte)2;
+            }
+            return true;
+        }
+
         /// <summary>将截屏瞬间捕获的光标绘制到目标裁剪位图上（按目标位图对应的屏幕矩形偏移）。</summary>
         public void DrawCursor(Bitmap target, Rectangle targetScreenRect)
         {
