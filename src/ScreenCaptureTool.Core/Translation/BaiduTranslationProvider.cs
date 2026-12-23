@@ -49,6 +49,7 @@ public sealed class BaiduTranslationProvider : ITranslationProvider
     private readonly string _appId;
     private readonly string _apiKey;
     private readonly int _timeoutMs;
+    private static volatile bool _nmtUnsupported;
 
     /// <summary>
     /// 创建百度翻译提供者。
@@ -171,57 +172,71 @@ public sealed class BaiduTranslationProvider : ITranslationProvider
 
             var batch = new List<string>();
             int totalChars = 0;
-            while (offset + batch.Count < segments.Count && batch.Count < 40)
+            while (offset + batch.Count < segments.Count && batch.Count < 100)
             {
                 string clean = (segments[offset + batch.Count] ?? string.Empty)
                     .Replace("\r\n", " ").Replace('\r', ' ').Replace('\n', ' ').Trim();
                 if (clean.Length == 0) clean = " ";
-                if (batch.Count > 0 && totalChars + 1 + clean.Length > 3500) break;
+                if (batch.Count > 0 && totalChars + 1 + clean.Length > 4500) break;
                 batch.Add(clean);
                 totalChars += (batch.Count > 1 ? 1 : 0) + clean.Length;
             }
 
             string joined = string.Join('\n', batch);
-            string json;
-            try
+            string modelType = _nmtUnsupported ? "llm" : "nmt";
+            TextSegmentsTranslationResult batchResult;
+            while (true)
             {
-                using var ms = new MemoryStream();
-                using (var writer = new Utf8JsonWriter(ms))
+                string json;
+                try
                 {
-                    writer.WriteStartObject();
-                    writer.WriteString("appid", _appId);
-                    writer.WriteString("q", joined);
-                    writer.WriteString("from", fromCode);
-                    writer.WriteString("to", toCode);
-                    writer.WriteString("model_type", "llm");
-                    writer.WriteEndObject();
+                    using var ms = new MemoryStream();
+                    using (var writer = new Utf8JsonWriter(ms))
+                    {
+                        writer.WriteStartObject();
+                        writer.WriteString("appid", _appId);
+                        writer.WriteString("q", joined);
+                        writer.WriteString("from", fromCode);
+                        writer.WriteString("to", toCode);
+                        writer.WriteString("model_type", modelType);
+                        writer.WriteEndObject();
+                    }
+
+                    using var request = new HttpRequestMessage(HttpMethod.Post, TextApiUrl)
+                    {
+                        Content = new ByteArrayContent(ms.ToArray())
+                    };
+                    request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
+                    request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _apiKey);
+
+                    using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    cts.CancelAfter(_timeoutMs);
+
+                    using var response = await _httpClient.SendAsync(request, cts.Token).ConfigureAwait(false);
+                    json = await response.Content.ReadAsStringAsync(cts.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                {
+                    return TextSegmentsTranslationResult.Fail("TIMEOUT", $"翻译请求超时（{_timeoutMs / 1000} 秒），请检查网络后重试");
+                }
+                catch (OperationCanceledException) { throw; }
+                catch (Exception ex)
+                {
+                    AppLogger.Error("BaiduTranslationProvider.TranslateSegmentsBatchAsync 异常", ex);
+                    return TextSegmentsTranslationResult.Fail("NETWORK", "网络请求失败: " + ex.Message);
                 }
 
-                using var request = new HttpRequestMessage(HttpMethod.Post, TextApiUrl)
+                batchResult = ParseBatchTextResponse(json, batch);
+                if (!batchResult.Success && batchResult.ErrorCode == "52003" && modelType == "nmt")
                 {
-                    Content = new ByteArrayContent(ms.ToArray())
-                };
-                request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
-                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _apiKey);
-
-                using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                cts.CancelAfter(_timeoutMs);
-
-                using var response = await _httpClient.SendAsync(request, cts.Token).ConfigureAwait(false);
-                json = await response.Content.ReadAsStringAsync(cts.Token).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
-            {
-                return TextSegmentsTranslationResult.Fail("TIMEOUT", $"翻译请求超时（{_timeoutMs / 1000} 秒），请检查网络后重试");
-            }
-            catch (OperationCanceledException) { throw; }
-            catch (Exception ex)
-            {
-                AppLogger.Error("BaiduTranslationProvider.TranslateSegmentsBatchAsync 异常", ex);
-                return TextSegmentsTranslationResult.Fail("NETWORK", "网络请求失败: " + ex.Message);
+                    _nmtUnsupported = true;
+                    modelType = "llm";
+                    AppLogger.Info("[翻译] 百度 nmt 未开通，批量翻译自动回退 llm");
+                    continue;
+                }
+                break;
             }
 
-            var batchResult = ParseBatchTextResponse(json, batch.Count);
             if (!batchResult.Success)
                 return batchResult;
 
@@ -232,8 +247,17 @@ public sealed class BaiduTranslationProvider : ITranslationProvider
         return new() { Success = true, Translations = allTranslations };
     }
 
-    private static TextSegmentsTranslationResult ParseBatchTextResponse(string json, int expectedCount)
+    private static bool IsLlmPromptLeak(string src, string dst)
     {
+        if (src.Length >= 30 || string.IsNullOrEmpty(dst)) return false;
+        return dst.Contains("的中文翻译是什么", StringComparison.Ordinal)
+            || dst.Contains("请提供需要翻译", StringComparison.Ordinal)
+            || dst.Contains("无法翻译", StringComparison.Ordinal);
+    }
+
+    private static TextSegmentsTranslationResult ParseBatchTextResponse(string json, IReadOnlyList<string> expectedSources)
+    {
+        int expectedCount = expectedSources.Count;
         try
         {
             using var doc = JsonDocument.Parse(json);
@@ -272,8 +296,14 @@ public sealed class BaiduTranslationProvider : ITranslationProvider
 
                 if (list.Count != expectedCount)
                 {
-                    AppLogger.Warn($"[翻译] 百度批量条目数不一致：期望 {expectedCount}，实得 {list.Count}，将回退逐段翻译");
+                    AppLogger.Warn($"[翻译] 百度批量条目数不一致：期望 {expectedCount}，实得 {list.Count}，将分治重试");
                     return TextSegmentsTranslationResult.Fail("BATCH_MISMATCH", $"批量返回条数不一致 ({list.Count}/{expectedCount})");
+                }
+
+                for (int i = 0; i < list.Count; i++)
+                {
+                    if (IsLlmPromptLeak(expectedSources[i], list[i]))
+                        list[i] = expectedSources[i];
                 }
 
                 return new() { Success = true, Translations = list };
@@ -473,6 +503,8 @@ public sealed class BaiduTranslationProvider : ITranslationProvider
                     if (item.TryGetProperty("src", out var srcProp) && srcProp.ValueKind == JsonValueKind.String)
                     {
                         string original = srcProp.GetString() ?? "";
+                        if (IsLlmPromptLeak(original, target))
+                            target = original;
                         int start = original.Length == 0 ? -1 : source.IndexOf(original, sourceOffset, StringComparison.Ordinal);
                         if (start >= 0 && !string.IsNullOrWhiteSpace(target))
                         { pairs.Add(new(start, original.Length, sb.Length, target.Length)); sourceOffset = start + original.Length; }

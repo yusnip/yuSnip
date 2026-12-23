@@ -639,7 +639,16 @@ public static class TextBlockGrouper
             float maxH = MathF.Max(top.Height, bot.Height);
             float minH = MathF.Min(top.Height, bot.Height);
             float vGap = bot.Top - top.Bottom;
-            if (vGap > maxH * 0.85f || vGap < -minH * 0.30f) return false;
+            // UI 侧栏/菜单/表单项间距通常 >= 0.38*maxH，真实折行段落 <= 0.35*maxH
+            if (vGap > maxH * 0.36f || vGap < -minH * 0.30f) return false;
+
+            // 全大写分组标题（PREFERENCES / AGENT / SYSTEM / PROJECTS 等）不并入下方常规项
+            if (IsAllCapsLabel(topText) && !IsAllCapsLabel(botText)) return false;
+
+            // 句末标点后若留有明显行距或下行显著缩短，视为独立行而非同段折行
+            if (topText.Length > 0 && topText[^1] is '.' or '!' or '?' or '。' or '！' or '？'
+                && (vGap >= maxH * 0.25f || (bot.Width < top.Width * 0.65f && vGap >= maxH * 0.18f)))
+                return false;
 
             float hOverlap = MathF.Min(top.Right, bot.Right) - MathF.Max(top.Left, bot.Left);
             float minW = MathF.Min(top.Width, bot.Width);
@@ -715,7 +724,8 @@ public static class TextBlockGrouper
             }
             float mean = (float)(sum / cnt);
             float std = MathF.Sqrt(MathF.Max(0f, (float)(sum2 / cnt) - mean * mean));
-            if (prevLum >= 0f && std < 14f && MathF.Abs(mean - prevLum) > 42f)
+            if (prevLum >= 0f && ((std < 14f && MathF.Abs(mean - prevLum) > 42f)
+                || (span >= 60 && std < 5f && MathF.Abs(mean - prevLum) > 12f)))
                 return true;
             prevLum = mean;
         }
@@ -727,7 +737,7 @@ public static class TextBlockGrouper
         string result = "";
         foreach (var raw in parts)
         {
-            string p = raw.Trim();
+            string p = LeadingIconGlyphRegex.Replace(raw.Trim(), "");
             if (p.Length == 0) continue;
             if (result.Length == 0) { result = p; continue; }
             if (isVertical)
@@ -780,8 +790,28 @@ public static class TextBlockGrouper
         return NumberedListRegex.IsMatch(t);
     }
 
+    private static readonly Regex LeadingIconGlyphRegex = new(
+        @"^[↓↑←→▼▲◆◇▷▽△•·]+\s+",
+        RegexOptions.Compiled);
+
+    private static bool IsAllCapsLabel(string s)
+    {
+        if (s.Length == 0 || s.Length > 24) return false;
+        int upper = 0;
+        for (int i = 0; i < s.Length; i++)
+        {
+            char c = s[i];
+            if (c >= 'a' && c <= 'z') return false;
+            if (c >= 'A' && c <= 'Z') upper++;
+        }
+        return upper >= 3;
+    }
+
     private static bool IsNonTranslatableText(string text)
     {
+        // 单字符 ASCII 符号/图标误识（如关闭按钮 "X"、扳手图标 "X"、信息图标 "i"）直接跳过
+        if (text.Length == 1 && text[0] < 128)
+            return true;
         if (text.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
             || text.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
             || text.StartsWith("www.", StringComparison.OrdinalIgnoreCase))
@@ -799,7 +829,8 @@ public static class TextBlockGrouper
     private static string CleanOcrText(string text)
     {
         if (string.IsNullOrEmpty(text)) return text;
-        string cleaned = DigitOConfusionRegex.Replace(text, "0");
+        string cleaned = LeadingIconGlyphRegex.Replace(text, "");
+        cleaned = DigitOConfusionRegex.Replace(cleaned, "0");
         cleaned = StuckWordAfterNumberRegex.Replace(cleaned, " ");
         return cleaned;
     }

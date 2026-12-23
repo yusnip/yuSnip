@@ -37,7 +37,7 @@ public static class SkiaTextRenderer
             if (text.Length == 0) continue;
 
             var block = blocks[i];
-            var effectiveAlign = ResolveEffectiveAlignment(block, blocks, i, imgW);
+            var effectiveAlign = ResolveEffectiveAlignment(canvasBitmap, block, blocks, i, imgW, imgH);
             var box = ComputeSmartBox(canvasBitmap, block.Bounds, effectiveAlign, blocks, i, imgW, imgH);
             if (box.Width < 6f || box.Height < 6f) continue;
 
@@ -72,31 +72,88 @@ public static class SkiaTextRenderer
         return rendered;
     }
 
-    private static TextAlign ResolveEffectiveAlignment(GroupedTextBlock block, IReadOnlyList<GroupedTextBlock> all, int selfIdx, int imgW)
+    private static unsafe TextAlign ResolveEffectiveAlignment(SKBitmap bmp, GroupedTextBlock block,
+        IReadOnlyList<GroupedTextBlock> all, int selfIdx, int imgW, int imgH)
     {
         if (block.Lines.Count > 1 || MathF.Abs(block.AngleDeg) >= 3.5f)
             return block.Alignment;
 
-        var orig = block.Bounds;
-        // 宽幅左锚定页脚/横幅（如 POWERED BY ...）保留左对齐
-        if (orig.Width > orig.Height * 10f && orig.Left < imgW * 0.25f)
-            return TextAlign.Left;
-        // 列表项开头保留左对齐
         if (TextBlockGrouper.StartsWithListMarker(block.CombinedText))
             return TextAlign.Left;
-        // 正下方紧邻同左边距的左对齐块（如 LANDMARKS 标题位于列表上方）保留左对齐
+
+        var orig = block.Bounds;
+
+        // 1. 对称受限容器检测（按钮 / 胶囊 / 图标卡片，如 Queue / Enter / Update Now / 黄色图标标签）
+        var (bgMean, _) = SampleBackgroundStats(bmp, orig);
+        float bgR = bgMean.Red, bgG = bgMean.Green, bgB = bgMean.Blue;
+        int maxProbe = (int)MathF.Ceiling(MathF.Max(80f, orig.Width * 0.75f));
+        float limitL = MathF.Max(0f, orig.Left - maxProbe);
+        float limitR = MathF.Min(imgW, orig.Right + maxProbe);
+        bool blockedByOtherL = false, blockedByOtherR = false;
         for (int j = 0; j < all.Count; j++)
         {
             if (j == selfIdx) continue;
             var other = all[j].Bounds;
-            if (other.Top > orig.Bottom - 2f
-                && other.Top - orig.Bottom <= orig.Height * 1.5f
-                && MathF.Abs(other.Left - orig.Left) <= orig.Height * 0.8f)
+            if (other.Bottom > orig.Top && other.Top < orig.Bottom)
             {
-                return TextAlign.Left;
+                if (other.Right <= orig.Left && other.Right > limitL) { limitL = other.Right; blockedByOtherL = true; }
+                if (other.Left >= orig.Right && other.Left < limitR) { limitR = other.Left; blockedByOtherR = true; }
             }
         }
-        return TextAlign.Center;
+
+        byte* basePtr = (byte*)bmp.GetPixels();
+        int stride = bmp.RowBytes;
+        const float colorTol = 26f;
+
+        bool ColumnMatchesBg(int x, int y0, int y1)
+        {
+            if (x < 0 || x >= imgW) return false;
+            y0 = Math.Clamp(y0, 0, imgH - 1);
+            y1 = Math.Clamp(y1, y0 + 1, imgH);
+            int total = 0, match = 0;
+            int stepY = Math.Max(1, (y1 - y0) / 10);
+            for (int y = y0; y < y1; y += stepY)
+            {
+                byte* row = basePtr + (long)y * stride;
+                int px = x * 4;
+                float db = row[px + 0] - bgB, dg = row[px + 1] - bgG, dr = row[px + 2] - bgR;
+                total++;
+                if (MathF.Sqrt(dr * dr + dg * dg + db * db) <= colorTol) match++;
+            }
+            return total > 0 && match >= total * 0.72f;
+        }
+
+        int oy0 = (int)MathF.Floor(orig.Top);
+        int oy1 = (int)MathF.Ceiling(orig.Bottom);
+        int ox0 = (int)MathF.Floor(orig.Left);
+        int ox1 = (int)MathF.Ceiling(orig.Right);
+
+        int distL = 0; bool hitL = blockedByOtherL || orig.Left - maxProbe <= 0f;
+        int capL = Math.Max(0, ox0 - (int)MathF.Ceiling(limitL));
+        for (int d = 1; d <= capL; d++)
+        {
+            if (!ColumnMatchesBg(ox0 - d, oy0, oy1)) { hitL = true; break; }
+            distL = d;
+        }
+
+        int distR = 0; bool hitR = blockedByOtherR || orig.Right + maxProbe >= imgW;
+        int capR = Math.Max(0, (int)MathF.Floor(limitR) - ox1);
+        for (int d = 1; d <= capR; d++)
+        {
+            if (!ColumnMatchesBg(ox1 + d - 1, oy0, oy1)) { hitR = true; break; }
+            distR = d;
+        }
+
+        if (hitL && hitR && MathF.Abs(distL - distR) <= MathF.Max(14f, orig.Height * 0.70f))
+            return TextAlign.Center;
+
+        // 2. 整图水平居中大标题（如海报主标题 HELLO WORLD / SALE 50% OFF）
+        float origCenter = (orig.Left + orig.Right) * 0.5f;
+        if (orig.Width < imgW * 0.75f && MathF.Abs(origCenter - imgW * 0.5f) < imgW * 0.10f && orig.Height >= 28f)
+            return TextAlign.Center;
+
+        // 3. 默认左对齐（UI 侧栏菜单、卡片标题、描述均严格锚定 Left）
+        return TextAlign.Left;
     }
 
     private static void DrawHorizontalBlock(SKCanvas canvas, SKTypeface typeface, string text, RectangleF box,

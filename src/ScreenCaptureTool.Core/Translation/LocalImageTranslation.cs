@@ -49,6 +49,8 @@ public static class LocalImageTranslation
                     var (nSrc, nTgt, _, _) = LanguageDetector.ResolveLanguages(blockSource, translator.Config.SourceLanguage,
                         translator.Config.TargetLanguage, translator.Config.SecondaryTargetLanguage);
                     var uniqueBlocks = grouping.Blocks.Select(b => b.CombinedText).Distinct(StringComparer.Ordinal).ToArray();
+                    // 已是目标语言的文字块（如英文 UI 截图里夹杂的中文项目名「知识库-服务器管理」）直接原样保留，节省翻译请求
+                    var toTranslate = uniqueBlocks.Where(t => !IsAlreadyTargetLanguage(t, nTgt)).ToArray();
 
                     stage = "并行翻译与LaMa修复";
                     long parallelStart = timer.ElapsedMilliseconds;
@@ -56,7 +58,12 @@ public static class LocalImageTranslation
 
                     var translateTask = Task.Run(async () =>
                     {
-                        var r = await translator.TranslateSegmentsAsync(uniqueBlocks, nSrc, nTgt, ct).ConfigureAwait(false);
+                        if (toTranslate.Length == 0)
+                        {
+                            transDoneMs = 0;
+                            return new TextSegmentsTranslationResult { Success = true, Translations = new List<string>() };
+                        }
+                        var r = await translator.TranslateSegmentsAsync(toTranslate, nSrc, nTgt, ct).ConfigureAwait(false);
                         transDoneMs = timer.ElapsedMilliseconds - parallelStart;
                         return r;
                     }, ct);
@@ -80,8 +87,11 @@ public static class LocalImageTranslation
                         return Fail(nResult.ErrorMessage ?? "图片文字翻译失败");
                     }
 
-                    var blockMap = uniqueBlocks.Select((t, idx) => (t, idx))
-                        .ToDictionary(item => item.t, item => nResult.Translations[item.idx], StringComparer.Ordinal);
+                    var blockMap = new Dictionary<string, string>(uniqueBlocks.Length, StringComparer.Ordinal);
+                    foreach (var t in uniqueBlocks)
+                        blockMap[t] = t;
+                    for (int idx = 0; idx < toTranslate.Length; idx++)
+                        blockMap[toTranslate[idx]] = nResult.Translations[idx];
                     var blockTranslations = grouping.Blocks.Select(b => blockMap[b.CombinedText]).ToArray();
 
                     stage = "Skia重排";
@@ -141,6 +151,19 @@ public static class LocalImageTranslation
     }
 
     private static ImageTranslationResult Fail(string message) => ImageTranslationResult.Fail(ImageTranslationFailure.Unknown, message);
+
+    private static bool IsAlreadyTargetLanguage(string text, string targetLang)
+    {
+        if (targetLang is not ("zh" or "cht")) return false;
+        int cjk = 0, ascii = 0;
+        for (int i = 0; i < text.Length; i++)
+        {
+            char c = text[i];
+            if (c >= '\u4E00' && c <= '\u9FFF') cjk++;
+            else if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) ascii++;
+        }
+        return cjk >= 2 && cjk >= ascii;
+    }
 
     private static async Task<List<OcrLineRegion>> RecognizeTiledAsync(Bitmap image,
         Func<Bitmap, Task<List<OcrLineRegion>>> recognize, CancellationToken ct)
