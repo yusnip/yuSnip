@@ -3601,14 +3601,15 @@ public partial class SettingsWindow : Window
     {
         bool selected = !string.IsNullOrWhiteSpace(path);
         BtnResetFfmpegSource.IsVisible = selected;
+        BtnPickFfmpegDirectory.Content = selected ? "更换目录…" : "自定义目录…";
         TxtFfmpegSourcePath.IsVisible = selected;
         TxtFfmpegSourcePath.Text = path;
         ToolTip.SetTip(TxtFfmpegSourcePath, selected ? path : null);
-        TxtFfmpegSourceStatus.Text = !selected ? "使用默认组件" : version switch
+        TxtFfmpegSourceStatus.Text = !selected ? "默认托管组件" : version switch
         {
             null => "正在检查自定义 FFmpeg…",
             "" => "自定义 FFmpeg 不可用，请重新选择或恢复默认",
-            _ => "使用自定义 FFmpeg · " + version,
+            _ => "自定义 · " + version,
         };
     }
 
@@ -3653,6 +3654,12 @@ public partial class SettingsWindow : Window
         if (!_depsSubscribed) return;
         if (exe == null) ShowError("所选目录及其 bin 子目录中没有找到 ffmpeg.exe。");
         else if (version.Length == 0) ShowError("所选目录中的 ffmpeg.exe 未能通过版本检查，请选择其他目录。");
+        else if (DependencyManager.FilePath(DepIds.Ffmpeg, "ffmpeg.exe") is { } managedExe
+            && string.Equals(System.IO.Path.GetFullPath(exe), System.IO.Path.GetFullPath(managedExe), StringComparison.OrdinalIgnoreCase))
+        {
+            SetFfmpegSource("");
+            ShowStatus("所选路径即为默认托管组件，已保持使用默认组件。");
+        }
         else SetFfmpegSource(exe, version);
     }
 

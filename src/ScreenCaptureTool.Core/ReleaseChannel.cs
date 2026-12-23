@@ -6,18 +6,20 @@ public static class ReleaseChannel
 {
     private const string WebsiteDownloads = "https://yusnip.top/yusnip/";
     private const string GitHubLatest = "https://github.com/yusnip/yuSnip/releases/latest/download/";
+    private const string GitHubRuntimeDeps = "https://github.com/yusnip/yuSnip/releases/download/runtime-deps/";
 
 #if YUSNIP_WEBSITE_CHANNEL
     public const string Name = "website";
     private const string ManifestBase = WebsiteDownloads;
+    public const string DependencyManifest = WebsiteDownloads + "deps.json";
 #else
     public const string Name = "github";
     private const string ManifestBase = GitHubLatest;
+    public const string DependencyManifest = GitHubRuntimeDeps + "deps.json";
 #endif
     public static bool IsGitHub => Name == "github";
 
     public const string VersionManifest = ManifestBase + "version.json";
-    public const string DependencyManifest = ManifestBase + "deps.json";
 
     internal static string DependencyDownload(string id, string fileName, string url) =>
         IsGitHub ? GitHubArtifact(url, allowFfmpeg: id == "ffmpeg") : WebsiteDownloads + Uri.EscapeDataString(fileName);
