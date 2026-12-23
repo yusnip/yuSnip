@@ -2325,28 +2325,47 @@
 
                                 <controls:ContinuousBorder Classes="card">
                                     <StackPanel Spacing="12">
-                                        <Grid ColumnDefinitions="*,Auto">
-                                            <TextBlock Grid.Column="0" Text="翻译服务商" Classes="fieldLabel" VerticalAlignment="Center" />
-                                            <controls:ContinuousBorder Grid.Column="1" Classes="segmentedGroup">
+                                        <Grid Classes="fieldRow" ColumnDefinitions="*,Auto">
+                                            <StackPanel Classes="fieldInfo" Grid.Column="0" VerticalAlignment="Center">
+                                                <TextBlock Text="启用翻译" Classes="fieldLabel" />
+                                                <TextBlock Text="关闭后隐藏截图工具栏与右键菜单的翻译入口。" Classes="fieldHint" />
+                                            </StackPanel>
+                                            <controls:ContinuousBorder Grid.Column="1" Classes="segmentedGroup" VerticalAlignment="Center">
                                                 <StackPanel Orientation="Horizontal">
-                                                    <RadioButton x:Name="RadTranslateNone" GroupName="GrpTranslateProvider" Classes="segmented" Content="不启用" IsCheckedChanged="OnTranslateProviderChanged" />
+                                                    <RadioButton x:Name="RadTranslateOff" GroupName="GrpTranslateEnabled" Classes="segmented" Content="关闭" IsCheckedChanged="OnTranslateEnabledChanged" />
                                                     <Rectangle Classes="segmentedDivider" />
-                                                    <RadioButton x:Name="RadTranslateLocal" GroupName="GrpTranslateProvider" Classes="segmented" Content="本地模型" IsCheckedChanged="OnTranslateProviderChanged" />
-                                                    <Rectangle Classes="segmentedDivider" />
-                                                    <RadioButton x:Name="RadTranslateBaidu" GroupName="GrpTranslateProvider" Classes="segmented" Content="百度翻译" IsCheckedChanged="OnTranslateProviderChanged" />
-                                                    <Rectangle Classes="segmentedDivider" />
-                                                    <RadioButton x:Name="RadTranslateYoudao" GroupName="GrpTranslateProvider" Classes="segmented" Content="有道智云" IsCheckedChanged="OnTranslateProviderChanged" />
+                                                    <RadioButton x:Name="RadTranslateOn" GroupName="GrpTranslateEnabled" Classes="segmented" Content="开启" IsCheckedChanged="OnTranslateEnabledChanged" />
                                                 </StackPanel>
                                             </controls:ContinuousBorder>
                                         </Grid>
-                                        <TextBlock x:Name="TxtTranslateProviderHint" Text="本地模型离线可用；百度与有道需配置 API 密钥。" Classes="fieldHint" TextWrapping="Wrap" />
+
+                                        <controls:ContinuousBorder x:Name="DividerTranslateEngine" Classes="softDivider" />
+
+                                        <Grid x:Name="RowTranslateEngine" Classes="fieldRow" ColumnDefinitions="*,Auto">
+                                            <StackPanel Classes="fieldInfo" Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
+                                                <TextBlock Text="翻译引擎" Classes="fieldLabel" />
+                                                <TextBlock x:Name="TxtTranslateProviderHint" Text="免配置国内直连，支持百余语种；图片到图片模式复用本机 LaMa 无痕修复。" Classes="fieldHint" TextWrapping="Wrap" />
+                                            </StackPanel>
+                                            <ComboBox x:Name="CmbTranslateProvider" Grid.Column="1" MinWidth="220" VerticalAlignment="Center" SelectionChanged="OnTranslateProviderSelectionChanged">
+                                                <ComboBoxItem Tag="Bing" Content="Microsoft Bing Translator"
+                                                              ToolTip.Tip="免下载、免配置密钥，国内直连支持百余语种；依赖在线公共接口，偶发限流或波动时可切换其他引擎。" />
+                                                <ComboBoxItem Tag="BilibiliIndex" Content="Bilibili Index-Translate"
+                                                              ToolTip.Tip="免下载、免配置密钥（Index-Translate 35B），支持流式对照；依赖在线公共接口，高并发时可能偶发限流。" />
+                                                <ComboBoxItem Tag="Local" Content="本地离线模型"
+                                                              ToolTip.Tip="完全离线运行，不依赖外网、不上传截图内容；首次使用时按需下载模型（Mozilla Bergamot / 腾讯混元 Hy-MT3）。" />
+                                                <ComboBoxItem Tag="Baidu" Content="百度翻译 API"
+                                                              ToolTip.Tip="需配置百度翻译开放平台 APP ID 与 API Key，支持云端文本与图片翻译，稳定性高。" />
+                                                <ComboBoxItem Tag="Youdao" Content="有道智云 API"
+                                                              ToolTip.Tip="需配置有道智云应用 ID 与应用密钥，支持云端文本与图片翻译，稳定性高。" />
+                                            </ComboBox>
+                                        </Grid>
                                     </StackPanel>
                                 </controls:ContinuousBorder>
 
-                                <!-- 仅「本地模型」显示：专属配置卡 -->
+                                <!-- 本地模型与本机背景修复配置卡（在线免费引擎仅显示背景修复精度行） -->
                                 <controls:ContinuousBorder Classes="card" x:Name="LocalMtCard" IsVisible="False">
                                     <StackPanel Spacing="12">
-                                        <Grid Classes="fieldRow" ColumnDefinitions="*,Auto">
+                                        <Grid x:Name="RowLocalMtTier" Classes="fieldRow" ColumnDefinitions="*,Auto">
                                             <StackPanel Classes="fieldInfo" Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
                                                 <StackPanel Orientation="Horizontal" Spacing="8">
                                                     <TextBlock Text="本地模型版本" Classes="fieldLabel" />
@@ -2354,20 +2373,20 @@
                                                         <TextBlock x:Name="TxtLocalMtStatus" Text="首次使用时下载" />
                                                     </controls:ContinuousBorder>
                                                 </StackPanel>
-                                                <TextBlock x:Name="TxtLocalMtTierHint" Text="约 574 MB，含背景修复" Classes="fieldHint" TextWrapping="Wrap" />
+                                                <TextBlock x:Name="TxtLocalMtTierHint" Text="腾讯混元 Hy-MT3 · 102 语种，约 574 MB（含修复）" Classes="fieldHint" TextWrapping="Wrap" />
                                             </StackPanel>
                                             <controls:ContinuousBorder Grid.Column="1" Classes="segmentedGroup" VerticalAlignment="Center">
                                                 <StackPanel Orientation="Horizontal">
-                                                    <RadioButton x:Name="RadLocalMtLite" GroupName="GrpLocalMtTier" Classes="segmented" Content="轻量包" />
+                                                    <RadioButton x:Name="RadLocalMtLite" GroupName="GrpLocalMtTier" Classes="segmented" Content="Mozilla Bergamot" />
                                                     <Rectangle Classes="segmentedDivider" />
-                                                    <RadioButton x:Name="RadLocalMtPro" GroupName="GrpLocalMtTier" Classes="segmented" Content="高精包" />
+                                                    <RadioButton x:Name="RadLocalMtPro" GroupName="GrpLocalMtTier" Classes="segmented" Content="混元 Hy-MT3" />
                                                 </StackPanel>
                                             </controls:ContinuousBorder>
                                         </Grid>
 
-                                        <controls:ContinuousBorder Classes="softDivider" />
+                                        <controls:ContinuousBorder x:Name="DividerLocalMtTier" Classes="softDivider" />
 
-                                        <Grid Classes="fieldRow" ColumnDefinitions="*,Auto">
+                                        <Grid x:Name="RowTranslateInpaint" Classes="fieldRow" ColumnDefinitions="*,Auto">
                                             <StackPanel Classes="fieldInfo" Grid.Column="0" VerticalAlignment="Center">
                                                 <TextBlock Text="背景修复精度" Classes="fieldLabel" />
                                                 <TextBlock Text="仅图片到图片生效。极速：单次全局最快；标准（推荐）：短边归一化 1024px；精修：1536px + 颗粒还原。" Classes="fieldHint" TextWrapping="Wrap" />
@@ -2383,9 +2402,9 @@
                                             </controls:ContinuousBorder>
                                         </Grid>
 
-                                        <controls:ContinuousBorder Classes="softDivider" />
+                                        <controls:ContinuousBorder x:Name="DividerLocalMtIdle" Classes="softDivider" />
 
-                                        <Grid Classes="fieldRow" ColumnDefinitions="*,Auto">
+                                        <Grid x:Name="RowLocalMtIdle" Classes="fieldRow" ColumnDefinitions="*,Auto">
                                             <StackPanel Classes="fieldInfo" Grid.Column="0" VerticalAlignment="Center">
                                                 <TextBlock Text="空闲释放内存" Classes="fieldLabel" />
                                                 <TextBlock Text="翻译完成后自动退出独立模型进程归还全部内存；下次翻译将在 OCR 阶段后台预拉起。" Classes="fieldHint" TextWrapping="Wrap" />
@@ -2919,7 +2938,7 @@
                                         <TextBlock x:Name="TxtDepMattingErr" Text="" Classes="fieldHint" IsVisible="False" />
                                         <controls:ContinuousBorder Classes="softDivider" />
 
-                                        <!-- 本地翻译 · 轻量包（Opus-MT + 背景修复，仅英→中） -->
+                                        <!-- 本地翻译 · 轻量包（Mozilla Bergamot + LaMa 背景修复，中英双向） -->
                                         <Grid Classes="fieldRow" ColumnDefinitions="*,Auto">
                                             <StackPanel Classes="fieldInfo" Grid.Column="0" VerticalAlignment="Center">
                                                 <StackPanel Orientation="Horizontal" Spacing="8">
@@ -2928,7 +2947,7 @@
                                                         <TextBlock x:Name="TxtDepMtLitePill" Text="未下载" />
                                                     </controls:ContinuousBorder>
                                                 </StackPanel>
-                                                <TextBlock Text="仅支持英语 → 中文，不支持中译英或其他语言（Opus-MT + 背景修复，下载约 147 MB）" Classes="fieldHint" TextWrapping="Wrap" />
+                                                <TextBlock Text="Firefox 离线翻译引擎，支持中英双向互译（Mozilla Bergamot + LaMa，下载约 151 MB）" Classes="fieldHint" TextWrapping="Wrap" />
                                             </StackPanel>
                                             <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                                                 <Button x:Name="BtnDepUninstallMtLite" Content="卸载" MinWidth="76" Classes="danger ghost" IsVisible="False" Click="OnDepUninstallClick" />
@@ -2956,7 +2975,7 @@
                                                         <TextBlock x:Name="TxtDepMtProPill" Text="未下载" />
                                                     </controls:ContinuousBorder>
                                                 </StackPanel>
-                                                <TextBlock Text="支持中/英/日/韩等 102 语种互译，独立子进程用完自动释放（混元 Hy-MT3 + 背景修复，下载约 574 MB）" Classes="fieldHint" TextWrapping="Wrap" />
+                                                <TextBlock Text="支持中/英/日/韩等 102 语种互译，独立子进程用完自动释放（腾讯混元 Hy-MT3 + LaMa，下载约 574 MB）" Classes="fieldHint" TextWrapping="Wrap" />
                                             </StackPanel>
                                             <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                                                 <Button x:Name="BtnDepUninstallMtPro" Content="卸载" MinWidth="76" Classes="danger ghost" IsVisible="False" Click="OnDepUninstallClick" />

@@ -17,24 +17,35 @@ namespace ScreenCaptureTool.Services;
 /// </summary>
 public static class TranslationFlow
 {
-    /// <summary>本地模型在本机生成译文图；付费服务（百度/有道）继续使用各自产商图片接口。</summary>
+    /// <summary>免密钥在线引擎（Microsoft Bing / Bilibili Index-Translate）与本地离线模型在本机生成译文图；付费服务（百度/有道）继续使用各自产商图片接口。</summary>
     public static async Task<ImageTranslationResult> TranslateImageAsync(TranslationService translator, byte[] png,
         CancellationToken ct = default)
     {
-        if (translator.Config.Provider != TranslationProvider.Local)
+        if (translator.Config.Provider is TranslationProvider.Baidu or TranslationProvider.Youdao)
             return await translator.TranslateImageAsync(png, ct).ConfigureAwait(false);
         ct.ThrowIfCancellationRequested();
         if (!await DependencyGate.EnsureAsync(Core.Deps.DepIds.Ocr).ConfigureAwait(false))
             return ImageTranslationResult.Fail(ImageTranslationFailure.Unknown, "OCR 组件尚未就绪，已取消图片翻译");
         ct.ThrowIfCancellationRequested();
-        if (!await DependencyGate.EnsureLocalMtAsync(AppSettings.Current).ConfigureAwait(false))
-            return ImageTranslationResult.Fail(ImageTranslationFailure.Unknown, "尚未下载本地翻译模型，已取消图片翻译");
-        ct.ThrowIfCancellationRequested();
-        // 用户刚选完模型包或自动切换后，按最新档位重建服务实例
-        var activeTranslator = new TranslationService(AppSettings.Current.ToTranslationConfig());
-        // 背景修复模型（LaMa）已与本地翻译强绑定，未就绪则明确报错，不静默退化为纯色块回填
+        TranslationService activeTranslator = translator;
+        if (translator.Config.Provider == TranslationProvider.Local)
+        {
+            if (!await DependencyGate.EnsureLocalMtAsync(AppSettings.Current).ConfigureAwait(false))
+                return ImageTranslationResult.Fail(ImageTranslationFailure.Unknown, "尚未下载本地翻译模型，已取消图片翻译");
+            ct.ThrowIfCancellationRequested();
+            // 用户刚选完模型包或自动切换后，按最新档位重建服务实例
+            activeTranslator = new TranslationService(AppSettings.Current.ToTranslationConfig());
+        }
+        else
+        {
+            // 免密钥在线引擎的图片翻译复用本机 LaMa 无痕背景修复
+            if (!NeuralInpaintingService.Instance.IsModelAvailable)
+                await DependencyGate.EnsureAsync(Core.Deps.DepIds.Inpaint).ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
+        }
+        // 背景修复模型（LaMa）必须就绪，不静默退化为纯色块回填
         if (!NeuralInpaintingService.Instance.IsModelAvailable)
-            return ImageTranslationResult.Fail(ImageTranslationFailure.Unknown, "本地翻译背景修复组件未就绪，请重试下载");
+            return ImageTranslationResult.Fail(ImageTranslationFailure.Unknown, "背景修复组件（LaMa）未就绪，请重试下载");
         ct.ThrowIfCancellationRequested();
         return await Task.Run(() => LocalImageTranslation.TranslateAsync(png, activeTranslator,
             bitmap => CaptureSession.GetSharedOcrService().ExtractLinesWithBoxesAsync(bitmap), ct), ct).ConfigureAwait(false);
@@ -49,9 +60,11 @@ public static class TranslationFlow
     {
         return config.Provider switch
         {
-            TranslationProvider.Baidu => "百度翻译",
-            TranslationProvider.Youdao => "有道翻译",
-            TranslationProvider.Local => config.LocalTier == LocalMtTier.Lite ? "本地轻量 (英→中)" : "本地混元 (Hy-MT3)",
+            TranslationProvider.Bing => "Microsoft Bing",
+            TranslationProvider.BilibiliIndex => "Index-Translate",
+            TranslationProvider.Baidu => "百度翻译 API",
+            TranslationProvider.Youdao => "有道智云 API",
+            TranslationProvider.Local => config.LocalTier == LocalMtTier.Lite ? "Mozilla Bergamot" : "混元 Hy-MT3",
             _ => string.Empty
         };
     }
@@ -84,10 +97,10 @@ public static class TranslationFlow
                 return;
             }
 
-            // 前置校验：没配密钥就别开窗，两条入口统一只弹一句提示（开窗只会让用户看见一个报错的空壳）
+                // 前置校验：没配密钥就别开窗，两条入口统一只弹一句提示（开窗只会让用户看见一个报错的空壳）
             if (!settings.ToTranslationConfig().IsValid)
             {
-                StickerToastWindow.ShowAtTop("请在设置中启用本地模型，或配置百度/有道翻译的密钥");
+                StickerToastWindow.ShowAtTop("请在设置中开启翻译服务，或配置百度/有道 API 密钥");
                 return;
             }
 

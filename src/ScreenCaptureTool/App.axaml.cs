@@ -2143,7 +2143,7 @@ public partial class App : Application
         try { _mouseActions?.Dispose(); } catch (Exception ex) { AppLogger.Error("释放全局鼠标异常", ex); }
         try { CaptureSession.ShutdownSharedOcr(); AppLogger.Info("App.OnDesktopExit: 共享 OCR 引擎已释放"); } catch (Exception ex) { AppLogger.Error("App.OnDesktopExit: 释放共享 OCR 异常", ex); }
         try { ScreenCaptureTool.Core.Translation.LocalMtProWorker.Instance.Stop(); } catch { }
-        try { ScreenCaptureTool.Core.Translation.OpusMtService.Instance.UnloadModels(); } catch { }
+        try { ScreenCaptureTool.Core.Translation.BergamotService.Instance.UnloadModels(); } catch { }
         try { ScreenCaptureTool.Core.Translation.NeuralInpaintingService.Instance.UnloadModels(); } catch { }
         // 使用统计走节流落盘，退出前补一次同步写盘，防止最后 1.5s 内的计数丢失
         try { UsageStatistics.Flush(); } catch (Exception ex) { AppLogger.Warn("App.OnDesktopExit: 统计落盘异常：" + ex.Message); }

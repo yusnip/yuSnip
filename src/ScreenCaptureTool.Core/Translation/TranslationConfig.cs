@@ -18,10 +18,10 @@ public enum InpaintQuality
 /// <summary>本地离线翻译模型档位。</summary>
 public enum LocalMtTier
 {
-    /// <summary>轻量包（Opus-MT INT8，约 110 MB，仅支持英语 → 中文）。</summary>
+    /// <summary>轻量包（Mozilla Bergamot / Firefox 离线引擎，约 151 MB 含 LaMa，支持中英双向互译）。</summary>
     Lite = 0,
 
-    /// <summary>高精包（腾讯混元 Hy-MT3 1.25-bit TQ2_0，约 578 MB，支持 102 语种）。</summary>
+    /// <summary>高精包（腾讯混元 Hy-MT3 1.25-bit TQ2_0，约 574 MB 含 LaMa，支持 102 语种）。</summary>
     Pro = 1,
 }
 
@@ -68,9 +68,10 @@ public sealed class TranslationConfig
     /// <summary>HTTP 请求超时（毫秒），默认 30 秒。</summary>
     public int TimeoutMs { get; set; } = 30_000;
 
-    /// <summary>本地模型无需凭证（按需检查模型文件）；百度与有道要求各自的完整凭证。</summary>
+    /// <summary>免密钥在线引擎与本地模型无需凭证；百度与有道要求各自的完整凭证。</summary>
     public bool IsValid =>
-        Provider == TranslationProvider.Local || (Provider is TranslationProvider.Baidu or TranslationProvider.Youdao
+        Provider is TranslationProvider.Bing or TranslationProvider.BilibiliIndex or TranslationProvider.Local
+        || (Provider is TranslationProvider.Baidu or TranslationProvider.Youdao
         && !string.IsNullOrWhiteSpace(AppId)
         && !string.IsNullOrWhiteSpace(SecretKey));
 }

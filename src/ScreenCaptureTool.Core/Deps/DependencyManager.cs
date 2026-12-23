@@ -354,7 +354,7 @@ namespace ScreenCaptureTool.Core.Deps
 
         private static bool IsMtOnlyAvailable(string mtId) => mtId switch
         {
-            DepIds.MtLite => Translation.OpusMtService.Instance.IsModelAvailable || IsReady(DepIds.MtLite),
+            DepIds.MtLite => Translation.BergamotService.Instance.IsModelAvailable || IsReady(DepIds.MtLite),
             DepIds.MtPro => Translation.LocalMtProWorker.Instance.IsModelAvailable || IsReady(DepIds.MtPro),
             _ => IsReady(mtId),
         };
@@ -1007,7 +1007,7 @@ namespace ScreenCaptureTool.Core.Deps
             // 先把自家进程里握着模型文件的会话放掉，或停止独立子进程，否则下面删的是「正被占用」的文件
             if (id == DepIds.Matting) Matting.MattingService.Instance.UnloadModels();
             if (id == DepIds.Inpaint || removeInpaintToo) Translation.NeuralInpaintingService.Instance.UnloadModels();
-            if (id == DepIds.MtLite) Translation.OpusMtService.Instance.UnloadModels();
+            if (id == DepIds.MtLite) Translation.BergamotService.Instance.UnloadModels();
             if (id == DepIds.MtPro) Translation.LocalMtProWorker.Instance.Stop();
 
             var targets = UninstallPaths(id);

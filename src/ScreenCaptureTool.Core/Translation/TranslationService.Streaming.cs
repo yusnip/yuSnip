@@ -9,7 +9,7 @@ public sealed partial class TranslationService
     internal TranslationService(TranslationConfig config, ITranslationProvider provider)
     { _config = config; _provider = provider; }
 
-    public bool SupportsDocumentStream => false;
+    public bool SupportsDocumentStream => _provider is BilibiliIndexTranslationProvider;
 
     public Task<TextTranslationResult> TranslateDocumentAsync(string source, CancellationToken ct = default)
     {
@@ -32,8 +32,9 @@ public sealed partial class TranslationService
             if (onProgress != null) await onProgress(snapshot).ConfigureAwait(false);
             ct.ThrowIfCancellationRequested();
         }
-        async Task<TextTranslationResult> Request() =>
-            await TranslateTextAsync(source, sourceLang, targetLang, ct).ConfigureAwait(false);
+        async Task<TextTranslationResult> Request() => _provider is BilibiliIndexTranslationProvider index
+            ? await index.TranslateDocumentAsync(source, sourceLang, targetLang, onProgress == null ? null : Deliver, ct).ConfigureAwait(false)
+            : await TranslateTextAsync(source, sourceLang, targetLang, ct).ConfigureAwait(false);
         var result = await Request().ConfigureAwait(false);
         ct.ThrowIfCancellationRequested();
         // 仅尚未交付任何部分结果时允许限流重试；绝不把整篇拆成更多请求。

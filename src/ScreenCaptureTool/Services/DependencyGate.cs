@@ -41,7 +41,7 @@ public static class DependencyGate
         bool preferLite = AppSettings.ParseTranslateLocalTier(settings.TranslateLocalTier) == LocalMtTier.Lite;
         string preferredId = preferLite ? DepIds.MtLite : DepIds.MtPro;
         string otherId = preferLite ? DepIds.MtPro : DepIds.MtLite;
-        bool liteReady = OpusMtService.Instance.IsModelAvailable || DependencyManager.IsReady(DepIds.MtLite);
+        bool liteReady = BergamotService.Instance.IsModelAvailable || DependencyManager.IsReady(DepIds.MtLite);
         bool proReady = LocalMtProWorker.Instance.IsModelAvailable || DependencyManager.IsReady(DepIds.MtPro);
 
         if (preferLite && liteReady) return await EnsureLocalMtBundleAsync(DepIds.MtLite).ConfigureAwait(false);

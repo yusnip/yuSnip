@@ -13,7 +13,7 @@ public enum LocalMtPickerResult
 }
 
 /// <summary>
-/// 首次使用本地翻译时弹出的模型包选择窗：高精包（腾讯混元 Hy-MT3 + LaMa，约 574 MB，102 语种）与轻量包（Opus-MT + LaMa，约 147 MB，仅英→中）。
+/// 首次使用本地翻译时弹出的模型包选择窗：高精包（腾讯混元 Hy-MT3 + LaMa，约 574 MB，102 语种）与轻量包（Mozilla Bergamot + LaMa，约 151 MB，中英双向）。
 /// </summary>
 public partial class LocalMtPickerWindow : Window
 {

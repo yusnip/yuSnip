@@ -555,10 +555,11 @@ public partial class SettingsWindow : Window
 
         // 翻译设置
         string trProvider = AppSettings.NormalizeTranslateProvider(s.TranslateProvider);
-        RadTranslateNone.IsChecked = trProvider == "None";
-        RadTranslateLocal.IsChecked = trProvider == "Local";
-        RadTranslateBaidu.IsChecked = trProvider == "Baidu";
-        RadTranslateYoudao.IsChecked = trProvider == "Youdao";
+        bool trEnabled = trProvider != "None";
+        string activeProvider = trEnabled ? trProvider : AppSettings.NormalizeTranslateActiveProvider(s.TranslateLastActiveProvider);
+        if (RadTranslateOff != null) RadTranslateOff.IsChecked = !trEnabled;
+        if (RadTranslateOn != null) RadTranslateOn.IsChecked = trEnabled;
+        SelectTranslateProviderCombo(activeProvider);
         TxtBaiduAppId.Text = s.BaiduAppId ?? "";
         TxtBaiduSecretKey.Text = s.BaiduSecretKey ?? "";
         TxtYoudaoAppId.Text = s.YoudaoAppId ?? "";
@@ -891,10 +892,7 @@ public partial class SettingsWindow : Window
         RadOcrToastPosBottomRight.IsCheckedChanged += (_, _) => AutoSaveSettings();
         RadOcrToastPosNone.IsCheckedChanged += (_, _) => AutoSaveSettings();
 
-        RadTranslateNone.IsCheckedChanged += (_, _) => AutoSaveSettings();
-        RadTranslateLocal.IsCheckedChanged += (_, _) => AutoSaveSettings();
-        RadTranslateBaidu.IsCheckedChanged += (_, _) => AutoSaveSettings();
-        RadTranslateYoudao.IsCheckedChanged += (_, _) => AutoSaveSettings();
+        // 翻译启用开关与引擎下拉已在 XAML 事件中绑定；此处仅保存其余选项
         if (RadLocalMtLite != null) RadLocalMtLite.IsCheckedChanged += (_, _) =>
         {
             if (!_isLoading && RadLocalMtLite.IsChecked == true) _settings.TranslateLocalTierChosen = true;
@@ -1102,10 +1100,9 @@ public partial class SettingsWindow : Window
             else if (RadMattingResultBoth?.IsChecked == true) _settings.MattingResultDestination = AppSettings.MattingResultBoth;
 
             // 翻译设置
-            if (RadTranslateBaidu?.IsChecked == true) _settings.TranslateProvider = "Baidu";
-            else if (RadTranslateLocal?.IsChecked == true) _settings.TranslateProvider = "Local";
-            else if (RadTranslateYoudao?.IsChecked == true) _settings.TranslateProvider = "Youdao";
-            else if (RadTranslateNone?.IsChecked == true) _settings.TranslateProvider = "None";
+            string selectedProvider = GetSelectedTranslateProviderTag();
+            _settings.TranslateLastActiveProvider = AppSettings.NormalizeTranslateActiveProvider(selectedProvider);
+            _settings.TranslateProvider = RadTranslateOn?.IsChecked == true ? _settings.TranslateLastActiveProvider : "None";
 
             if (RadLocalMtLite?.IsChecked == true) _settings.TranslateLocalTier = "Lite";
             else if (RadLocalMtPro?.IsChecked == true) _settings.TranslateLocalTier = "Pro";
@@ -2125,37 +2122,94 @@ public partial class SettingsWindow : Window
 
     // -------------------- 翻译 --------------------
 
-    private void OnTranslateProviderChanged(object? sender, RoutedEventArgs e)
+    private string GetSelectedTranslateProviderTag()
     {
+        if (CmbTranslateProvider?.SelectedItem is ComboBoxItem item && item.Tag is string tag && !string.IsNullOrWhiteSpace(tag))
+            return AppSettings.NormalizeTranslateActiveProvider(tag);
+        return "Bing";
+    }
+
+    private void SelectTranslateProviderCombo(string provider)
+    {
+        if (CmbTranslateProvider == null) return;
+        string target = AppSettings.NormalizeTranslateActiveProvider(provider);
+        foreach (var obj in CmbTranslateProvider.Items)
+        {
+            if (obj is ComboBoxItem item && string.Equals(item.Tag as string, target, StringComparison.OrdinalIgnoreCase))
+            {
+                CmbTranslateProvider.SelectedItem = item;
+                return;
+            }
+        }
+        if (CmbTranslateProvider.Items.Count > 0)
+            CmbTranslateProvider.SelectedIndex = 0;
+    }
+
+    private void OnTranslateEnabledChanged(object? sender, RoutedEventArgs e)
+    {
+        if (_isLoading) return;
+        AutoSaveSettings();
+        UpdateProviderCardHighlight();
+    }
+
+    private void OnTranslateProviderSelectionChanged(object? sender, SelectionChangedEventArgs e)
+    {
+        if (_isLoading) return;
+        AutoSaveSettings();
         UpdateProviderCardHighlight();
     }
 
     /// <summary>
-    /// 根据当前选中的服务商，严格隔离显示对应设置卡片（选谁只显示谁）。
+    /// 根据当前启用状态与选中的翻译引擎，严格隔离显示对应设置卡片（选谁只显示谁）。
     /// </summary>
     private void UpdateProviderCardHighlight()
     {
-        bool localActive = RadTranslateLocal?.IsChecked == true;
-        bool baiduActive = RadTranslateBaidu.IsChecked == true;
-        bool youdaoActive = RadTranslateYoudao.IsChecked == true;
+        bool enabled = RadTranslateOn?.IsChecked == true;
+        string activeTag = GetSelectedTranslateProviderTag();
+        bool bingActive = enabled && activeTag == "Bing";
+        bool biliActive = enabled && activeTag == "BilibiliIndex";
+        bool localActive = enabled && activeTag == "Local";
+        bool baiduActive = enabled && activeTag == "Baidu";
+        bool youdaoActive = enabled && activeTag == "Youdao";
+
+        if (DividerTranslateEngine != null) DividerTranslateEngine.IsVisible = enabled;
+        if (RowTranslateEngine != null) RowTranslateEngine.IsVisible = enabled;
+
+        if (CmbTranslateProvider != null && CmbTranslateProvider.SelectedItem is ComboBoxItem selItem)
+            ToolTip.SetTip(CmbTranslateProvider, ToolTip.GetTip(selItem));
+
+        if (TxtTranslateProviderHint != null)
+        {
+            TxtTranslateProviderHint.Text = activeTag switch
+            {
+                "Bing" => "免配置国内直连，支持百余语种；图片到图片模式复用本机 LaMa 无痕修复。",
+                "BilibiliIndex" => "免配置国内直连（35B 翻译模型），支持流式输出；图片到图片模式复用本机 LaMa 无痕修复。",
+                "Local" => "完全离线运行，按需下载 Mozilla Bergamot（中英互译）或腾讯混元 Hy-MT3（102 语种）。",
+                "Baidu" => "使用自有百度翻译开放平台密钥，支持云端文本与图片翻译。",
+                "Youdao" => "使用自有有道智云密钥，支持云端文本与图片翻译。",
+                _ => "",
+            };
+        }
 
         if (TxtTranslateModeHint != null)
-            TxtTranslateModeHint.Text = localActive
-                ? "图片到图片：本机 OCR + LaMa 无痕背景修复与重排；文字翻译由所选本地离线模型完成。"
+            TxtTranslateModeHint.Text = (localActive || bingActive || biliActive)
+                ? "图片到图片：本机 OCR + LaMa 无痕背景修复与重排；文字翻译由所选引擎完成。"
                 : "图片到文本：OCR 识别后翻译为纯文本；图片到图片：由服务商接口将译文覆盖回原图对应位置。";
 
-        if (LocalMtCard != null)
-            LocalMtCard.IsVisible = localActive;
-        if (BaiduKeyCard != null)
-            BaiduKeyCard.IsVisible = baiduActive;
-        if (YoudaoKeyCard != null)
-            YoudaoKeyCard.IsVisible = youdaoActive;
-        if (TranslateOptionsCard != null)
-            TranslateOptionsCard.IsVisible = localActive || baiduActive || youdaoActive;
+        bool showLocalPipelineCard = localActive || bingActive || biliActive;
+        if (LocalMtCard != null) LocalMtCard.IsVisible = showLocalPipelineCard;
+        if (RowLocalMtTier != null) RowLocalMtTier.IsVisible = localActive;
+        if (DividerLocalMtTier != null) DividerLocalMtTier.IsVisible = localActive;
+        if (DividerLocalMtIdle != null) DividerLocalMtIdle.IsVisible = localActive;
+        if (RowLocalMtIdle != null) RowLocalMtIdle.IsVisible = localActive;
+
+        if (BaiduKeyCard != null) BaiduKeyCard.IsVisible = baiduActive;
+        if (YoudaoKeyCard != null) YoudaoKeyCard.IsVisible = youdaoActive;
+        if (TranslateOptionsCard != null) TranslateOptionsCard.IsVisible = enabled;
         if (RadTranslateImageToImage != null)
         {
             RadTranslateImageToImage.IsEnabled = true;
-            ToolTip.SetTip(RadTranslateImageToImage, localActive ? "复用本机 OCR + LaMa 修复 + 本地离线翻译" : null);
+            ToolTip.SetTip(RadTranslateImageToImage, (localActive || bingActive || biliActive) ? "复用本机 OCR + LaMa 修复 + 所选翻译引擎" : null);
         }
 
         if (localActive)
@@ -2183,11 +2237,9 @@ public partial class SettingsWindow : Window
         if (TxtLocalMtTierHint != null)
         {
             TxtLocalMtTierHint.Text = isLite
-                ? "仅英→中 · 约 147 MB，含背景修复，首次翻译时自动下载"
-                : "约 574 MB，含背景修复";
-            if (isLite && this.FindResource("SctWarnBrush") is IBrush wb)
-                TxtLocalMtTierHint.Foreground = wb;
-            else if (this.FindResource("SctTextTertiaryBrush") is IBrush tb)
+                ? "Firefox 离线引擎 · 中英双向互译，约 151 MB（含修复）"
+                : "腾讯混元 Hy-MT3 · 102 语种，约 574 MB（含修复）";
+            if (this.FindResource("SctTextTertiaryBrush") is IBrush tb)
                 TxtLocalMtTierHint.Foreground = tb;
         }
 
@@ -2303,14 +2355,15 @@ public partial class SettingsWindow : Window
         else
         {
             // 兼容：按当前选中的服务商验证
-            if (RadTranslateBaidu.IsChecked == true)
+            string activeTag = GetSelectedTranslateProviderTag();
+            if (activeTag == "Baidu")
             {
                 provider = TranslationProvider.Baidu;
                 appId = (TxtBaiduAppId.Text ?? "").Trim();
                 secretKey = (TxtBaiduSecretKey.Text ?? "").Trim();
                 btn = BtnTranslateBaiduValidate;
             }
-            else if (RadTranslateYoudao.IsChecked == true)
+            else if (activeTag == "Youdao")
             {
                 provider = TranslationProvider.Youdao;
                 appId = (TxtYoudaoAppId.Text ?? "").Trim();
@@ -3843,7 +3896,7 @@ public partial class SettingsWindow : Window
 
         var (freed, err) = await DependencyManager.UninstallAsync(id);
         // 若卸载的是当前选中的翻译包而另一档仍就绪，自动切换至已就绪档位
-        if (id == DepIds.MtPro && _settings.TranslateLocalTier == "Pro" && OpusMtService.Instance.IsModelAvailable)
+        if (id == DepIds.MtPro && _settings.TranslateLocalTier == "Pro" && BergamotService.Instance.IsModelAvailable)
         {
             _settings.TranslateLocalTier = "Lite";
             if (RadLocalMtLite != null) RadLocalMtLite.IsChecked = true;
@@ -7620,9 +7673,9 @@ public partial class SettingsWindow : Window
             Page = SettingsPage.Translate,
             Category = "OCR与翻译",
             Title = "翻译服务商",
-            Description = "选择本地离线模型（轻量包/高精包），或配置百度翻译／有道智云，也可不启用。",
-            Keywords = "fanyi translate local offline 混元 轻量包 高精包 离线翻译 本地模型 baidu youdao 百度翻译 有道翻译 服务商 引擎 翻译接口",
-            GetTarget = () => RadTranslateNone
+            Description = "选择 Microsoft Bing Translator、Bilibili Index-Translate、本地离线模型（Mozilla Bergamot / 腾讯混元 Hy-MT3），或配置百度/有道 API。",
+            Keywords = "fanyi translate bing microsoft bilibili index local offline bergamot firefox 混元 轻量包 高精包 离线翻译 本地模型 baidu youdao 百度翻译 有道翻译 服务商 引擎 翻译接口",
+            GetTarget = () => CmbTranslateProvider
         });
         _searchIndex.Add(new SettingSearchItem
         {
@@ -8159,8 +8212,8 @@ public partial class SettingsWindow : Window
             {
                 DepIds.Ocr => ("OCR 模型", "本地文字识别"),
                 DepIds.Matting => ("抠图模型", "智能移除背景"),
-                DepIds.MtLite => ("本地翻译模型", snapshot.State == DepState.Ready ? "轻量包（仅英→中，含背景修复）" : "轻量包 / 高精包二选一"),
-                DepIds.MtPro => ("本地翻译模型", snapshot.State == DepState.Ready ? "高精包（混元 102 语种，含背景修复）" : "轻量包 / 高精包二选一"),
+                DepIds.MtLite => ("本地翻译模型", snapshot.State == DepState.Ready ? "Mozilla Bergamot（中↔英，含背景修复）" : "轻量包 / 高精包二选一"),
+                DepIds.MtPro => ("本地翻译模型", snapshot.State == DepState.Ready ? "腾讯混元 Hy-MT3（102 语种，含背景修复）" : "轻量包 / 高精包二选一"),
                 _ => ("FFmpeg", "录屏与视频处理")
             };
             string state = snapshot.State switch

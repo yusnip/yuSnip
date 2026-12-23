@@ -233,8 +233,10 @@ namespace ScreenCaptureTool.Core
         public string OcrToastPosition = "BottomCenter";
         /// <summary>OCR 静默复制提示窗等待秒数：3 / 5（默认）/ 10。鼠标悬停期间倒计时暂停，不计入该时长。</summary>
         public int OcrToastSeconds = 5;
-        /// <summary>翻译服务商：Local（默认本地模型）/ None / Baidu / Youdao。</summary>
-        public string TranslateProvider = "Local";
+        /// <summary>翻译服务商：Bing（默认 Microsoft Bing Translator）/ BilibiliIndex / Local / Baidu / Youdao / None。</summary>
+        public string TranslateProvider = "Bing";
+        /// <summary>最近一次启用的翻译服务商（用于在「关闭 / 开启」分段开关间记忆上次引擎）。</summary>
+        public string TranslateLastActiveProvider = "Bing";
         private bool _translateProviderDefaultMigrated;
         /// <summary>翻译 API 应用 ID（百度 APP ID / 有道应用 ID）。兼容旧配置，新配置使用分平台字段。</summary>
         public string TranslateAppId = "";
@@ -889,14 +891,20 @@ namespace ScreenCaptureTool.Core
             return true;
         }
 
-        /// <summary>只迁移一次无凭证的旧默认；此后手动选择「不启用」不得在重启时被反向打开。</summary>
+        /// <summary>只迁移一次旧默认；此后手动选择「关闭」或指定引擎不再被反向覆盖。</summary>
         internal bool MigrateDefaultTranslationProvider()
         {
             if (_translateProviderDefaultMigrated) return false;
             _translateProviderDefaultMigrated = true;
             bool paidConfigured = (!string.IsNullOrWhiteSpace(BaiduAppId) && !string.IsNullOrWhiteSpace(BaiduSecretKey))
                 || (!string.IsNullOrWhiteSpace(YoudaoAppId) && !string.IsNullOrWhiteSpace(YoudaoSecretKey));
-            if (!paidConfigured) TranslateProvider = "Local";
+            bool localInstalled = Translation.LocalMtProWorker.Instance.IsModelAvailable
+                || Translation.BergamotService.Instance.IsModelAvailable;
+            if (!paidConfigured && !localInstalled && TranslateProvider is "Local" or "None")
+            {
+                TranslateProvider = "Bing";
+                TranslateLastActiveProvider = "Bing";
+            }
             return true;
         }
 
@@ -1159,7 +1167,8 @@ namespace ScreenCaptureTool.Core
                 lines.Add("StickerSelectionToolbar=" + StickerSelectionToolbar.ToString());
                 lines.Add("StickerRestoreSortMode=" + NormalizeStickerRestoreSortMode(StickerRestoreSortMode));
                 lines.Add("TranslateProvider=" + NormalizeTranslateProvider(TranslateProvider));
-                lines.Add("TranslateProviderDefaultVersion=1");
+                lines.Add("TranslateLastActiveProvider=" + NormalizeTranslateActiveProvider(TranslateLastActiveProvider));
+                lines.Add("TranslateProviderDefaultVersion=2");
                 lines.Add("TranslateAppId="); // 已废弃，保留空行仅为旧版兼容
                 lines.Add("TranslateSecretKey=");
                 lines.Add("BaiduAppId=" + (BaiduAppId ?? ""));
@@ -1440,6 +1449,7 @@ namespace ScreenCaptureTool.Core
             StickerSelectionToolbar = other.StickerSelectionToolbar;
             StickerRestoreSortMode = NormalizeStickerRestoreSortMode(other.StickerRestoreSortMode);
             TranslateProvider = NormalizeTranslateProvider(other.TranslateProvider);
+            TranslateLastActiveProvider = NormalizeTranslateActiveProvider(other.TranslateLastActiveProvider);
             _translateProviderDefaultMigrated = other._translateProviderDefaultMigrated;
             TranslateAppId = ""; // 已废弃，不再复制
             TranslateSecretKey = "";
@@ -1837,8 +1847,9 @@ namespace ScreenCaptureTool.Core
             }
             else if (string.Equals(key, "StickerRestoreSortMode", StringComparison.OrdinalIgnoreCase)) StickerRestoreSortMode = NormalizeStickerRestoreSortMode(value);
             else if (string.Equals(key, "TranslateProvider", StringComparison.OrdinalIgnoreCase)) TranslateProvider = NormalizeTranslateProvider(value);
+            else if (string.Equals(key, "TranslateLastActiveProvider", StringComparison.OrdinalIgnoreCase)) TranslateLastActiveProvider = NormalizeTranslateActiveProvider(value);
             else if (string.Equals(key, "TranslateProviderDefaultVersion", StringComparison.OrdinalIgnoreCase))
-                _translateProviderDefaultMigrated = int.TryParse(value, out int version) && version >= 1;
+                _translateProviderDefaultMigrated = int.TryParse(value, out int version) && version >= 2;
             else if (string.Equals(key, "TranslateAppId", StringComparison.OrdinalIgnoreCase)) TranslateAppId = value;
             else if (string.Equals(key, "TranslateSecretKey", StringComparison.OrdinalIgnoreCase)) TranslateSecretKey = value;
             else if (string.Equals(key, "BaiduAppId", StringComparison.OrdinalIgnoreCase)) BaiduAppId = value;
@@ -2537,17 +2548,31 @@ namespace ScreenCaptureTool.Core
             return cfg;
         }
 
+        /// <summary>规范化非关闭态的翻译服务商字符串（供开启/关闭分段开关记忆上次选择）。</summary>
+        public static string NormalizeTranslateActiveProvider(string value)
+        {
+            string norm = NormalizeTranslateProvider(value);
+            return norm == "None" ? "Bing" : norm;
+        }
+
         /// <summary>规范化翻译服务商字符串。</summary>
         public static string NormalizeTranslateProvider(string value)
         {
             if (string.IsNullOrWhiteSpace(value)) return "None";
             string v = value.Trim();
+            if (string.Equals(v, "Bing", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(v, "Microsoft", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(v, "Microsoft Bing", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(v, "微软", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(v, "必应", StringComparison.OrdinalIgnoreCase)) return "Bing";
+            if (string.Equals(v, "BilibiliIndex", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(v, "bilibili-index", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(v, "Index-Translate", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(v, "Bilibili", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(v, "哔哩哔哩", StringComparison.OrdinalIgnoreCase)) return "BilibiliIndex";
             if (string.Equals(v, "Local", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(v, "本地", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(v, "本地模型", StringComparison.OrdinalIgnoreCase)
-                || string.Equals(v, "BilibiliIndex", StringComparison.OrdinalIgnoreCase)
-                || string.Equals(v, "bilibili-index", StringComparison.OrdinalIgnoreCase)
-                || string.Equals(v, "Index-Translate", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(v, "BaiduLocalTest", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(v, "测试", StringComparison.OrdinalIgnoreCase)) return "Local";
             if (string.Equals(v, "Baidu", StringComparison.OrdinalIgnoreCase) || string.Equals(v, "百度", StringComparison.OrdinalIgnoreCase)) return "Baidu";
@@ -2561,6 +2586,8 @@ namespace ScreenCaptureTool.Core
             string v = NormalizeTranslateProvider(value);
             return v switch
             {
+                "Bing" => Translation.TranslationProvider.Bing,
+                "BilibiliIndex" => Translation.TranslationProvider.BilibiliIndex,
                 "Baidu" => Translation.TranslationProvider.Baidu,
                 "Local" => Translation.TranslationProvider.Local,
                 "Youdao" => Translation.TranslationProvider.Youdao,

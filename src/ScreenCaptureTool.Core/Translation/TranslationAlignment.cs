@@ -66,6 +66,14 @@ public sealed partial class TranslationService
         {
             return await localMt.TranslateSegmentsAsync(segments, sourceLang, targetLang, ct).ConfigureAwait(false);
         }
+        else if (_provider is BingTranslationProvider bing)
+        {
+            return await bing.TranslateSegmentsAsync(segments, sourceLang, targetLang, ct).ConfigureAwait(false);
+        }
+        else if (_provider is BilibiliIndexTranslationProvider index)
+        {
+            return await index.TranslateSegmentsAsync(segments, sourceLang, targetLang, ct).ConfigureAwait(false);
+        }
         else if (_provider is BaiduTranslationProvider baidu)
         {
             return await TranslateBaiduDivideAndConquerAsync(baidu, segments, sourceLang, targetLang, ct).ConfigureAwait(false);

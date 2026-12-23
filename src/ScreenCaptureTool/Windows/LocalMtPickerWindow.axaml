@@ -142,7 +142,7 @@
                         <!-- 内缩发丝分隔线 -->
                         <Border Height="1" Margin="16,0" Background="{DynamicResource SctSoftBorderBrush}" />
 
-                        <!-- 行 2：轻量包（仅英→中） -->
+                        <!-- 行 2：轻量包（Mozilla Bergamot 中英双向） -->
                         <Border x:Name="RowLite" Classes="mtPickerRow"
                                 PointerPressed="OnSelectLiteClick">
                             <Grid ColumnDefinitions="Auto,14,*">
@@ -154,15 +154,17 @@
                                         <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
                                             <TextBlock Text="轻量包" FontSize="13.5" FontWeight="SemiBold"
                                                        Foreground="{DynamicResource SctTextPrimaryBrush}" />
-                                            <TextBlock Text="Opus-MT" FontSize="11.5" Margin="2,0,0,0"
+                                            <TextBlock Text="Mozilla Bergamot" FontSize="11.5" Margin="2,0,0,0"
                                                        VerticalAlignment="Center"
                                                        Foreground="{DynamicResource SctTextTertiaryBrush}" />
                                         </StackPanel>
-                                        <TextBlock Grid.Column="1" Text="147 MB" FontSize="12"
+                                        <TextBlock Grid.Column="1" Text="151 MB" FontSize="12"
                                                    VerticalAlignment="Center"
                                                    Foreground="{DynamicResource SctTextTertiaryBrush}" />
                                     </Grid>
-                                    <TextBlock FontSize="12" Foreground="{DynamicResource SctTextTertiaryBrush}"><Run Text="仅支持英语 → 中文" FontWeight="Medium" Foreground="{DynamicResource SctWarnBrush}" /><Run Text="，体积小巧、启动更快" /></TextBlock>
+                                    <TextBlock Text="支持中英双向互译，体积小巧、启动更快"
+                                               FontSize="12"
+                                               Foreground="{DynamicResource SctTextTertiaryBrush}" />
                                 </StackPanel>
                             </Grid>
                         </Border>

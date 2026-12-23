@@ -16,6 +16,12 @@ public enum TranslationProvider
     /// <summary>有道智云。</summary>
     Youdao = 2,
 
-    /// <summary>本地离线模型（轻量包 Opus-MT 英→中 / 高精包 混元 Hy-MT3 102 语种）。</summary>
+    /// <summary>本地离线模型（Mozilla Bergamot 中英互译 / 腾讯混元 Hy-MT3 102 语种）。</summary>
     Local = 3,
+
+    /// <summary>Microsoft Bing Translator（国内直连，免密钥）。</summary>
+    Bing = 4,
+
+    /// <summary>Bilibili Index-Translate（35B 翻译模型，国内直连，免密钥，支持流式输出）。</summary>
+    BilibiliIndex = 5,
 }
