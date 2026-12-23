@@ -194,7 +194,7 @@ public static class TranslationLanguage
         // ② 整串按服务商反查（有道的 "zh-CHS" 这类带后缀的值就落在表里，不可先切分）
         string resolved = provider switch
         {
-            TranslationProvider.Baidu or TranslationProvider.BaiduLocalTest => GetInternalFromBaiduCode(code),
+            TranslationProvider.Baidu => GetInternalFromBaiduCode(code),
             TranslationProvider.Youdao => GetInternalFromYoudaoCode(code),
             _ => code,
         };

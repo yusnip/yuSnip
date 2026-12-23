@@ -15,6 +15,16 @@ public enum InpaintQuality
     Ultra = 2,
 }
 
+/// <summary>本地离线翻译模型档位。</summary>
+public enum LocalMtTier
+{
+    /// <summary>轻量包（Opus-MT INT8，约 110 MB，仅支持英语 → 中文）。</summary>
+    Lite = 0,
+
+    /// <summary>高精包（腾讯混元 Hy-MT3 1.25-bit TQ2_0，约 578 MB，支持 102 语种）。</summary>
+    Pro = 1,
+}
+
 /// <summary>
 /// 翻译服务配置。由 <c>AppSettings</c> 填充，传入各翻译提供者。
 /// </summary>
@@ -49,12 +59,18 @@ public sealed class TranslationConfig
     /// <summary>本机背景修复精细度档位（默认标准：短边归一化 1024px + 自适应多尺度拼图）。</summary>
     public InpaintQuality InpaintQuality { get; set; } = InpaintQuality.Standard;
 
+    /// <summary>本地翻译模型档位（轻量包 / 高精包）。</summary>
+    public LocalMtTier LocalTier { get; set; } = LocalMtTier.Pro;
+
+    /// <summary>本地模型空闲自动释放时长（分钟）；0 表示翻译完立即退出释放内存。</summary>
+    public int LocalIdleUnloadMinutes { get; set; } = 2;
+
     /// <summary>HTTP 请求超时（毫秒），默认 30 秒。</summary>
     public int TimeoutMs { get; set; } = 30_000;
 
-    /// <summary>免费 Index 无需凭证；百度、有道及测试模式仍要求各自的完整凭证。</summary>
+    /// <summary>本地模型无需凭证（按需检查模型文件）；百度与有道要求各自的完整凭证。</summary>
     public bool IsValid =>
-        Provider == TranslationProvider.BilibiliIndex || (Provider is TranslationProvider.Baidu or TranslationProvider.Youdao or TranslationProvider.BaiduLocalTest
+        Provider == TranslationProvider.Local || (Provider is TranslationProvider.Baidu or TranslationProvider.Youdao
         && !string.IsNullOrWhiteSpace(AppId)
         && !string.IsNullOrWhiteSpace(SecretKey));
 }

@@ -33,11 +33,18 @@ public static class LocalImageTranslation
             int[] pixels = ReadPixels(decoded); WritePixels(image, pixels);
             long decodedMs = timer.ElapsedMilliseconds;
             stage = "OCR";
+            // 并发预拉起独立本地混元子进程（~0.53s 重启耗时完全隐藏在 OCR 识别阶段，用户零感知）
+            if (translator.Config.Provider == TranslationProvider.Local
+                && translator.Config.LocalTier == LocalMtTier.Pro
+                && LocalMtProWorker.Instance.IsModelAvailable)
+            {
+                LocalMtProWorker.Instance.PrewarmAsync(translator.Config.LocalIdleUnloadMinutes, ct);
+            }
             var lines = await RecognizeTiledAsync(image, recognize, ct).ConfigureAwait(false);
             long recognizedMs = timer.ElapsedMilliseconds;
             if (lines.Count == 0) return ImageTranslationResult.Fail(ImageTranslationFailure.NoText);
 
-            // 若 LaMa 神经网络图片修复模型就绪，走「精准笔画掩膜 + 段落聚类 + 并行(bilibili-index 翻译 & LaMa 修复) + Skia 风格还原重排」零妥协管线。
+            // 若 LaMa 神经网络图片修复模型就绪，走「精准笔画掩膜 + 段落聚类 + 并行(翻译 & LaMa 修复) + Skia 风格还原重排」零妥协管线。
             if (NeuralInpaintingService.Instance.IsModelAvailable)
             {
                 stage = "聚类掩膜";
@@ -72,6 +79,7 @@ public static class LocalImageTranslation
                     {
                         var sk = NeuralInpaintingService.Instance.InpaintToSkBitmap(
                             image, grouping.FullMask, grouping.MaskBoxes, translator.Config.InpaintQuality, ct);
+                        NeuralInpaintingService.Instance.TouchIdleUnload(translator.Config.LocalIdleUnloadMinutes == 0 ? 0 : Math.Max(3, translator.Config.LocalIdleUnloadMinutes));
                         inpaintDoneMs = timer.ElapsedMilliseconds - parallelStart;
                         return sk;
                     }, ct);

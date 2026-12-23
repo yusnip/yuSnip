@@ -556,14 +556,21 @@ public partial class SettingsWindow : Window
         // 翻译设置
         string trProvider = AppSettings.NormalizeTranslateProvider(s.TranslateProvider);
         RadTranslateNone.IsChecked = trProvider == "None";
-        RadTranslateIndex.IsChecked = trProvider == "BilibiliIndex";
+        RadTranslateLocal.IsChecked = trProvider == "Local";
         RadTranslateBaidu.IsChecked = trProvider == "Baidu";
         RadTranslateYoudao.IsChecked = trProvider == "Youdao";
-        if (RadTranslateTest != null) RadTranslateTest.IsChecked = trProvider == "BaiduLocalTest";
         TxtBaiduAppId.Text = s.BaiduAppId ?? "";
         TxtBaiduSecretKey.Text = s.BaiduSecretKey ?? "";
         TxtYoudaoAppId.Text = s.YoudaoAppId ?? "";
         TxtYoudaoSecretKey.Text = s.YoudaoSecretKey ?? "";
+
+        string localTier = AppSettings.NormalizeTranslateLocalTier(s.TranslateLocalTier);
+        if (RadLocalMtLite != null) RadLocalMtLite.IsChecked = localTier == "Lite";
+        if (RadLocalMtPro != null) RadLocalMtPro.IsChecked = localTier == "Pro";
+        int idleMins = AppSettings.NormalizeTranslateLocalIdleMinutes(s.TranslateLocalIdleMinutes);
+        if (RadLocalMtIdle0 != null) RadLocalMtIdle0.IsChecked = idleMins == 0;
+        if (RadLocalMtIdle2 != null) RadLocalMtIdle2.IsChecked = idleMins == 2;
+        if (RadLocalMtIdle5 != null) RadLocalMtIdle5.IsChecked = idleMins == 5;
 
         string trMode = s.ToTranslationConfig().Mode == TranslationMode.ImageToImage ? "ImageToImage" : "ImageToText";
         RadTranslateImageToText.IsChecked = trMode == "ImageToText";
@@ -885,9 +892,14 @@ public partial class SettingsWindow : Window
         RadOcrToastPosNone.IsCheckedChanged += (_, _) => AutoSaveSettings();
 
         RadTranslateNone.IsCheckedChanged += (_, _) => AutoSaveSettings();
-        RadTranslateIndex.IsCheckedChanged += (_, _) => AutoSaveSettings();
+        RadTranslateLocal.IsCheckedChanged += (_, _) => AutoSaveSettings();
         RadTranslateBaidu.IsCheckedChanged += (_, _) => AutoSaveSettings();
         RadTranslateYoudao.IsCheckedChanged += (_, _) => AutoSaveSettings();
+        if (RadLocalMtLite != null) RadLocalMtLite.IsCheckedChanged += (_, _) => { AutoSaveSettings(); UpdateLocalMtCardUi(); };
+        if (RadLocalMtPro != null) RadLocalMtPro.IsCheckedChanged += (_, _) => { AutoSaveSettings(); UpdateLocalMtCardUi(); };
+        if (RadLocalMtIdle0 != null) RadLocalMtIdle0.IsCheckedChanged += (_, _) => AutoSaveSettings();
+        if (RadLocalMtIdle2 != null) RadLocalMtIdle2.IsCheckedChanged += (_, _) => AutoSaveSettings();
+        if (RadLocalMtIdle5 != null) RadLocalMtIdle5.IsCheckedChanged += (_, _) => AutoSaveSettings();
 
         TxtBaiduAppId.LostFocus += (_, _) => AutoSaveSettings();
         TxtBaiduSecretKey.LostFocus += (_, _) => AutoSaveSettings();
@@ -1081,10 +1093,15 @@ public partial class SettingsWindow : Window
 
             // 翻译设置
             if (RadTranslateBaidu?.IsChecked == true) _settings.TranslateProvider = "Baidu";
-            else if (RadTranslateIndex?.IsChecked == true) _settings.TranslateProvider = "BilibiliIndex";
+            else if (RadTranslateLocal?.IsChecked == true) _settings.TranslateProvider = "Local";
             else if (RadTranslateYoudao?.IsChecked == true) _settings.TranslateProvider = "Youdao";
-            else if (RadTranslateTest?.IsChecked == true) _settings.TranslateProvider = "BaiduLocalTest";
             else if (RadTranslateNone?.IsChecked == true) _settings.TranslateProvider = "None";
+
+            if (RadLocalMtLite?.IsChecked == true) _settings.TranslateLocalTier = "Lite";
+            else if (RadLocalMtPro?.IsChecked == true) _settings.TranslateLocalTier = "Pro";
+            if (RadLocalMtIdle0?.IsChecked == true) _settings.TranslateLocalIdleMinutes = 0;
+            else if (RadLocalMtIdle5?.IsChecked == true) _settings.TranslateLocalIdleMinutes = 5;
+            else if (RadLocalMtIdle2?.IsChecked == true) _settings.TranslateLocalIdleMinutes = 2;
 
             if (TxtBaiduAppId != null) _settings.BaiduAppId = (TxtBaiduAppId.Text ?? "").Trim();
             if (TxtBaiduSecretKey != null) _settings.BaiduSecretKey = (TxtBaiduSecretKey.Text ?? "").Trim();
@@ -2104,34 +2121,37 @@ public partial class SettingsWindow : Window
     }
 
     /// <summary>
-    /// 根据当前选中的服务商，仅显示对应 API 密钥卡片，隐藏其余卡片。
+    /// 根据当前选中的服务商，严格隔离显示对应设置卡片（选谁只显示谁）。
     /// </summary>
     private void UpdateProviderCardHighlight()
     {
+        bool localActive = RadTranslateLocal?.IsChecked == true;
         bool baiduActive = RadTranslateBaidu.IsChecked == true;
         bool youdaoActive = RadTranslateYoudao.IsChecked == true;
-        bool indexActive = RadTranslateIndex.IsChecked == true;
-        bool testActive = RadTranslateTest?.IsChecked == true;
-        if (TxtTranslateModeHint != null)
-            TxtTranslateModeHint.Text = testActive
-                ? "测试模式：图片到图片走本机 OCR + LaMa 背景修复与重排，文字翻译调用百度文本翻译 API（复用百度密钥）。"
-                : indexActive
-                    ? "图片到图片：本机识别横排文字、修复背景并回填译文；文字译文通过 bilibili-index 获取。"
-                    : "图片到文本：OCR 识别后翻译为纯文本；图片到图片：将译文覆盖回原图对应位置。";
 
-        // 只显示选中服务商的卡片，隐藏另一个
+        if (TxtTranslateModeHint != null)
+            TxtTranslateModeHint.Text = localActive
+                ? "图片到图片：本机 OCR + LaMa 无痕背景修复与重排；文字翻译由所选本地离线模型完成。"
+                : "图片到文本：OCR 识别后翻译为纯文本；图片到图片：由服务商接口将译文覆盖回原图对应位置。";
+
+        if (LocalMtCard != null)
+            LocalMtCard.IsVisible = localActive;
         if (BaiduKeyCard != null)
-            BaiduKeyCard.IsVisible = baiduActive || testActive;
+            BaiduKeyCard.IsVisible = baiduActive;
         if (YoudaoKeyCard != null)
             YoudaoKeyCard.IsVisible = youdaoActive;
         if (TranslateOptionsCard != null)
-            TranslateOptionsCard.IsVisible = baiduActive || youdaoActive || indexActive || testActive;
-        if (PnlTranslateInpaintQuality != null)
-            PnlTranslateInpaintQuality.IsVisible = testActive;
+            TranslateOptionsCard.IsVisible = localActive || baiduActive || youdaoActive;
         if (RadTranslateImageToImage != null)
         {
             RadTranslateImageToImage.IsEnabled = true;
-            ToolTip.SetTip(RadTranslateImageToImage, (indexActive || testActive) ? "复用本机 OCR，翻译文字后在本机生成译文图片" : null);
+            ToolTip.SetTip(RadTranslateImageToImage, localActive ? "复用本机 OCR + LaMa 修复 + 本地离线翻译" : null);
+        }
+
+        if (localActive)
+        {
+            if (!_depsSubscribed) EnsureDepsLoaded();
+            UpdateLocalMtCardUi();
         }
 
         // 清空内联验证结果，避免切回另一服务商时残留上一次结论
@@ -2141,6 +2161,73 @@ public partial class SettingsWindow : Window
             YoudaoValidateStatus.IsVisible = false;
 
         UpdateTranslateTextOnlyRows();
+    }
+
+    private void UpdateLocalMtCardUi()
+    {
+        bool isLite = RadLocalMtLite?.IsChecked == true;
+        string depId = isLite ? DepIds.MtLite : DepIds.MtPro;
+        var s = DependencyManager.Get(depId);
+        bool localFileReady = isLite ? OpusMtService.Instance.IsModelAvailable : LocalMtProWorker.Instance.IsModelAvailable;
+        bool isReady = s.State == DepState.Ready || (s.State == DepState.Absent && localFileReady);
+
+        if (TxtLocalMtTierHint != null)
+        {
+            TxtLocalMtTierHint.Text = isLite
+                ? "注意：轻量包仅支持英语 → 中文，不支持中译英或其他语言（Opus-MT，约 110 MB）。"
+                : "腾讯混元 Hy-MT3 1.25-bit（约 578 MB），支持中/英/日/韩等 102 语种互译，独立子进程运行。";
+            if (isLite && this.FindResource("SctWarnBrush") is IBrush wb)
+                TxtLocalMtTierHint.Foreground = wb;
+            else if (this.FindResource("SctTextTertiaryBrush") is IBrush tb)
+                TxtLocalMtTierHint.Foreground = tb;
+        }
+
+        if (PillLocalMtStatus != null && TxtLocalMtStatus != null)
+        {
+            PillLocalMtStatus.Classes.Remove("ok");
+            PillLocalMtStatus.Classes.Remove("bad");
+            PillLocalMtStatus.Classes.Remove("busy");
+            if (isReady)
+            {
+                PillLocalMtStatus.Classes.Add("ok");
+                TxtLocalMtStatus.Text = "已就绪";
+            }
+            else
+            {
+                switch (s.State)
+                {
+                    case DepState.Queued:
+                    case DepState.Downloading:
+                    case DepState.Verifying:
+                        PillLocalMtStatus.Classes.Add("busy");
+                        TxtLocalMtStatus.Text = s.Total > 0 ? $"下载中 {s.Percent}%" : "准备中";
+                        break;
+                    case DepState.Failed:
+                        PillLocalMtStatus.Classes.Add("bad");
+                        TxtLocalMtStatus.Text = "下载失败";
+                        break;
+                    default:
+                        TxtLocalMtStatus.Text = "未下载";
+                        break;
+                }
+            }
+        }
+
+        if (BtnLocalMtDownload != null)
+        {
+            BtnLocalMtDownload.IsVisible = !isReady && s.State is DepState.Absent or DepState.Failed;
+            BtnLocalMtDownload.Content = s.State == DepState.Failed ? "重试" : "下载";
+        }
+    }
+
+    private void OnLocalMtQuickDownloadClick(object? sender, RoutedEventArgs e)
+    {
+        bool isLite = RadLocalMtLite?.IsChecked == true;
+        string depId = isLite ? DepIds.MtLite : DepIds.MtPro;
+        EnsureDepsLoaded();
+        Services.DependencyGate.ShowCard(depId);
+        _ = DependencyManager.EnsureReadyAsync(depId);
+        UpdateLocalMtCardUi();
     }
 
     /// <summary>
@@ -2223,7 +2310,7 @@ public partial class SettingsWindow : Window
         else
         {
             // 兼容：按当前选中的服务商验证
-            if (RadTranslateBaidu.IsChecked == true || RadTranslateTest?.IsChecked == true)
+            if (RadTranslateBaidu.IsChecked == true)
             {
                 provider = TranslationProvider.Baidu;
                 appId = (TxtBaiduAppId.Text ?? "").Trim();
@@ -3407,6 +3494,11 @@ public partial class SettingsWindow : Window
         }, DispatcherPriority.Loaded);
     }
 
+    public void NavigateToTranslate()
+    {
+        NavigateToPage(SettingsPage.Translate);
+    }
+
 
     // ============ 依赖运行：三行状态机 ＋ 存储卡 ============
 
@@ -3425,10 +3517,12 @@ public partial class SettingsWindow : Window
         DepIds.Ocr => (PillDepOcr, TxtDepOcrPill, BtnDepOcr, BtnDepUninstallOcr, PnlDepOcrDl, TrackDepOcr, FillDepOcr, TxtDepOcrDl, TxtDepOcrErr),
         DepIds.Matting => (PillDepMatting, TxtDepMattingPill, BtnDepMatting, BtnDepUninstallMatting, PnlDepMattingDl, TrackDepMatting, FillDepMatting, TxtDepMattingDl, TxtDepMattingErr),
         DepIds.Inpaint => (PillDepInpaint, TxtDepInpaintPill, BtnDepInpaint, BtnDepUninstallInpaint, PnlDepInpaintDl, TrackDepInpaint, FillDepInpaint, TxtDepInpaintDl, TxtDepInpaintErr),
+        DepIds.MtLite => (PillDepMtLite, TxtDepMtLitePill, BtnDepMtLite, BtnDepUninstallMtLite, PnlDepMtLiteDl, TrackDepMtLite, FillDepMtLite, TxtDepMtLiteDl, TxtDepMtLiteErr),
+        DepIds.MtPro => (PillDepMtPro, TxtDepMtProPill, BtnDepMtPro, BtnDepUninstallMtPro, PnlDepMtProDl, TrackDepMtPro, FillDepMtPro, TxtDepMtProDl, TxtDepMtProErr),
         _ => (PillDepFfmpeg, TxtDepFfmpegPill, BtnDepFfmpeg, BtnDepUninstallFfmpeg, PnlDepFfmpegDl, TrackDepFfmpeg, FillDepFfmpeg, TxtDepFfmpegDl, TxtDepFfmpegErr),
     };
 
-    private static readonly string[] DepIdsInRowOrder = { DepIds.Ocr, DepIds.Matting, DepIds.Inpaint, DepIds.Ffmpeg };
+    private static readonly string[] DepIdsInRowOrder = { DepIds.Ocr, DepIds.Matting, DepIds.Inpaint, DepIds.MtLite, DepIds.MtPro, DepIds.Ffmpeg };
 
     private void EnsureDepsLoaded()
     {
@@ -3440,6 +3534,8 @@ public partial class SettingsWindow : Window
             TrackDepOcr.SizeChanged += (_, _) => ApplyTrackFill(DepIds.Ocr);
             TrackDepMatting.SizeChanged += (_, _) => ApplyTrackFill(DepIds.Matting);
             TrackDepInpaint.SizeChanged += (_, _) => ApplyTrackFill(DepIds.Inpaint);
+            TrackDepMtLite.SizeChanged += (_, _) => ApplyTrackFill(DepIds.MtLite);
+            TrackDepMtPro.SizeChanged += (_, _) => ApplyTrackFill(DepIds.MtPro);
             TrackDepFfmpeg.SizeChanged += (_, _) => ApplyTrackFill(DepIds.Ffmpeg);
         }
         RefreshDepsUi();
@@ -3549,6 +3645,7 @@ public partial class SettingsWindow : Window
         {
             if (!_depsSubscribed) return;
             PaintDepRow(id);
+            if (id is DepIds.MtLite or DepIds.MtPro) UpdateLocalMtCardUi();
             if (withStore) RefreshDepsStore();
         });
     }
@@ -3703,6 +3800,8 @@ public partial class SettingsWindow : Window
         DepIds.Ocr => "OCR 识别引擎",
         DepIds.Matting => "抠图模型",
         DepIds.Inpaint => "图片修复模型",
+        DepIds.MtLite => "本地翻译 · 轻量包",
+        DepIds.MtPro => "本地翻译 · 高精包",
         _ => "FFmpeg 录屏引擎",
     };
 
@@ -3738,7 +3837,21 @@ public partial class SettingsWindow : Window
         if (id == DepIds.Ocr) Services.CaptureSession.ShutdownSharedOcr();
 
         var (freed, err) = await DependencyManager.UninstallAsync(id);
+        // 若卸载的是当前选中的翻译包而另一档仍就绪，自动切换至已就绪档位
+        if (id == DepIds.MtPro && _settings.TranslateLocalTier == "Pro" && OpusMtService.Instance.IsModelAvailable)
+        {
+            _settings.TranslateLocalTier = "Lite";
+            if (RadLocalMtLite != null) RadLocalMtLite.IsChecked = true;
+            AutoSaveSettings();
+        }
+        else if (id == DepIds.MtLite && _settings.TranslateLocalTier == "Lite" && LocalMtProWorker.Instance.IsModelAvailable)
+        {
+            _settings.TranslateLocalTier = "Pro";
+            if (RadLocalMtPro != null) RadLocalMtPro.IsChecked = true;
+            AutoSaveSettings();
+        }
         RefreshDepsUi();
+        UpdateLocalMtCardUi();
         if (err.Length > 0) ShowError($"只删掉 {FormatMb(freed)}，其余正被占用：{err}");
         else ShowStatus($"已卸载 {DepDisplayName(id)}，释放 {FormatMb(freed)}。");
     }
@@ -7502,8 +7615,8 @@ public partial class SettingsWindow : Window
             Page = SettingsPage.Translate,
             Category = "OCR与翻译",
             Title = "翻译服务商",
-            Description = "选择 bilibili-index 免费翻译，或配置百度翻译／有道智云，也可不启用。",
-            Keywords = "fanyi translate bilibili index 免费翻译 baidu youdao 百度翻译 有道翻译 服务商 引擎 翻译接口",
+            Description = "选择本地离线模型（轻量包/高精包），或配置百度翻译／有道智云，也可不启用。",
+            Keywords = "fanyi translate local offline 混元 轻量包 高精包 离线翻译 本地模型 baidu youdao 百度翻译 有道翻译 服务商 引擎 翻译接口",
             GetTarget = () => RadTranslateNone
         });
         _searchIndex.Add(new SettingSearchItem
@@ -8007,7 +8120,22 @@ public partial class SettingsWindow : Window
     private void RefreshOverviewDependencies()
     {
         bool known = DependencyManager.CurrentManifest() != null;
-        RenderOverviewDependencies(DepIdsInRowOrder.Select(DependencyManager.Get).ToArray(), known);
+        var mtLite = DependencyManager.Get(DepIds.MtLite);
+        var mtPro = DependencyManager.Get(DepIds.MtPro);
+        var mtActive = mtPro.State == DepState.Ready ? mtPro
+            : mtLite.State == DepState.Ready ? mtLite
+            : mtPro.State is DepState.Queued or DepState.Downloading or DepState.Verifying ? mtPro
+            : mtLite.State is DepState.Queued or DepState.Downloading or DepState.Verifying ? mtLite
+            : mtPro;
+        var list = new List<DepSnapshot>
+        {
+            DependencyManager.Get(DepIds.Ocr),
+            DependencyManager.Get(DepIds.Matting),
+            DependencyManager.Get(DepIds.Inpaint),
+            mtActive,
+            DependencyManager.Get(DepIds.Ffmpeg),
+        };
+        RenderOverviewDependencies(list, known);
     }
 
     /// <summary>快照渲染入口供真实服务与隔离验收共用，不在 UI 内另做磁盘检测。</summary>
@@ -8019,7 +8147,7 @@ public partial class SettingsWindow : Window
         TxtOverviewDepsState.Text = !known ? "等待检测" : busy ? "组件准备中" : ready == snapshots.Count ? "全部已就绪" : $"{snapshots.Count - ready} 项待准备";
         // 同一组依赖的进度只更新文字，保留按钮实例和键盘焦点。
         if (!OverviewDependencies.Children.OfType<ContinuousBorder>().Select(b => b.Name)
-            .SequenceEqual(snapshots.Select(s => "overviewDep_" + s.Id))) OverviewDependencies.Children.Clear();
+            .SequenceEqual(snapshots.Select(s => "overviewDep_" + (s.Id is DepIds.MtLite or DepIds.MtPro ? "mt" : s.Id)))) OverviewDependencies.Children.Clear();
         int rowIndex = 0;
         foreach (var snapshot in snapshots)
         {
@@ -8028,6 +8156,8 @@ public partial class SettingsWindow : Window
                 DepIds.Ocr => ("OCR 模型", "本地文字识别"),
                 DepIds.Matting => ("抠图模型", "智能移除背景"),
                 DepIds.Inpaint => ("图片修复模型", "图片翻译无痕去字"),
+                DepIds.MtLite => ("本地翻译模型", snapshot.State == DepState.Ready ? "轻量包（仅英→中）" : "轻量包 / 高精包二选一"),
+                DepIds.MtPro => ("本地翻译模型", snapshot.State == DepState.Ready ? "高精包（混元 102 语种）" : "轻量包 / 高精包二选一"),
                 _ => ("FFmpeg", "录屏与视频处理")
             };
             string state = snapshot.State switch
@@ -8057,7 +8187,7 @@ public partial class SettingsWindow : Window
                 button = new Button { Tag = snapshot.Id, Classes = { "secondary", "actionSurface" }, HorizontalAlignment = HorizontalAlignment.Left };
                 button.Click += OnOverviewDepActionClick;
                 content.Children.Add(button);
-                OverviewDependencies.Children.Add(new ContinuousBorder { Name = "overviewDep_" + snapshot.Id, Classes = { "overviewDependency" }, Child = content });
+                OverviewDependencies.Children.Add(new ContinuousBorder { Name = "overviewDep_" + (snapshot.Id is DepIds.MtLite or DepIds.MtPro ? "mt" : snapshot.Id), Classes = { "overviewDependency" }, Child = content });
             }
             rowIndex++;
             status.Text = state;
@@ -8080,6 +8210,13 @@ public partial class SettingsWindow : Window
     {
         if (!_runtimeEnabled || sender is not Button { Tag: string id }) return;
         var snapshot = DependencyManager.Get(id);
+        if (id is DepIds.MtLite or DepIds.MtPro)
+        {
+            if (DependencyManager.CurrentManifest() != null && snapshot.State is DepState.Absent or DepState.Failed)
+                _ = Services.DependencyGate.EnsureLocalMtAsync(_settings);
+            else NavigateToDeps();
+            return;
+        }
         if (DependencyManager.CurrentManifest() != null && snapshot.State is DepState.Absent or DepState.Failed)
             _ = DependencyManager.EnsureReadyAsync(id);
         else NavigateToDeps();

@@ -1276,9 +1276,8 @@ public partial class StickerWindow
     private static string ProviderName(TranslationProvider provider) => provider switch
     {
         TranslationProvider.Baidu => "百度翻译",
-        TranslationProvider.BaiduLocalTest => "测试 (百度文本)",
         TranslationProvider.Youdao => "有道智云",
-        TranslationProvider.BilibiliIndex => "bilibili-index",
+        TranslationProvider.Local => "本地模型",
         _ => "翻译"
     };
 

@@ -35,6 +35,7 @@ public sealed class NeuralInpaintingService : IDisposable
     private string _imageInputName = "image";
     private string _maskInputName = "mask";
     private bool _disposed;
+    private Timer? _idleTimer;
 
     private NeuralInpaintingService() { }
 
@@ -58,14 +59,36 @@ public sealed class NeuralInpaintingService : IDisposable
         return null;
     }
 
-    /// <summary>卸载并释放已加载的 LaMa ONNX 会话（供卸载组件或退出时调用）。</summary>
+    /// <summary>卸载并释放已加载的 LaMa ONNX 会话（供卸载组件、空闲超时或退出时调用）。</summary>
     public void UnloadModels()
     {
         lock (_syncLock)
         {
+            _idleTimer?.Dispose();
+            _idleTimer = null;
             try { _session?.Dispose(); } catch { }
             _session = null;
             _loadedModelPath = null;
+        }
+    }
+
+    /// <summary>按用户空闲策略计划 LaMa 会话释放（0 = 立即释放，&gt;0 = N 分钟后无使用则释放）。</summary>
+    public void TouchIdleUnload(int idleMinutes)
+    {
+        if (idleMinutes <= 0)
+        {
+            UnloadModels();
+            return;
+        }
+        lock (_syncLock)
+        {
+            if (_disposed || _session == null) return;
+            _idleTimer?.Dispose();
+            _idleTimer = new Timer(_ =>
+            {
+                UnloadModels();
+                AppLogger.Info("[图片修复] LaMa 空闲超时已自动卸载释放内存");
+            }, null, TimeSpan.FromMinutes(idleMinutes), Timeout.InfiniteTimeSpan);
         }
     }
 

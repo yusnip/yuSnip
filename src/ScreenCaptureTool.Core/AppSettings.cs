@@ -233,8 +233,8 @@ namespace ScreenCaptureTool.Core
         public string OcrToastPosition = "BottomCenter";
         /// <summary>OCR 静默复制提示窗等待秒数：3 / 5（默认）/ 10。鼠标悬停期间倒计时暂停，不计入该时长。</summary>
         public int OcrToastSeconds = 5;
-        /// <summary>翻译服务商：BilibiliIndex（默认免费）/ None / Baidu / Youdao / BaiduLocalTest。</summary>
-        public string TranslateProvider = "BilibiliIndex";
+        /// <summary>翻译服务商：Local（默认本地模型）/ None / Baidu / Youdao。</summary>
+        public string TranslateProvider = "Local";
         private bool _translateProviderDefaultMigrated;
         /// <summary>翻译 API 应用 ID（百度 APP ID / 有道应用 ID）。兼容旧配置，新配置使用分平台字段。</summary>
         public string TranslateAppId = "";
@@ -258,6 +258,10 @@ namespace ScreenCaptureTool.Core
         public string TranslateMode = "ImageToText";
         /// <summary>本机背景修复精细度：Fast（极速）/ Standard（标准，默认）/ Ultra（精修）。</summary>
         public string TranslateInpaintQuality = "Standard";
+        /// <summary>本地翻译模型档位：Lite（110MB 仅英→中）/ Pro（578MB 混元 102 语种，默认）。</summary>
+        public string TranslateLocalTier = "Pro";
+        /// <summary>本地翻译模型空闲自动释放时长（分钟）：0（用完即释）/ 2（默认）/ 5。</summary>
+        public int TranslateLocalIdleMinutes = 2;
         /// <summary>图片到文本按段流式翻译，逐段展示原译文对照（默认关闭，旧配置缺键也关闭）。</summary>
         public bool TranslateStreamEnabled = false;
         /// <summary>极简翻译浮窗位置：FollowSelection（跟随鼠标，在光标右下角弹出，默认）/ CenterScreen（屏幕居中）。值名沿用旧配置不改。</summary>
@@ -890,7 +894,7 @@ namespace ScreenCaptureTool.Core
             _translateProviderDefaultMigrated = true;
             bool paidConfigured = (!string.IsNullOrWhiteSpace(BaiduAppId) && !string.IsNullOrWhiteSpace(BaiduSecretKey))
                 || (!string.IsNullOrWhiteSpace(YoudaoAppId) && !string.IsNullOrWhiteSpace(YoudaoSecretKey));
-            if (!paidConfigured) TranslateProvider = "BilibiliIndex";
+            if (!paidConfigured) TranslateProvider = "Local";
             return true;
         }
 
@@ -1165,6 +1169,8 @@ namespace ScreenCaptureTool.Core
                 lines.Add("TranslateSecondaryTargetLanguage=" + (TranslateSecondaryTargetLanguage ?? "en"));
             lines.Add("TranslateMode=" + NormalizeTranslateMode(TranslateMode));
             lines.Add("TranslateInpaintQuality=" + NormalizeTranslateInpaintQuality(TranslateInpaintQuality));
+            lines.Add("TranslateLocalTier=" + NormalizeTranslateLocalTier(TranslateLocalTier));
+            lines.Add("TranslateLocalIdleMinutes=" + NormalizeTranslateLocalIdleMinutes(TranslateLocalIdleMinutes).ToString(System.Globalization.CultureInfo.InvariantCulture));
             lines.Add("TranslateStreamEnabled=" + TranslateStreamEnabled.ToString());
             lines.Add("TranslateMiniWindowPosition=" + NormalizeTranslateMiniWindowPosition(TranslateMiniWindowPosition));
             lines.Add("TranslateMiniWindowAutoClose=" + TranslateMiniWindowAutoClose.ToString());
@@ -1443,6 +1449,8 @@ namespace ScreenCaptureTool.Core
             TranslateSecondaryTargetLanguage = other.TranslateSecondaryTargetLanguage;
             TranslateMode = NormalizeTranslateMode(other.TranslateMode);
             TranslateInpaintQuality = NormalizeTranslateInpaintQuality(other.TranslateInpaintQuality);
+            TranslateLocalTier = NormalizeTranslateLocalTier(other.TranslateLocalTier);
+            TranslateLocalIdleMinutes = NormalizeTranslateLocalIdleMinutes(other.TranslateLocalIdleMinutes);
             TranslateStreamEnabled = other.TranslateStreamEnabled;
             TranslateMiniWindowPosition = NormalizeTranslateMiniWindowPosition(other.TranslateMiniWindowPosition);
             TranslateMiniWindowAutoClose = other.TranslateMiniWindowAutoClose;
@@ -1838,6 +1846,11 @@ namespace ScreenCaptureTool.Core
             else if (string.Equals(key, "TranslateSecondaryTargetLanguage", StringComparison.OrdinalIgnoreCase)) TranslateSecondaryTargetLanguage = string.IsNullOrWhiteSpace(value) ? "en" : value;
             else if (string.Equals(key, "TranslateMode", StringComparison.OrdinalIgnoreCase)) TranslateMode = NormalizeTranslateMode(value);
             else if (string.Equals(key, "TranslateInpaintQuality", StringComparison.OrdinalIgnoreCase)) TranslateInpaintQuality = NormalizeTranslateInpaintQuality(value);
+            else if (string.Equals(key, "TranslateLocalTier", StringComparison.OrdinalIgnoreCase)) TranslateLocalTier = NormalizeTranslateLocalTier(value);
+            else if (string.Equals(key, "TranslateLocalIdleMinutes", StringComparison.OrdinalIgnoreCase))
+            {
+                if (int.TryParse(value, out int mins)) TranslateLocalIdleMinutes = NormalizeTranslateLocalIdleMinutes(mins);
+            }
             else if (string.Equals(key, "TranslateStreamEnabled", StringComparison.OrdinalIgnoreCase))
             {
                 if (bool.TryParse(value, out bool enabled)) TranslateStreamEnabled = enabled;
@@ -2481,7 +2494,7 @@ namespace ScreenCaptureTool.Core
 
             // 仅使用分服务商独立字段，不再回退到旧版通用字段
             string appId, secretKey;
-            if (provider is Translation.TranslationProvider.Baidu or Translation.TranslationProvider.BaiduLocalTest)
+            if (provider == Translation.TranslationProvider.Baidu)
             {
                 appId = BaiduAppId ?? "";
                 secretKey = BaiduSecretKey ?? "";
@@ -2509,6 +2522,8 @@ namespace ScreenCaptureTool.Core
                     ? Translation.TranslationMode.ImageToImage
                     : Translation.TranslationMode.ImageToText,
                 InpaintQuality = ParseTranslateInpaintQuality(TranslateInpaintQuality),
+                LocalTier = ParseTranslateLocalTier(TranslateLocalTier),
+                LocalIdleUnloadMinutes = NormalizeTranslateLocalIdleMinutes(TranslateLocalIdleMinutes),
             };
 
             return cfg;
@@ -2519,10 +2534,14 @@ namespace ScreenCaptureTool.Core
         {
             if (string.IsNullOrWhiteSpace(value)) return "None";
             string v = value.Trim();
-            if (string.Equals(v, "BilibiliIndex", StringComparison.OrdinalIgnoreCase)
+            if (string.Equals(v, "Local", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(v, "本地", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(v, "本地模型", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(v, "BilibiliIndex", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(v, "bilibili-index", StringComparison.OrdinalIgnoreCase)
-                || string.Equals(v, "Index-Translate", StringComparison.OrdinalIgnoreCase)) return "BilibiliIndex";
-            if (string.Equals(v, "BaiduLocalTest", StringComparison.OrdinalIgnoreCase) || string.Equals(v, "测试", StringComparison.OrdinalIgnoreCase)) return "BaiduLocalTest";
+                || string.Equals(v, "Index-Translate", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(v, "BaiduLocalTest", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(v, "测试", StringComparison.OrdinalIgnoreCase)) return "Local";
             if (string.Equals(v, "Baidu", StringComparison.OrdinalIgnoreCase) || string.Equals(v, "百度", StringComparison.OrdinalIgnoreCase)) return "Baidu";
             if (string.Equals(v, "Youdao", StringComparison.OrdinalIgnoreCase) || string.Equals(v, "有道", StringComparison.OrdinalIgnoreCase)) return "Youdao";
             return "None";
@@ -2535,8 +2554,7 @@ namespace ScreenCaptureTool.Core
             return v switch
             {
                 "Baidu" => Translation.TranslationProvider.Baidu,
-                "BaiduLocalTest" => Translation.TranslationProvider.BaiduLocalTest,
-                "BilibiliIndex" => Translation.TranslationProvider.BilibiliIndex,
+                "Local" => Translation.TranslationProvider.Local,
                 "Youdao" => Translation.TranslationProvider.Youdao,
                 _ => Translation.TranslationProvider.None,
             };
@@ -2569,6 +2587,27 @@ namespace ScreenCaptureTool.Core
             "Ultra" => Translation.InpaintQuality.Ultra,
             _ => Translation.InpaintQuality.Standard,
         };
+
+        /// <summary>规范化本地翻译模型档位。</summary>
+        public static string NormalizeTranslateLocalTier(string value)
+        {
+            if (string.IsNullOrWhiteSpace(value)) return "Pro";
+            string v = value.Trim();
+            if (string.Equals(v, "Lite", StringComparison.OrdinalIgnoreCase) || string.Equals(v, "轻量", StringComparison.OrdinalIgnoreCase) || string.Equals(v, "轻量包", StringComparison.OrdinalIgnoreCase)) return "Lite";
+            return "Pro";
+        }
+
+        /// <summary>将本地翻译模型档位解析为枚举。</summary>
+        public static Translation.LocalMtTier ParseTranslateLocalTier(string value) =>
+            NormalizeTranslateLocalTier(value) == "Lite" ? Translation.LocalMtTier.Lite : Translation.LocalMtTier.Pro;
+
+        /// <summary>规范化本地翻译模型空闲自动释放时长（分钟：0 / 2 / 5）。</summary>
+        public static int NormalizeTranslateLocalIdleMinutes(int value)
+        {
+            if (value <= 0) return 0;
+            if (value >= 5) return 5;
+            return 2;
+        }
 
         /// <summary>规范化贴图双击动作字符串（Close 关闭 / Thumbnail 折叠为缩略图 / Copy 复制图像 / None 无操作）。</summary>
         public static string NormalizeStickerDoubleClickAction(string value)

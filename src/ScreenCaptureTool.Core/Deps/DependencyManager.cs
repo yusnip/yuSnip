@@ -237,6 +237,8 @@ namespace ScreenCaptureTool.Core.Deps
             DepIds.Ocr => new[] { Path.Combine(AppSettings.SettingsDirectory, "ocr") },
             DepIds.Matting => new[] { Path.Combine(AppSettings.SettingsDirectory, "matting") },
             DepIds.Inpaint => new[] { Path.Combine(AppSettings.SettingsDirectory, "inpaint") },
+            DepIds.MtLite => new[] { Path.Combine(AppSettings.SettingsDirectory, "mt-lite") },
+            DepIds.MtPro => new[] { Path.Combine(AppSettings.SettingsDirectory, "mt-pro") },
             DepIds.Ffmpeg => new[] { DependencyCatalog.LegacyFfmpegDir },
             _ => Array.Empty<string>(),
         };
@@ -719,9 +721,11 @@ namespace ScreenCaptureTool.Core.Deps
         /// </summary>
         public static Task<(long Freed, string Error)> UninstallAsync(string id) => Task.Run(() =>
         {
-            // 先把自家进程里握着模型文件的会话放掉，否则下面删的是「正被占用」的 .onnx
+            // 先把自家进程里握着模型文件的会话放掉，或停止独立子进程，否则下面删的是「正被占用」的文件
             if (id == DepIds.Matting) Matting.MattingService.Instance.UnloadModels();
             if (id == DepIds.Inpaint) Translation.NeuralInpaintingService.Instance.UnloadModels();
+            if (id == DepIds.MtLite) Translation.OpusMtService.Instance.UnloadModels();
+            if (id == DepIds.MtPro) Translation.LocalMtProWorker.Instance.Stop();
 
             long freed = 0;
             var failed = new List<string>();

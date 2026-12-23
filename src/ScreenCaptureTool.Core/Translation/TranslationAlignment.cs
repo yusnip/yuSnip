@@ -62,27 +62,9 @@ public sealed partial class TranslationService
     {
         if (_provider == null) return TextSegmentsTranslationResult.Fail("NOT_CONFIGURED", "未启用翻译服务");
         var results = new List<string>();
-        if (_provider is BilibiliIndexTranslationProvider index)
+        if (_provider is LocalMtTranslationProvider localMt)
         {
-            for (int offset = 0; offset < segments.Count;)
-            {
-                ct.ThrowIfCancellationRequested();
-                var batch = new List<string>(); int length = 0;
-                while (offset + batch.Count < segments.Count && batch.Count < 64)
-                {
-                    string part = segments[offset + batch.Count];
-                    if (batch.Count > 0 && length + part.Length > 4000) break;
-                    batch.Add(part); length += part.Length;
-                }
-                var translated = await index.TranslateSegmentsAsync(batch, sourceLang, targetLang, ct).ConfigureAwait(false);
-                if (!translated.Success && translated.ErrorCode == "RATE_LIMITED")
-                {
-                    await Task.Delay(1500, ct).ConfigureAwait(false);
-                    translated = await index.TranslateSegmentsAsync(batch, sourceLang, targetLang, ct).ConfigureAwait(false);
-                }
-                if (!translated.Success) return translated;
-                results.AddRange(translated.Translations); offset += batch.Count;
-            }
+            return await localMt.TranslateSegmentsAsync(segments, sourceLang, targetLang, ct).ConfigureAwait(false);
         }
         else if (_provider is BaiduTranslationProvider baidu)
         {

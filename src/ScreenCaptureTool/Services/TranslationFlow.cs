@@ -17,21 +17,26 @@ namespace ScreenCaptureTool.Services;
 /// </summary>
 public static class TranslationFlow
 {
-    /// <summary>免费服务在本机生成译文图；付费服务继续使用各自产商图片接口。</summary>
+    /// <summary>本地模型在本机生成译文图；付费服务（百度/有道）继续使用各自产商图片接口。</summary>
     public static async Task<ImageTranslationResult> TranslateImageAsync(TranslationService translator, byte[] png,
         CancellationToken ct = default)
     {
-        if (translator.Config.Provider is not (TranslationProvider.BilibiliIndex or TranslationProvider.BaiduLocalTest))
+        if (translator.Config.Provider != TranslationProvider.Local)
             return await translator.TranslateImageAsync(png, ct).ConfigureAwait(false);
         ct.ThrowIfCancellationRequested();
         if (!await DependencyGate.EnsureAsync(Core.Deps.DepIds.Ocr).ConfigureAwait(false))
             return ImageTranslationResult.Fail(ImageTranslationFailure.Unknown, "OCR 组件尚未就绪，已取消图片翻译");
         ct.ThrowIfCancellationRequested();
+        if (!await DependencyGate.EnsureLocalMtAsync(AppSettings.Current).ConfigureAwait(false))
+            return ImageTranslationResult.Fail(ImageTranslationFailure.Unknown, "尚未下载本地翻译模型，已取消图片翻译");
+        ct.ThrowIfCancellationRequested();
+        // 用户刚选完模型包或自动切换后，按最新档位重建服务实例
+        var activeTranslator = new TranslationService(AppSettings.Current.ToTranslationConfig());
         // 若服务器已发布图片修复模型且本机尚未安装，弹窗引导下载（取消则自动回退传统本地回填，不阻断翻译）。
         if (!NeuralInpaintingService.Instance.IsModelAvailable && Core.Deps.DependencyManager.IsInManifest(Core.Deps.DepIds.Inpaint))
             await DependencyGate.EnsureAsync(Core.Deps.DepIds.Inpaint).ConfigureAwait(false);
         ct.ThrowIfCancellationRequested();
-        return await Task.Run(() => LocalImageTranslation.TranslateAsync(png, translator,
+        return await Task.Run(() => LocalImageTranslation.TranslateAsync(png, activeTranslator,
             bitmap => CaptureSession.GetSharedOcrService().ExtractLinesWithBoxesAsync(bitmap), ct), ct).ConfigureAwait(false);
     }
 
@@ -45,9 +50,8 @@ public static class TranslationFlow
         return config.Provider switch
         {
             TranslationProvider.Baidu => "百度翻译",
-            TranslationProvider.BaiduLocalTest => "测试 (百度文本)",
             TranslationProvider.Youdao => "有道翻译",
-            TranslationProvider.BilibiliIndex => "bilibili-index",
+            TranslationProvider.Local => config.LocalTier == LocalMtTier.Lite ? "本地轻量 (英→中)" : "本地混元 (Hy-MT3)",
             _ => string.Empty
         };
     }
@@ -83,7 +87,7 @@ public static class TranslationFlow
             // 前置校验：没配密钥就别开窗，两条入口统一只弹一句提示（开窗只会让用户看见一个报错的空壳）
             if (!settings.ToTranslationConfig().IsValid)
             {
-                StickerToastWindow.ShowAtTop("请在设置中启用 bilibili-index，或配置所选翻译服务的密钥");
+                StickerToastWindow.ShowAtTop("请在设置中启用本地模型，或配置百度/有道翻译的密钥");
                 return;
             }
 
@@ -121,6 +125,13 @@ public static class TranslationFlow
                 copy = new System.Drawing.Bitmap(bitmap);
                 // 缺 OCR 模型：居中开卡就地下载，下完自动续跑翻译（取消/失败时卡自己停在失败态，这里静默退回）
                 if (!await DependencyGate.EnsureAsync(Core.Deps.DepIds.Ocr).ConfigureAwait(false)) return;
+                // 若使用本地翻译且未安装任一模型包，在 OCR 完成后/前引导选择下载，下完自动续跑翻译
+                if (settings.ToTranslationConfig().Provider == TranslationProvider.Local)
+                {
+                    if (!await DependencyGate.EnsureLocalMtAsync(settings).ConfigureAwait(false)) return;
+                    if (AppSettings.ParseTranslateLocalTier(settings.TranslateLocalTier) == LocalMtTier.Pro)
+                        LocalMtProWorker.Instance.PrewarmAsync(settings.TranslateLocalIdleMinutes);
+                }
                 var ocrLines = await CaptureSession.GetSharedOcrService()
                     .ExtractLinesWithBoxesAsync(copy).ConfigureAwait(false);
 

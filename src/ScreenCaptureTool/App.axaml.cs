@@ -1724,6 +1724,13 @@ public partial class App : Application
         _settingsWindow?.NavigateToDeps();
     }
 
+    /// <summary>直达「OCR 与翻译」页（首次模型选择窗点击「改用在线翻译」时调用）。</summary>
+    public void OpenSettingsTranslate()
+    {
+        ShowSettingsWindow(initialPage: SettingsPage.Translate);
+        _settingsWindow?.NavigateToTranslate();
+    }
+
     /// <summary>
     /// 打开（或激活已打开的）运行日志窗口。
     /// </summary>
@@ -2135,6 +2142,9 @@ public partial class App : Application
         try { UnregisterActionHotkeys(); AppLogger.Info("App.OnDesktopExit: 动作热键已释放"); } catch (Exception ex) { AppLogger.Error("App.OnDesktopExit: 释放动作热键异常", ex); }
         try { _mouseActions?.Dispose(); } catch (Exception ex) { AppLogger.Error("释放全局鼠标异常", ex); }
         try { CaptureSession.ShutdownSharedOcr(); AppLogger.Info("App.OnDesktopExit: 共享 OCR 引擎已释放"); } catch (Exception ex) { AppLogger.Error("App.OnDesktopExit: 释放共享 OCR 异常", ex); }
+        try { ScreenCaptureTool.Core.Translation.LocalMtProWorker.Instance.Stop(); } catch { }
+        try { ScreenCaptureTool.Core.Translation.OpusMtService.Instance.UnloadModels(); } catch { }
+        try { ScreenCaptureTool.Core.Translation.NeuralInpaintingService.Instance.UnloadModels(); } catch { }
         // 使用统计走节流落盘，退出前补一次同步写盘，防止最后 1.5s 内的计数丢失
         try { UsageStatistics.Flush(); } catch (Exception ex) { AppLogger.Warn("App.OnDesktopExit: 统计落盘异常：" + ex.Message); }
         // 哨兵要在 AppLogger.Shutdown 之前停，否则它那条汇总日志写不进本次运行的日志

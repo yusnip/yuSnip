@@ -427,7 +427,7 @@ public partial class TranslationResultWindow : Window
 
         if (!_config.IsValid)
         {
-            SetStatus("请在设置中启用 bilibili-index，或配置所选翻译服务的密钥", true);
+            SetStatus("请在设置中启用本地模型，或配置百度/有道翻译的密钥", true);
             return;
         }
 

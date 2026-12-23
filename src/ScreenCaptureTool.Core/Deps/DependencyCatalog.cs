@@ -8,13 +8,15 @@ using System.Text.Json;
 
 namespace ScreenCaptureTool.Core.Deps
 {
-    /// <summary>三个外置运行的依赖 id，与服务器 deps.json 的 id 字段一一对应。</summary>
+    /// <summary>外置按需运行的依赖 id，与服务器 deps.json 的 id 字段一一对应。</summary>
     public static class DepIds
     {
         public const string Ocr = "ocr";
         public const string Matting = "matting";
         public const string Ffmpeg = "ffmpeg";
         public const string Inpaint = "inpaint";
+        public const string MtLite = "mt-lite";
+        public const string MtPro = "mt-pro";
     }
 
     /// <summary>单个依赖的生命周期状态。UI 侧只按此枚举出文案，不自行推断。</summary>

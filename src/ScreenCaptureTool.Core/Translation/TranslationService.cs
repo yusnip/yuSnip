@@ -58,7 +58,7 @@ public sealed partial class TranslationService
     public async Task<(bool ok, string? errorMessage)> ValidateAsync(CancellationToken ct = default)
     {
         if (_provider == null)
-            return (false, "请在设置中启用 bilibili-index，或配置所选翻译服务的密钥");
+            return (false, "请在设置中启用本地模型，或配置百度/有道翻译的密钥");
         return await _provider.ValidateAsync(ct);
     }
 
@@ -172,10 +172,8 @@ public sealed partial class TranslationService
         }
         if (imageBytes == null || imageBytes.Length == 0)
             return ImageTranslationResult.Fail(ImageTranslationFailure.Unknown, "图片数据为空");
-        if (_config.Provider == TranslationProvider.BaiduLocalTest)
-            return ImageTranslationResult.Fail(ImageTranslationFailure.Unknown, "测试模式图片翻译走本机管线，不调用百度云图片接口");
-        if (_provider.ProviderType == TranslationProvider.BilibiliIndex)
-            return await _provider.TranslateImageAsync(imageBytes, sourceLang, targetLang, ct).ConfigureAwait(false);
+        if (_config.Provider == TranslationProvider.Local)
+            return ImageTranslationResult.Fail(ImageTranslationFailure.Unknown, "本地模型图片翻译走本机管线，不调用云端图片接口");
 
         // 百度图片翻译 V2.0 的语种表比文本接口窄（少繁体中文/泰/越/阿）。
         // 提前点名，否则吃到的是一个语义含混的 55001「参数校验失败」。
@@ -293,8 +291,8 @@ public sealed partial class TranslationService
         {
             return config.Provider switch
             {
-                TranslationProvider.BilibiliIndex => new BilibiliIndexTranslationProvider(SharedHttpClient, config.TimeoutMs),
-                TranslationProvider.Baidu or TranslationProvider.BaiduLocalTest => new BaiduTranslationProvider(
+                TranslationProvider.Local => new LocalMtTranslationProvider(config),
+                TranslationProvider.Baidu => new BaiduTranslationProvider(
                     config.AppId, config.SecretKey, SharedHttpClient, config.TimeoutMs),
 
                 TranslationProvider.Youdao => new YoudaoTranslationProvider(
