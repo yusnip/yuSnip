@@ -7815,7 +7815,7 @@ public sealed class CaptureSession
     // 放大镜功能
     // ==========================================
     private static readonly Avalonia.Media.IBrush MagnifierDarkCrossBrush =
-        new Avalonia.Media.SolidColorBrush(Avalonia.Media.Color.FromRgb(0x3A, 0x3A, 0x3A));
+        new Avalonia.Media.Immutable.ImmutableSolidColorBrush(Avalonia.Media.Color.FromRgb(0x3A, 0x3A, 0x3A));
 
     private Avalonia.Media.Imaging.WriteableBitmap? _magnifierBitmap;
     private Avalonia.Media.SolidColorBrush? _magnifierSwatchBrush;
