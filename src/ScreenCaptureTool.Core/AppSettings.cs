@@ -260,6 +260,8 @@ namespace ScreenCaptureTool.Core
         public string TranslateInpaintQuality = "Standard";
         /// <summary>本地翻译模型档位：Lite（110MB 仅英→中）/ Pro（578MB 混元 102 语种，默认）。</summary>
         public string TranslateLocalTier = "Pro";
+        /// <summary>用户是否已显式选择过本地翻译模型档位（设置页切换或首次弹窗确认后置为 true）。</summary>
+        public bool TranslateLocalTierChosen = false;
         /// <summary>本地翻译模型空闲自动释放时长（分钟）：0（用完即释）/ 2（默认）/ 5。</summary>
         public int TranslateLocalIdleMinutes = 2;
         /// <summary>图片到文本按段流式翻译，逐段展示原译文对照（默认关闭，旧配置缺键也关闭）。</summary>
@@ -1170,6 +1172,7 @@ namespace ScreenCaptureTool.Core
             lines.Add("TranslateMode=" + NormalizeTranslateMode(TranslateMode));
             lines.Add("TranslateInpaintQuality=" + NormalizeTranslateInpaintQuality(TranslateInpaintQuality));
             lines.Add("TranslateLocalTier=" + NormalizeTranslateLocalTier(TranslateLocalTier));
+            lines.Add("TranslateLocalTierChosen=" + TranslateLocalTierChosen.ToString());
             lines.Add("TranslateLocalIdleMinutes=" + NormalizeTranslateLocalIdleMinutes(TranslateLocalIdleMinutes).ToString(System.Globalization.CultureInfo.InvariantCulture));
             lines.Add("TranslateStreamEnabled=" + TranslateStreamEnabled.ToString());
             lines.Add("TranslateMiniWindowPosition=" + NormalizeTranslateMiniWindowPosition(TranslateMiniWindowPosition));
@@ -1450,6 +1453,7 @@ namespace ScreenCaptureTool.Core
             TranslateMode = NormalizeTranslateMode(other.TranslateMode);
             TranslateInpaintQuality = NormalizeTranslateInpaintQuality(other.TranslateInpaintQuality);
             TranslateLocalTier = NormalizeTranslateLocalTier(other.TranslateLocalTier);
+            TranslateLocalTierChosen = other.TranslateLocalTierChosen;
             TranslateLocalIdleMinutes = NormalizeTranslateLocalIdleMinutes(other.TranslateLocalIdleMinutes);
             TranslateStreamEnabled = other.TranslateStreamEnabled;
             TranslateMiniWindowPosition = NormalizeTranslateMiniWindowPosition(other.TranslateMiniWindowPosition);
@@ -1847,6 +1851,10 @@ namespace ScreenCaptureTool.Core
             else if (string.Equals(key, "TranslateMode", StringComparison.OrdinalIgnoreCase)) TranslateMode = NormalizeTranslateMode(value);
             else if (string.Equals(key, "TranslateInpaintQuality", StringComparison.OrdinalIgnoreCase)) TranslateInpaintQuality = NormalizeTranslateInpaintQuality(value);
             else if (string.Equals(key, "TranslateLocalTier", StringComparison.OrdinalIgnoreCase)) TranslateLocalTier = NormalizeTranslateLocalTier(value);
+            else if (string.Equals(key, "TranslateLocalTierChosen", StringComparison.OrdinalIgnoreCase))
+            {
+                if (bool.TryParse(value, out bool chosen)) TranslateLocalTierChosen = chosen;
+            }
             else if (string.Equals(key, "TranslateLocalIdleMinutes", StringComparison.OrdinalIgnoreCase))
             {
                 if (int.TryParse(value, out int mins)) TranslateLocalIdleMinutes = NormalizeTranslateLocalIdleMinutes(mins);

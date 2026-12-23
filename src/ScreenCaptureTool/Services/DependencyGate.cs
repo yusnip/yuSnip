@@ -32,34 +32,43 @@ public static class DependencyGate
 
     /// <summary>
     /// 本地翻译就绪检查：优先当前档位；若当前未装但另一档已就绪，自动切换使用已装档位；
-    /// 两档都未安装时弹出模型选择窗，用户选定后直接拉起下载并等待就绪。
+    /// 任一档就绪时都会隐式补齐 LaMa 背景修复模型（已存在则秒过）。
+    /// 两档都未安装时：若用户已在设置页明确选过档位，则跳过选择窗直接下载对应组合包；否则弹出模型选择窗。
     /// </summary>
     public static async Task<bool> EnsureLocalMtAsync(AppSettings? settings = null)
     {
         settings ??= AppSettings.Current;
         bool preferLite = AppSettings.ParseTranslateLocalTier(settings.TranslateLocalTier) == LocalMtTier.Lite;
+        string preferredId = preferLite ? DepIds.MtLite : DepIds.MtPro;
+        string otherId = preferLite ? DepIds.MtPro : DepIds.MtLite;
         bool liteReady = OpusMtService.Instance.IsModelAvailable || DependencyManager.IsReady(DepIds.MtLite);
         bool proReady = LocalMtProWorker.Instance.IsModelAvailable || DependencyManager.IsReady(DepIds.MtPro);
 
-        if (preferLite && liteReady) return true;
-        if (!preferLite && proReady) return true;
+        if (preferLite && liteReady) return await EnsureLocalMtBundleAsync(DepIds.MtLite).ConfigureAwait(false);
+        if (!preferLite && proReady) return await EnsureLocalMtBundleAsync(DepIds.MtPro).ConfigureAwait(false);
 
         // 另一档已安装时自动无缝切换，不打扰用户重复下载
         if (preferLite && proReady)
         {
             settings.TranslateLocalTier = "Pro";
+            settings.TranslateLocalTierChosen = true;
             settings.Save();
-            return true;
+            return await EnsureLocalMtBundleAsync(otherId).ConfigureAwait(false);
         }
         if (!preferLite && liteReady)
         {
             settings.TranslateLocalTier = "Lite";
+            settings.TranslateLocalTierChosen = true;
             settings.Save();
-            return true;
+            return await EnsureLocalMtBundleAsync(otherId).ConfigureAwait(false);
         }
 
         // 先尝试拉一次清单（不阻断弹窗）
         try { await DependencyManager.RefreshManifestAsync(false).ConfigureAwait(false); } catch { }
+
+        // 已在设置页明确选过档位：不再重复弹选择窗，直接拉起对应组合包下载
+        if (settings.TranslateLocalTierChosen)
+            return await EnsureLocalMtBundleAsync(preferredId).ConfigureAwait(false);
 
         var tcs = new TaskCompletionSource<LocalMtPickerResult>();
         await Dispatcher.UIThread.InvokeAsync(() =>
@@ -84,10 +93,19 @@ public static class DependencyGate
 
         bool choosePro = choice == LocalMtPickerResult.DownloadPro;
         settings.TranslateLocalTier = choosePro ? "Pro" : "Lite";
+        settings.TranslateLocalTierChosen = true;
         settings.Save();
 
         string depId = choosePro ? DepIds.MtPro : DepIds.MtLite;
-        return await EnsureAsync(depId).ConfigureAwait(false);
+        return await EnsureLocalMtBundleAsync(depId).ConfigureAwait(false);
+    }
+
+    /// <summary>本地翻译组合包入口：合并下载语言模型与隐式绑定的 LaMa 背景修复模型。</summary>
+    public static async Task<bool> EnsureLocalMtBundleAsync(string mtId)
+    {
+        if (DependencyManager.IsLocalMtBundleReady(mtId)) return true;
+        ShowCard(mtId);
+        return await DependencyManager.EnsureLocalMtBundleAsync(mtId).ConfigureAwait(false);
     }
 
     /// <summary>功能入口用：已就绪立刻返回 true；缺件则开卡并等它落位（取消或失败返回 false）。</summary>

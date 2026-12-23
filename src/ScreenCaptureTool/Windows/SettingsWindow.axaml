@@ -1165,7 +1165,7 @@
                                             <Grid RowDefinitions="24,*,32">
                                                 <TextBlock Text="运行依赖" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center" />
                                                 <StackPanel Grid.Row="1" Spacing="2" VerticalAlignment="Center">
-                                                    <TextBlock x:Name="TxtOverviewDepsCount" Text="— / 3" Classes="overviewMetric" Foreground="{DynamicResource SctWorkspaceBrandTextBrush}" />
+                                                    <TextBlock x:Name="TxtOverviewDepsCount" Text="— / 4" Classes="overviewMetric" Foreground="{DynamicResource SctWorkspaceBrandTextBrush}" />
                                                     <TextBlock x:Name="TxtOverviewDepsState" Text="读取状态中" Classes="overviewDetail" />
                                                 </StackPanel>
                                                 <Button Grid.Row="2" x:Name="BtnOverviewManageDeps" Classes="secondary actionSurface" Content="管理依赖" Tag="Deps" Click="OnOverviewNavigateClick" HorizontalAlignment="Left" />
@@ -2339,7 +2339,7 @@
                                                 </StackPanel>
                                             </controls:ContinuousBorder>
                                         </Grid>
-                                        <TextBlock x:Name="TxtTranslateProviderHint" Text="本地模型完全离线运行，按需下载轻量包（110MB，仅英→中）或高精包（578MB，102 语种）；百度翻译和有道智云需填写各自的 API 密钥。" Classes="fieldHint" TextWrapping="Wrap" />
+                                        <TextBlock x:Name="TxtTranslateProviderHint" Text="本地模型离线可用；百度与有道需配置 API 密钥。" Classes="fieldHint" TextWrapping="Wrap" />
                                     </StackPanel>
                                 </controls:ContinuousBorder>
 
@@ -2351,21 +2351,18 @@
                                                 <StackPanel Orientation="Horizontal" Spacing="8">
                                                     <TextBlock Text="本地模型版本" Classes="fieldLabel" />
                                                     <controls:ContinuousBorder x:Name="PillLocalMtStatus" Classes="statusPill">
-                                                        <TextBlock x:Name="TxtLocalMtStatus" Text="未下载" />
+                                                        <TextBlock x:Name="TxtLocalMtStatus" Text="首次使用时下载" />
                                                     </controls:ContinuousBorder>
                                                 </StackPanel>
-                                                <TextBlock x:Name="TxtLocalMtTierHint" Text="混元 Hy-MT3 1.25-bit（约 578 MB），支持中/英/日/韩等 102 语种互译，独立子进程运行。" Classes="fieldHint" TextWrapping="Wrap" />
+                                                <TextBlock x:Name="TxtLocalMtTierHint" Text="约 574 MB，含背景修复" Classes="fieldHint" TextWrapping="Wrap" />
                                             </StackPanel>
-                                            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                                                <Button x:Name="BtnLocalMtDownload" Content="下载" Classes="primary" MinWidth="72" IsVisible="False" Click="OnLocalMtQuickDownloadClick" />
-                                                <controls:ContinuousBorder Classes="segmentedGroup">
-                                                    <StackPanel Orientation="Horizontal">
-                                                        <RadioButton x:Name="RadLocalMtLite" GroupName="GrpLocalMtTier" Classes="segmented" Content="轻量包 (110MB)" />
-                                                        <Rectangle Classes="segmentedDivider" />
-                                                        <RadioButton x:Name="RadLocalMtPro" GroupName="GrpLocalMtTier" Classes="segmented" Content="高精包 (578MB)" />
-                                                    </StackPanel>
-                                                </controls:ContinuousBorder>
-                                            </StackPanel>
+                                            <controls:ContinuousBorder Grid.Column="1" Classes="segmentedGroup" VerticalAlignment="Center">
+                                                <StackPanel Orientation="Horizontal">
+                                                    <RadioButton x:Name="RadLocalMtLite" GroupName="GrpLocalMtTier" Classes="segmented" Content="轻量包" />
+                                                    <Rectangle Classes="segmentedDivider" />
+                                                    <RadioButton x:Name="RadLocalMtPro" GroupName="GrpLocalMtTier" Classes="segmented" Content="高精包" />
+                                                </StackPanel>
+                                            </controls:ContinuousBorder>
                                         </Grid>
 
                                         <controls:ContinuousBorder Classes="softDivider" />
@@ -2922,35 +2919,7 @@
                                         <TextBlock x:Name="TxtDepMattingErr" Text="" Classes="fieldHint" IsVisible="False" />
                                         <controls:ContinuousBorder Classes="softDivider" />
 
-                                        <!-- 图片修复（LaMa） -->
-                                        <Grid Classes="fieldRow" ColumnDefinitions="*,Auto">
-                                            <StackPanel Classes="fieldInfo" Grid.Column="0" VerticalAlignment="Center">
-                                                <StackPanel Orientation="Horizontal" Spacing="8">
-                                                    <TextBlock Text="图片修复模型" Classes="fieldLabel" />
-                                                    <controls:ContinuousBorder x:Name="PillDepInpaint" Classes="statusPill">
-                                                        <TextBlock x:Name="TxtDepInpaintPill" Text="未下载" />
-                                                    </controls:ContinuousBorder>
-                                                </StackPanel>
-                                                <TextBlock Text="本地图片翻译神经网络无痕背景还原（LaMa）" Classes="fieldHint" />
-                                            </StackPanel>
-                                            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                                                <Button x:Name="BtnDepUninstallInpaint" Content="卸载" MinWidth="76" Classes="danger ghost" IsVisible="False" Click="OnDepUninstallClick" />
-                                                <Button x:Name="BtnDepInpaint" Content="下载" MinWidth="88" Classes="primary" Click="OnDepActionClick" />
-                                            </StackPanel>
-                                        </Grid>
-                                        <StackPanel x:Name="PnlDepInpaintDl" Spacing="6" IsVisible="False">
-                                            <controls:ContinuousBorder x:Name="TrackDepInpaint" Classes="dlTrack">
-                                                <controls:ContinuousBorder x:Name="FillDepInpaint" Classes="dlFill" Width="0" />
-                                            </controls:ContinuousBorder>
-                                            <Grid ColumnDefinitions="*,Auto">
-                                                <TextBlock x:Name="TxtDepInpaintDl" Text="" Classes="fieldHint" Margin="0" />
-                                                <TextBlock Grid.Column="1" Text="可关窗，下载继续" Classes="fieldHint" Margin="0" />
-                                            </Grid>
-                                        </StackPanel>
-                                        <TextBlock x:Name="TxtDepInpaintErr" Text="" Classes="fieldHint" IsVisible="False" />
-                                        <controls:ContinuousBorder Classes="softDivider" />
-
-                                        <!-- 本地翻译 · 轻量包（Opus-MT 110MB，仅英→中） -->
+                                        <!-- 本地翻译 · 轻量包（Opus-MT + 背景修复，仅英→中） -->
                                         <Grid Classes="fieldRow" ColumnDefinitions="*,Auto">
                                             <StackPanel Classes="fieldInfo" Grid.Column="0" VerticalAlignment="Center">
                                                 <StackPanel Orientation="Horizontal" Spacing="8">
@@ -2959,7 +2928,7 @@
                                                         <TextBlock x:Name="TxtDepMtLitePill" Text="未下载" />
                                                     </controls:ContinuousBorder>
                                                 </StackPanel>
-                                                <TextBlock Text="仅支持英语 → 中文，不支持中译英或其他语言（Opus-MT，约 110 MB）" Classes="fieldHint" TextWrapping="Wrap" />
+                                                <TextBlock Text="仅支持英语 → 中文，不支持中译英或其他语言（Opus-MT + 背景修复，下载约 147 MB）" Classes="fieldHint" TextWrapping="Wrap" />
                                             </StackPanel>
                                             <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                                                 <Button x:Name="BtnDepUninstallMtLite" Content="卸载" MinWidth="76" Classes="danger ghost" IsVisible="False" Click="OnDepUninstallClick" />
@@ -2978,7 +2947,7 @@
                                         <TextBlock x:Name="TxtDepMtLiteErr" Text="" Classes="fieldHint" IsVisible="False" />
                                         <controls:ContinuousBorder Classes="softDivider" />
 
-                                        <!-- 本地翻译 · 高精包（混元 Hy-MT3 578MB，102 语种） -->
+                                        <!-- 本地翻译 · 高精包（混元 Hy-MT3 + 背景修复，102 语种） -->
                                         <Grid Classes="fieldRow" ColumnDefinitions="*,Auto">
                                             <StackPanel Classes="fieldInfo" Grid.Column="0" VerticalAlignment="Center">
                                                 <StackPanel Orientation="Horizontal" Spacing="8">
@@ -2987,7 +2956,7 @@
                                                         <TextBlock x:Name="TxtDepMtProPill" Text="未下载" />
                                                     </controls:ContinuousBorder>
                                                 </StackPanel>
-                                                <TextBlock Text="支持中/英/日/韩等 102 语种互译，独立子进程用完自动释放（混元 Hy-MT3，约 578 MB）" Classes="fieldHint" TextWrapping="Wrap" />
+                                                <TextBlock Text="支持中/英/日/韩等 102 语种互译，独立子进程用完自动释放（混元 Hy-MT3 + 背景修复，下载约 574 MB）" Classes="fieldHint" TextWrapping="Wrap" />
                                             </StackPanel>
                                             <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                                                 <Button x:Name="BtnDepUninstallMtPro" Content="卸载" MinWidth="76" Classes="danger ghost" IsVisible="False" Click="OnDepUninstallClick" />

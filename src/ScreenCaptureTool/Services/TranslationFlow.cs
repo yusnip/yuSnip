@@ -32,9 +32,9 @@ public static class TranslationFlow
         ct.ThrowIfCancellationRequested();
         // 用户刚选完模型包或自动切换后，按最新档位重建服务实例
         var activeTranslator = new TranslationService(AppSettings.Current.ToTranslationConfig());
-        // 若服务器已发布图片修复模型且本机尚未安装，弹窗引导下载（取消则自动回退传统本地回填，不阻断翻译）。
-        if (!NeuralInpaintingService.Instance.IsModelAvailable && Core.Deps.DependencyManager.IsInManifest(Core.Deps.DepIds.Inpaint))
-            await DependencyGate.EnsureAsync(Core.Deps.DepIds.Inpaint).ConfigureAwait(false);
+        // 背景修复模型（LaMa）已与本地翻译强绑定，未就绪则明确报错，不静默退化为纯色块回填
+        if (!NeuralInpaintingService.Instance.IsModelAvailable)
+            return ImageTranslationResult.Fail(ImageTranslationFailure.Unknown, "本地翻译背景修复组件未就绪，请重试下载");
         ct.ThrowIfCancellationRequested();
         return await Task.Run(() => LocalImageTranslation.TranslateAsync(png, activeTranslator,
             bitmap => CaptureSession.GetSharedOcrService().ExtractLinesWithBoxesAsync(bitmap), ct), ct).ConfigureAwait(false);

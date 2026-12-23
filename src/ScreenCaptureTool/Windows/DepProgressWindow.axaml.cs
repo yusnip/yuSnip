@@ -22,9 +22,12 @@ public partial class DepProgressWindow : Window
     /// <summary>仅供 XAML 设计器与反射式创建使用；功能入口一律走 <see cref="Services.DependencyGate.ShowCard"/>。</summary>
     public DepProgressWindow() : this(DepIds.Ocr) { }
 
+    private readonly bool _isLocalMtBundle;
+
     public DepProgressWindow(string id)
     {
         _id = id;
+        _isLocalMtBundle = id is DepIds.MtLite or DepIds.MtPro;
         InitializeComponent();
         DependencyManager.Changed += OnDepSignal;
         DependencyManager.ProgressTick += OnDepSignal;
@@ -33,14 +36,19 @@ public partial class DepProgressWindow : Window
             DependencyManager.Changed -= OnDepSignal;
             DependencyManager.ProgressTick -= OnDepSignal;
         };
-        Render(DependencyManager.Get(id));
+        Render(CurrentSnapshot());
     }
+
+    private DepSnapshot CurrentSnapshot() =>
+        _isLocalMtBundle ? DependencyManager.GetBundleSnapshot(_id) : DependencyManager.Get(_id);
 
     /// <summary>状态跃迁与进度节拍都来自后台线程，一律转回 UI 线程再取读数。</summary>
     private void OnDepSignal(string id)
     {
-        if (!string.Equals(id, _id, StringComparison.OrdinalIgnoreCase)) return;
-        Dispatcher.UIThread.Post(() => Render(DependencyManager.Get(_id)));
+        bool match = string.Equals(id, _id, StringComparison.OrdinalIgnoreCase)
+            || (_isLocalMtBundle && string.Equals(id, DepIds.Inpaint, StringComparison.OrdinalIgnoreCase));
+        if (!match) return;
+        Dispatcher.UIThread.Post(() => Render(CurrentSnapshot()));
     }
 
     private void Render(DepSnapshot s)
@@ -135,12 +143,18 @@ public partial class DepProgressWindow : Window
     /// <summary>✕ 只收这张卡，不掐下载。</summary>
     private void OnCloseClick(object? sender, RoutedEventArgs e) => Close();
 
-    private void OnCancelClick(object? sender, RoutedEventArgs e) => DependencyManager.Cancel(_id);
+    private void OnCancelClick(object? sender, RoutedEventArgs e)
+    {
+        if (_isLocalMtBundle) DependencyManager.CancelLocalMtBundle(_id);
+        else DependencyManager.Cancel(_id);
+    }
 
     private void OnRetryClick(object? sender, RoutedEventArgs e)
     {
-        ShowRunning(DependencyManager.Get(_id));
-        _ = Services.DependencyGate.EnsureAsync(_id);
+        ShowRunning(CurrentSnapshot());
+        _ = _isLocalMtBundle
+            ? Services.DependencyGate.EnsureLocalMtBundleAsync(_id)
+            : Services.DependencyGate.EnsureAsync(_id);
     }
 
     private void OnSettingsClick(object? sender, RoutedEventArgs e)

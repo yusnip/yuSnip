@@ -60,8 +60,19 @@ namespace ScreenCaptureTool.Core.Deps
             public DateTime LastTickUtc;
         }
 
+        private sealed class BundlePlan
+        {
+            public bool IncludeMt;
+            public bool IncludeInpaint;
+            public long MtSize;
+            public long InpSize;
+            public CancellationTokenSource? Cts;
+            public Task<bool>? Worker;
+        }
+
         private static readonly object Sync = new();
         private static readonly Dictionary<string, Runtime> _rt = new(StringComparer.OrdinalIgnoreCase);
+        private static readonly Dictionary<string, BundlePlan> _bundles = new(StringComparer.OrdinalIgnoreCase);
         private static readonly SemaphoreSlim Gate = new(1, 1);
         private static DepManifest? _manifest;
         private static Dictionary<string, DepLockEntry> _lock = DependencyCatalog.LoadLock();
@@ -336,6 +347,258 @@ namespace ScreenCaptureTool.Core.Deps
         private static DepPackageDef FindOrThrow(string id) =>
             (_manifest ?? throw new InvalidOperationException("清单未就绪")).Find(id)
             ?? throw new InvalidOperationException("清单里没有该依赖");
+
+        /// <summary>背景修复模型（LaMa）是否已可用（包含老位置与托管目录）。</summary>
+        public static bool IsInpaintAvailable() =>
+            Translation.NeuralInpaintingService.Instance.IsModelAvailable || IsReady(DepIds.Inpaint);
+
+        private static bool IsMtOnlyAvailable(string mtId) => mtId switch
+        {
+            DepIds.MtLite => Translation.OpusMtService.Instance.IsModelAvailable || IsReady(DepIds.MtLite),
+            DepIds.MtPro => Translation.LocalMtProWorker.Instance.IsModelAvailable || IsReady(DepIds.MtPro),
+            _ => IsReady(mtId),
+        };
+
+        /// <summary>本地翻译组合包是否完整可用（语言模型 + 隐式绑定的 LaMa 背景修复模型）。</summary>
+        public static bool IsLocalMtBundleReady(string mtId) =>
+            IsMtOnlyAvailable(mtId) && IsInpaintAvailable();
+
+        /// <summary>当前需要下载的组合包总字节（仅计算未就绪的部件，已就绪则报组合包总量）。</summary>
+        public static long BundleDownloadBytes(string id)
+        {
+            var m = CurrentManifest();
+            if (m == null) return 0;
+            if (id is not (DepIds.MtLite or DepIds.MtPro))
+                return m.Find(id)?.Size ?? 0;
+
+            long mtSize = m.Find(id)?.Size ?? 0;
+            long inpSize = m.Find(DepIds.Inpaint)?.Size ?? 0;
+            bool needMt = !IsMtOnlyAvailable(id);
+            bool needInp = !IsInpaintAvailable();
+            if (!needMt && !needInp) return mtSize + inpSize;
+            return (needMt ? mtSize : 0) + (needInp ? inpSize : 0);
+        }
+
+        /// <summary>
+        /// 获取组合读数：对本地翻译（Lite / Pro）自动合并隐式依赖的 LaMa 修复模型，
+        /// 统一呈现单条 0–100% 进度、总体积与就绪状态。
+        /// </summary>
+        public static DepSnapshot GetBundleSnapshot(string id)
+        {
+            if (id is not (DepIds.MtLite or DepIds.MtPro))
+                return Get(id);
+
+            var mt = Get(id);
+            var inp = Get(DepIds.Inpaint);
+            var m = CurrentManifest();
+            var mtPkg = m?.Find(id);
+            var inpPkg = m?.Find(DepIds.Inpaint);
+
+            bool mtReady = mt.State == DepState.Ready || IsMtOnlyAvailable(id);
+            bool inpReady = inp.State == DepState.Ready || IsInpaintAvailable();
+
+            bool mtBusy = mt.State is DepState.Queued or DepState.Downloading or DepState.Verifying;
+            bool inpBusy = inp.State is DepState.Queued or DepState.Downloading or DepState.Verifying;
+
+            BundlePlan? plan;
+            bool inpOwnedByOther;
+            lock (Sync)
+            {
+                _bundles.TryGetValue(id, out plan);
+                string otherId = id == DepIds.MtLite ? DepIds.MtPro : DepIds.MtLite;
+                inpOwnedByOther = plan == null && !mtBusy && inpBusy && _bundles.ContainsKey(otherId);
+            }
+
+            if (plan != null || mtBusy || (inpBusy && !inpOwnedByOther))
+            {
+                long mtEst = mtPkg?.Size ?? 0;
+                long inpEst = inpPkg?.Size ?? 0;
+
+                bool incMt = plan != null ? plan.IncludeMt : mtBusy;
+                bool incInp = plan != null ? plan.IncludeInpaint : (inpBusy && !inpOwnedByOther);
+
+                long mtTarget = incMt ? (mt.Total > 0 ? mt.Total : (plan?.MtSize > 0 ? plan.MtSize : mtEst)) : 0;
+                long inpTarget = incInp ? (inp.Total > 0 ? inp.Total : (plan?.InpSize > 0 ? plan.InpSize : inpEst)) : 0;
+
+                long mtDone = !incMt ? 0
+                    : mtBusy ? (mt.State == DepState.Verifying ? mtTarget : Math.Clamp(mt.Done, 0, mtTarget))
+                    : (mtReady ? mtTarget : 0);
+                long inpDone = !incInp ? 0
+                    : inpBusy ? (inp.State == DepState.Verifying ? inpTarget : Math.Clamp(inp.Done, 0, inpTarget))
+                    : (inpReady ? inpTarget : 0);
+
+                DepState activeState =
+                    (mtBusy && mt.State == DepState.Downloading) || (inpBusy && !inpOwnedByOther && inp.State == DepState.Downloading)
+                        ? DepState.Downloading
+                    : (mtBusy && mt.State == DepState.Verifying) || (inpBusy && !inpOwnedByOther && inp.State == DepState.Verifying)
+                        ? DepState.Verifying
+                    : DepState.Queued;
+
+                double speed = (mtBusy && mt.State == DepState.Downloading) ? mt.SpeedBps
+                    : (inpBusy && !inpOwnedByOther && inp.State == DepState.Downloading) ? inp.SpeedBps
+                    : 0;
+
+                long total = mtTarget + inpTarget;
+                long done = Math.Clamp(mtDone + inpDone, 0, total > 0 ? total : long.MaxValue);
+
+                return new DepSnapshot
+                {
+                    Id = id,
+                    State = activeState,
+                    Version = mt.Version,
+                    Done = done,
+                    Total = total,
+                    SpeedBps = speed,
+                    OnDiskBytes = mt.OnDiskBytes + inp.OnDiskBytes,
+                };
+            }
+
+            if (mt.State == DepState.Failed || (!inpReady && inp.State == DepState.Failed && !inpOwnedByOther))
+            {
+                return new DepSnapshot
+                {
+                    Id = id,
+                    State = DepState.Failed,
+                    Version = mt.Version,
+                    Error = mt.State == DepState.Failed ? mt.Error : inp.Error,
+                    OnDiskBytes = mt.OnDiskBytes + inp.OnDiskBytes,
+                };
+            }
+
+            if (mtReady && inpReady)
+            {
+                long mtDisk = mt.OnDiskBytes > 0 ? mt.OnDiskBytes : (mtPkg?.Files.Sum(f => f.Size) ?? 0);
+                long inpDisk = inp.OnDiskBytes > 0 ? inp.OnDiskBytes : (inpPkg?.Files.Sum(f => f.Size) ?? 0);
+                return new DepSnapshot
+                {
+                    Id = id,
+                    State = DepState.Ready,
+                    Version = mt.Version,
+                    OnDiskBytes = mtDisk + inpDisk,
+                };
+            }
+
+            return new DepSnapshot
+            {
+                Id = id,
+                State = DepState.Absent,
+                Version = mt.Version,
+                OnDiskBytes = mt.OnDiskBytes,
+            };
+        }
+
+        /// <summary>
+        /// 拉取并就绪本地翻译组合包（自动绑定 LaMa 背景修复模型，切换档位时不重复下载已有 LaMa）。
+        /// </summary>
+        public static Task<bool> EnsureLocalMtBundleAsync(string mtId, bool forceRedownload = false, CancellationToken ct = default)
+        {
+            if (mtId is not (DepIds.MtLite or DepIds.MtPro))
+                return forceRedownload ? RedownloadAsync(mtId, ct) : EnsureReadyAsync(mtId, ct);
+
+            BundlePlan plan;
+            lock (Sync)
+            {
+                if (_bundles.TryGetValue(mtId, out var existing) && existing.Worker is { IsCompleted: false } running)
+                    return WaitAsync(running, ct);
+
+                bool needMt = forceRedownload || !IsMtOnlyAvailable(mtId);
+                bool needInp = forceRedownload || !IsInpaintAvailable();
+                if (!needMt && !needInp)
+                    return Task.FromResult(true);
+
+                var m = CurrentManifest();
+                var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                plan = new BundlePlan
+                {
+                    IncludeMt = needMt,
+                    IncludeInpaint = needInp,
+                    MtSize = m?.Find(mtId)?.Size ?? 0,
+                    InpSize = m?.Find(DepIds.Inpaint)?.Size ?? 0,
+                    Cts = cts,
+                };
+                _bundles[mtId] = plan;
+                plan.Worker = Task.Run(() => RunLocalMtBundleAsync(mtId, plan, forceRedownload));
+            }
+            Changed?.Invoke(mtId);
+            return WaitAsync(plan.Worker!, ct);
+        }
+
+        private static async Task<bool> RunLocalMtBundleAsync(string mtId, BundlePlan plan, bool forceRedownload)
+        {
+            var token = plan.Cts!.Token;
+            try
+            {
+                if (CurrentManifest() == null && !await RefreshManifestAsync(force: false).ConfigureAwait(false))
+                {
+                    Fail(Rt(mtId), mtId, "无法获取组件清单：网络连接失败");
+                    return false;
+                }
+
+                var m = CurrentManifest();
+                lock (Sync)
+                {
+                    plan.MtSize = m?.Find(mtId)?.Size ?? plan.MtSize;
+                    plan.InpSize = m?.Find(DepIds.Inpaint)?.Size ?? plan.InpSize;
+                }
+
+                if (plan.IncludeMt)
+                {
+                    token.ThrowIfCancellationRequested();
+                    bool okMt = forceRedownload
+                        ? await RedownloadAsync(mtId, token).ConfigureAwait(false)
+                        : await EnsureReadyAsync(mtId, token).ConfigureAwait(false);
+                    if (!okMt) return false;
+                }
+
+                if (plan.IncludeInpaint)
+                {
+                    token.ThrowIfCancellationRequested();
+                    bool okInp = forceRedownload
+                        ? await RedownloadAsync(DepIds.Inpaint, token).ConfigureAwait(false)
+                        : await EnsureReadyAsync(DepIds.Inpaint, token).ConfigureAwait(false);
+                    if (!okInp) return false;
+                }
+
+                return true;
+            }
+            catch (OperationCanceledException)
+            {
+                return false;
+            }
+            finally
+            {
+                lock (Sync)
+                {
+                    if (_bundles.TryGetValue(mtId, out var cur) && ReferenceEquals(cur, plan))
+                        _bundles.Remove(mtId);
+                }
+                plan.Cts?.Dispose();
+                Changed?.Invoke(mtId);
+            }
+        }
+
+        /// <summary>取消本地翻译组合包下载（同时中止尚未开始或进行中的关联修复模型下载）。</summary>
+        public static void CancelLocalMtBundle(string mtId)
+        {
+            if (mtId is not (DepIds.MtLite or DepIds.MtPro))
+            {
+                Cancel(mtId);
+                return;
+            }
+
+            CancellationTokenSource? bundleCts = null;
+            bool otherActive = false;
+            lock (Sync)
+            {
+                if (_bundles.TryGetValue(mtId, out var plan))
+                    bundleCts = plan.Cts;
+                string otherId = mtId == DepIds.MtLite ? DepIds.MtPro : DepIds.MtLite;
+                otherActive = _bundles.ContainsKey(otherId);
+            }
+            try { bundleCts?.Cancel(); } catch { }
+            Cancel(mtId);
+            if (!otherActive) Cancel(DepIds.Inpaint);
+        }
 
         /// <summary>用户在进度窗点「取消下载」：只中止本包，已下的 .part 留着续传。</summary>
         public static void Cancel(string id)
@@ -712,24 +975,52 @@ namespace ScreenCaptureTool.Core.Deps
         private static long PathBytes(string path) =>
             Directory.Exists(path) ? DirBytes(path, null) : SafeLen(path);
 
+        private static bool IsLastInstalledLocalMt(string id)
+        {
+            if (id is not (DepIds.MtLite or DepIds.MtPro)) return false;
+            string otherId = id == DepIds.MtLite ? DepIds.MtPro : DepIds.MtLite;
+            return !IsMtOnlyAvailable(otherId);
+        }
+
         /// <summary>卸载会带走多少字节（进确认浮层给用户看数目）。</summary>
-        public static long UninstallBytes(string id) => UninstallPaths(id).Sum(PathBytes);
+        public static long UninstallBytes(string id)
+        {
+            var paths = UninstallPaths(id);
+            if (IsLastInstalledLocalMt(id))
+            {
+                foreach (string p in UninstallPaths(DepIds.Inpaint))
+                    if (!paths.Contains(p, StringComparer.OrdinalIgnoreCase))
+                        paths.Add(p);
+            }
+            return paths.Sum(PathBytes);
+        }
 
         /// <summary>
         /// 「卸载」：删掉这个依赖在本机的全部文件并抹掉就绪登记，这一行回到未下载。
+        /// 卸载最后一个本地翻译包时，会自动一并卸载隐式绑定的 LaMa 背景修复模型。
         /// 文件被占用（正在识别/抠图/录制）时不静默跳过，把失败的那几件回给调用方，让他知道为什么没删干净。
         /// </summary>
         public static Task<(long Freed, string Error)> UninstallAsync(string id) => Task.Run(() =>
         {
+            bool removeInpaintToo = IsLastInstalledLocalMt(id);
+
             // 先把自家进程里握着模型文件的会话放掉，或停止独立子进程，否则下面删的是「正被占用」的文件
             if (id == DepIds.Matting) Matting.MattingService.Instance.UnloadModels();
-            if (id == DepIds.Inpaint) Translation.NeuralInpaintingService.Instance.UnloadModels();
+            if (id == DepIds.Inpaint || removeInpaintToo) Translation.NeuralInpaintingService.Instance.UnloadModels();
             if (id == DepIds.MtLite) Translation.OpusMtService.Instance.UnloadModels();
             if (id == DepIds.MtPro) Translation.LocalMtProWorker.Instance.Stop();
 
+            var targets = UninstallPaths(id);
+            if (removeInpaintToo)
+            {
+                foreach (string p in UninstallPaths(DepIds.Inpaint))
+                    if (!targets.Contains(p, StringComparer.OrdinalIgnoreCase))
+                        targets.Add(p);
+            }
+
             long freed = 0;
             var failed = new List<string>();
-            foreach (string path in UninstallPaths(id))
+            foreach (string path in targets)
             {
                 long bytes = PathBytes(path);
                 try
@@ -751,11 +1042,18 @@ namespace ScreenCaptureTool.Core.Deps
                 var pkg = _manifest?.Find(id);
                 if (pkg != null && !DependencyCatalog.IsReady(_manifest!, _lock, pkg))
                     DependencyCatalog.RemoveLock(id);
+                if (removeInpaintToo)
+                {
+                    var inpPkg = _manifest?.Find(DepIds.Inpaint);
+                    if (inpPkg != null && !DependencyCatalog.IsReady(_manifest!, _lock, inpPkg))
+                        DependencyCatalog.RemoveLock(DepIds.Inpaint);
+                }
                 _lock = DependencyCatalog.LoadLock();
                 RefreshStatesFromLockLocked();
             }
-            AppLogger.Info($"Deps: {id} 已卸载，释放 {FormatMb(freed)}");
+            AppLogger.Info($"Deps: {id} 已卸载（含绑定修复模型={removeInpaintToo}），释放 {FormatMb(freed)}");
             if (id == DepIds.Ffmpeg) RefreshFfmpegProbe();
+            if (removeInpaintToo) Changed?.Invoke(DepIds.Inpaint);
             Changed?.Invoke(id);
             return (freed, failed.Count == 0 ? "" : string.Join("；", failed));
         });

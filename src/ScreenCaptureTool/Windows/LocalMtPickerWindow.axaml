@@ -47,7 +47,7 @@
                            Foreground="{DynamicResource SctTextSecondaryBrush}" />
 
                 <Grid ColumnDefinitions="*,12,*">
-                    <!-- 轻量包：110 MB（仅英→中） -->
+                    <!-- 轻量包：约 147 MB（含背景修复，仅英→中） -->
                     <controls:ContinuousBorder x:Name="CardLite" Grid.Column="0"
                                                CornerRadius="12" Padding="14,13"
                                                Background="{DynamicResource SctCardBrush}"
@@ -59,10 +59,10 @@
                             <Grid ColumnDefinitions="*,Auto">
                                 <TextBlock Text="轻量包" FontSize="14.5" FontWeight="SemiBold"
                                            Foreground="{DynamicResource SctTextPrimaryBrush}" />
-                                <TextBlock Grid.Column="1" Text="约 110 MB" FontSize="11.5" VerticalAlignment="Center"
+                                <TextBlock Grid.Column="1" Text="约 147 MB" FontSize="11.5" VerticalAlignment="Center"
                                            Foreground="{DynamicResource SctTextTertiaryBrush}" />
                             </Grid>
-                            <TextBlock Text="Opus-MT INT8 · 零额外运行库 · 极速启动"
+                            <TextBlock Text="Opus-MT 离线翻译 + 无痕背景修复 · 零额外运行库"
                                        FontSize="11.5" TextWrapping="Wrap"
                                        Foreground="{DynamicResource SctTextTertiaryBrush}" />
                             <Border Margin="0,4,0,0" CornerRadius="6" Padding="8,5"
@@ -74,7 +74,7 @@
                         </StackPanel>
                     </controls:ContinuousBorder>
 
-                    <!-- 高精包：578 MB（102 语种，默认推荐） -->
+                    <!-- 高精包：约 574 MB（含背景修复，102 语种，默认推荐） -->
                     <controls:ContinuousBorder x:Name="CardPro" Grid.Column="2"
                                                CornerRadius="12" Padding="14,13"
                                                Background="{DynamicResource SctCardBrush}"
@@ -91,10 +91,10 @@
                                         Background="{DynamicResource SctAccentBrush}">
                                     <TextBlock Text="推荐" FontSize="10.5" FontWeight="SemiBold" Foreground="White" />
                                 </Border>
-                                <TextBlock Grid.Column="2" Text="约 578 MB" FontSize="11.5" VerticalAlignment="Center"
+                                <TextBlock Grid.Column="2" Text="约 574 MB" FontSize="11.5" VerticalAlignment="Center"
                                            Foreground="{DynamicResource SctTextTertiaryBrush}" />
                             </Grid>
-                            <TextBlock Text="混元 Hy-MT3 1.25-bit · 独立子进程自动释放内存"
+                            <TextBlock Text="混元 Hy-MT3 1.25-bit + 无痕背景修复 · 独立子进程用完自动释放内存"
                                        FontSize="11.5" TextWrapping="Wrap"
                                        Foreground="{DynamicResource SctTextTertiaryBrush}" />
                             <TextBlock Margin="0,4,0,0" Text="支持中 / 英 / 日 / 韩等 102 语种互译，译文自然度接近在线大模型。"

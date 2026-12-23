@@ -895,8 +895,18 @@ public partial class SettingsWindow : Window
         RadTranslateLocal.IsCheckedChanged += (_, _) => AutoSaveSettings();
         RadTranslateBaidu.IsCheckedChanged += (_, _) => AutoSaveSettings();
         RadTranslateYoudao.IsCheckedChanged += (_, _) => AutoSaveSettings();
-        if (RadLocalMtLite != null) RadLocalMtLite.IsCheckedChanged += (_, _) => { AutoSaveSettings(); UpdateLocalMtCardUi(); };
-        if (RadLocalMtPro != null) RadLocalMtPro.IsCheckedChanged += (_, _) => { AutoSaveSettings(); UpdateLocalMtCardUi(); };
+        if (RadLocalMtLite != null) RadLocalMtLite.IsCheckedChanged += (_, _) =>
+        {
+            if (!_isLoading && RadLocalMtLite.IsChecked == true) _settings.TranslateLocalTierChosen = true;
+            AutoSaveSettings();
+            UpdateLocalMtCardUi();
+        };
+        if (RadLocalMtPro != null) RadLocalMtPro.IsCheckedChanged += (_, _) =>
+        {
+            if (!_isLoading && RadLocalMtPro.IsChecked == true) _settings.TranslateLocalTierChosen = true;
+            AutoSaveSettings();
+            UpdateLocalMtCardUi();
+        };
         if (RadLocalMtIdle0 != null) RadLocalMtIdle0.IsCheckedChanged += (_, _) => AutoSaveSettings();
         if (RadLocalMtIdle2 != null) RadLocalMtIdle2.IsCheckedChanged += (_, _) => AutoSaveSettings();
         if (RadLocalMtIdle5 != null) RadLocalMtIdle5.IsCheckedChanged += (_, _) => AutoSaveSettings();
@@ -2167,15 +2177,14 @@ public partial class SettingsWindow : Window
     {
         bool isLite = RadLocalMtLite?.IsChecked == true;
         string depId = isLite ? DepIds.MtLite : DepIds.MtPro;
-        var s = DependencyManager.Get(depId);
-        bool localFileReady = isLite ? OpusMtService.Instance.IsModelAvailable : LocalMtProWorker.Instance.IsModelAvailable;
-        bool isReady = s.State == DepState.Ready || (s.State == DepState.Absent && localFileReady);
+        var s = DependencyManager.GetBundleSnapshot(depId);
+        bool isReady = s.State == DepState.Ready;
 
         if (TxtLocalMtTierHint != null)
         {
             TxtLocalMtTierHint.Text = isLite
-                ? "注意：轻量包仅支持英语 → 中文，不支持中译英或其他语言（Opus-MT，约 110 MB）。"
-                : "腾讯混元 Hy-MT3 1.25-bit（约 578 MB），支持中/英/日/韩等 102 语种互译，独立子进程运行。";
+                ? "仅英→中 · 约 147 MB，含背景修复，首次翻译时自动下载"
+                : "约 574 MB，含背景修复";
             if (isLite && this.FindResource("SctWarnBrush") is IBrush wb)
                 TxtLocalMtTierHint.Foreground = wb;
             else if (this.FindResource("SctTextTertiaryBrush") is IBrush tb)
@@ -2207,27 +2216,11 @@ public partial class SettingsWindow : Window
                         TxtLocalMtStatus.Text = "下载失败";
                         break;
                     default:
-                        TxtLocalMtStatus.Text = "未下载";
+                        TxtLocalMtStatus.Text = "首次使用时下载";
                         break;
                 }
             }
         }
-
-        if (BtnLocalMtDownload != null)
-        {
-            BtnLocalMtDownload.IsVisible = !isReady && s.State is DepState.Absent or DepState.Failed;
-            BtnLocalMtDownload.Content = s.State == DepState.Failed ? "重试" : "下载";
-        }
-    }
-
-    private void OnLocalMtQuickDownloadClick(object? sender, RoutedEventArgs e)
-    {
-        bool isLite = RadLocalMtLite?.IsChecked == true;
-        string depId = isLite ? DepIds.MtLite : DepIds.MtPro;
-        EnsureDepsLoaded();
-        Services.DependencyGate.ShowCard(depId);
-        _ = DependencyManager.EnsureReadyAsync(depId);
-        UpdateLocalMtCardUi();
     }
 
     /// <summary>
@@ -3516,13 +3509,12 @@ public partial class SettingsWindow : Window
     {
         DepIds.Ocr => (PillDepOcr, TxtDepOcrPill, BtnDepOcr, BtnDepUninstallOcr, PnlDepOcrDl, TrackDepOcr, FillDepOcr, TxtDepOcrDl, TxtDepOcrErr),
         DepIds.Matting => (PillDepMatting, TxtDepMattingPill, BtnDepMatting, BtnDepUninstallMatting, PnlDepMattingDl, TrackDepMatting, FillDepMatting, TxtDepMattingDl, TxtDepMattingErr),
-        DepIds.Inpaint => (PillDepInpaint, TxtDepInpaintPill, BtnDepInpaint, BtnDepUninstallInpaint, PnlDepInpaintDl, TrackDepInpaint, FillDepInpaint, TxtDepInpaintDl, TxtDepInpaintErr),
         DepIds.MtLite => (PillDepMtLite, TxtDepMtLitePill, BtnDepMtLite, BtnDepUninstallMtLite, PnlDepMtLiteDl, TrackDepMtLite, FillDepMtLite, TxtDepMtLiteDl, TxtDepMtLiteErr),
         DepIds.MtPro => (PillDepMtPro, TxtDepMtProPill, BtnDepMtPro, BtnDepUninstallMtPro, PnlDepMtProDl, TrackDepMtPro, FillDepMtPro, TxtDepMtProDl, TxtDepMtProErr),
         _ => (PillDepFfmpeg, TxtDepFfmpegPill, BtnDepFfmpeg, BtnDepUninstallFfmpeg, PnlDepFfmpegDl, TrackDepFfmpeg, FillDepFfmpeg, TxtDepFfmpegDl, TxtDepFfmpegErr),
     };
 
-    private static readonly string[] DepIdsInRowOrder = { DepIds.Ocr, DepIds.Matting, DepIds.Inpaint, DepIds.MtLite, DepIds.MtPro, DepIds.Ffmpeg };
+    private static readonly string[] DepIdsInRowOrder = { DepIds.Ocr, DepIds.Matting, DepIds.MtLite, DepIds.MtPro, DepIds.Ffmpeg };
 
     private void EnsureDepsLoaded()
     {
@@ -3533,7 +3525,6 @@ public partial class SettingsWindow : Window
             DependencyManager.ProgressTick += OnDependencyProgress;
             TrackDepOcr.SizeChanged += (_, _) => ApplyTrackFill(DepIds.Ocr);
             TrackDepMatting.SizeChanged += (_, _) => ApplyTrackFill(DepIds.Matting);
-            TrackDepInpaint.SizeChanged += (_, _) => ApplyTrackFill(DepIds.Inpaint);
             TrackDepMtLite.SizeChanged += (_, _) => ApplyTrackFill(DepIds.MtLite);
             TrackDepMtPro.SizeChanged += (_, _) => ApplyTrackFill(DepIds.MtPro);
             TrackDepFfmpeg.SizeChanged += (_, _) => ApplyTrackFill(DepIds.Ffmpeg);
@@ -3644,8 +3635,17 @@ public partial class SettingsWindow : Window
         Dispatcher.UIThread.Post(() =>
         {
             if (!_depsSubscribed) return;
-            PaintDepRow(id);
-            if (id is DepIds.MtLite or DepIds.MtPro) UpdateLocalMtCardUi();
+            if (id == DepIds.Inpaint)
+            {
+                PaintDepRow(DepIds.MtLite);
+                PaintDepRow(DepIds.MtPro);
+                UpdateLocalMtCardUi();
+            }
+            else
+            {
+                PaintDepRow(id);
+                if (id is DepIds.MtLite or DepIds.MtPro) UpdateLocalMtCardUi();
+            }
             if (withStore) RefreshDepsStore();
         });
     }
@@ -3663,8 +3663,8 @@ public partial class SettingsWindow : Window
         if (pill == null || pillText == null || btn == null || uninstallBtn == null || dlPanel == null
             || track == null || fill == null || dlText == null || errText == null) return;
 
-        var s = DependencyManager.Get(id);
-        var pkg = DependencyManager.CurrentManifest()?.Find(id);
+        var s = DependencyManager.GetBundleSnapshot(id);
+        long downloadBytes = DependencyManager.BundleDownloadBytes(id);
 
         pill.Classes.Remove("ok");
         pill.Classes.Remove("bad");
@@ -3721,7 +3721,7 @@ public partial class SettingsWindow : Window
                 break;
 
             default: // Absent
-                pillText.Text = pkg != null ? "未下载 " + FormatMb(pkg.Size) : "未下载";
+                pillText.Text = downloadBytes > 0 ? "未下载 " + FormatMb(downloadBytes) : "未下载";
                 btn.Content = "下载";
                 btn.Classes.Remove("secondary");
                 btn.Classes.Add("primary");
@@ -3766,19 +3766,25 @@ public partial class SettingsWindow : Window
         string? id = DepIdsInRowOrder.FirstOrDefault(i => DepControls(i).Btn == sender);
         if (id == null) return;
 
-        switch (DependencyManager.Get(id).State)
+        bool isBundle = id is DepIds.MtLite or DepIds.MtPro;
+        switch (DependencyManager.GetBundleSnapshot(id).State)
         {
             case DepState.Absent:
             case DepState.Failed:
-                _ = DependencyManager.EnsureReadyAsync(id);
+                _ = isBundle
+                    ? DependencyManager.EnsureLocalMtBundleAsync(id)
+                    : DependencyManager.EnsureReadyAsync(id);
                 break;
             case DepState.Queued:
             case DepState.Downloading:
             case DepState.Verifying:
-                DependencyManager.Cancel(id);
+                if (isBundle) DependencyManager.CancelLocalMtBundle(id);
+                else DependencyManager.Cancel(id);
                 break;
             case DepState.Ready:
-                _ = DependencyManager.RedownloadAsync(id);
+                _ = isBundle
+                    ? DependencyManager.EnsureLocalMtBundleAsync(id, forceRedownload: true)
+                    : DependencyManager.RedownloadAsync(id);
                 break;
         }
     }
@@ -3799,7 +3805,6 @@ public partial class SettingsWindow : Window
     {
         DepIds.Ocr => "OCR 识别引擎",
         DepIds.Matting => "抠图模型",
-        DepIds.Inpaint => "图片修复模型",
         DepIds.MtLite => "本地翻译 · 轻量包",
         DepIds.MtPro => "本地翻译 · 高精包",
         _ => "FFmpeg 录屏引擎",
@@ -3827,7 +3832,7 @@ public partial class SettingsWindow : Window
         _uninstallId = null;
         if (id == null) return;
         // 浮层摊开这段时间里这一行可能已经变成下载中，那种情况下不该动手
-        if (DependencyManager.Get(id).State != DepState.Ready)
+        if (DependencyManager.GetBundleSnapshot(id).State != DepState.Ready)
         {
             ShowStatus("这一项的状态已经变了，卸载没有执行。");
             return;
@@ -8120,18 +8125,17 @@ public partial class SettingsWindow : Window
     private void RefreshOverviewDependencies()
     {
         bool known = DependencyManager.CurrentManifest() != null;
-        var mtLite = DependencyManager.Get(DepIds.MtLite);
-        var mtPro = DependencyManager.Get(DepIds.MtPro);
-        var mtActive = mtPro.State == DepState.Ready ? mtPro
-            : mtLite.State == DepState.Ready ? mtLite
-            : mtPro.State is DepState.Queued or DepState.Downloading or DepState.Verifying ? mtPro
+        var mtLite = DependencyManager.GetBundleSnapshot(DepIds.MtLite);
+        var mtPro = DependencyManager.GetBundleSnapshot(DepIds.MtPro);
+        var mtActive = mtPro.State is DepState.Queued or DepState.Downloading or DepState.Verifying ? mtPro
             : mtLite.State is DepState.Queued or DepState.Downloading or DepState.Verifying ? mtLite
-            : mtPro;
+            : mtPro.State == DepState.Ready ? mtPro
+            : mtLite.State == DepState.Ready ? mtLite
+            : AppSettings.ParseTranslateLocalTier(_settings.TranslateLocalTier) == LocalMtTier.Lite ? mtLite : mtPro;
         var list = new List<DepSnapshot>
         {
             DependencyManager.Get(DepIds.Ocr),
             DependencyManager.Get(DepIds.Matting),
-            DependencyManager.Get(DepIds.Inpaint),
             mtActive,
             DependencyManager.Get(DepIds.Ffmpeg),
         };
@@ -8155,9 +8159,8 @@ public partial class SettingsWindow : Window
             {
                 DepIds.Ocr => ("OCR 模型", "本地文字识别"),
                 DepIds.Matting => ("抠图模型", "智能移除背景"),
-                DepIds.Inpaint => ("图片修复模型", "图片翻译无痕去字"),
-                DepIds.MtLite => ("本地翻译模型", snapshot.State == DepState.Ready ? "轻量包（仅英→中）" : "轻量包 / 高精包二选一"),
-                DepIds.MtPro => ("本地翻译模型", snapshot.State == DepState.Ready ? "高精包（混元 102 语种）" : "轻量包 / 高精包二选一"),
+                DepIds.MtLite => ("本地翻译模型", snapshot.State == DepState.Ready ? "轻量包（仅英→中，含背景修复）" : "轻量包 / 高精包二选一"),
+                DepIds.MtPro => ("本地翻译模型", snapshot.State == DepState.Ready ? "高精包（混元 102 语种，含背景修复）" : "轻量包 / 高精包二选一"),
                 _ => ("FFmpeg", "录屏与视频处理")
             };
             string state = snapshot.State switch
