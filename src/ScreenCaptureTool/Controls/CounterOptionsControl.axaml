@@ -156,6 +156,7 @@
         <TextBlock Text="大小" VerticalAlignment="Center" Classes="secondary" Margin="1,0,3,0" />
         <Slider x:Name="RadiusSlider" Classes="compactSlider" Width="76" Minimum="8" Maximum="80" Value="14"
                 TickFrequency="1" IsSnapToTickEnabled="True"
+                ctrl:SliderTrackTapBehavior.EnableWheel="False"
                 PointerWheelChanged="OnRadiusSliderWheel" />
         <TextBlock x:Name="RadiusText" Text="14" MinWidth="24" Height="28" LineHeight="28" TextAlignment="Center"
                    VerticalAlignment="Center" FontWeight="SemiBold" Margin="3,0,0,0" />

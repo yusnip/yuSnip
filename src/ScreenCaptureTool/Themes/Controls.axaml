@@ -887,7 +887,7 @@
         <Setter Property="VerticalAlignment" Value="Center" />
         <Setter Property="Margin" Value="0" />
         <Setter Property="Background" Value="Transparent" />
-        <!-- 点哪儿指哪儿（2026-09-20）：整条轨道都可落点，判据与落点换算在行为类里，挂在样式上
+        <!-- 点哪儿指哪儿＋悬停滚轮微调：整条轨道可落点且停在滑杆上滚轮可调值，判据在行为类里，挂在样式上
              ⇒ 全软件所有 compactSlider 一处生效，各窗口与参数控件不逐个接线。 -->
         <Setter Property="seg:SliderTrackTapBehavior.MoveToPoint" Value="True" />
         <!-- 轨道颜色改由 BorderBrush 驱动（BorderThickness 恒为 0，该属性在本模板里只被轨道消费）：

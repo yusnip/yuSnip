@@ -36,7 +36,8 @@
               PointerPressed="CellsHost_PointerPressed"
               PointerMoved="CellsHost_PointerMoved"
               PointerReleased="CellsHost_PointerReleased"
-              PointerCaptureLost="CellsHost_PointerCaptureLost" />
+              PointerCaptureLost="CellsHost_PointerCaptureLost"
+              PointerWheelChanged="CellsHost_PointerWheelChanged" />
 
         <!-- 数字输入框（精确输入，失焦/回车提交并夹取范围） -->
         <round:ContinuousBorder x:Name="InputPanel"

@@ -217,6 +217,20 @@ public partial class NotchedSlider : UserControl
         _pressed = false;
     }
 
+    private void CellsHost_PointerWheelChanged(object? sender, PointerWheelEventArgs e)
+    {
+        if (!IsEnabled || Math.Abs(e.Delta.Y) < 1e-6) return;
+        int count = Math.Max(1, CellCount);
+        double step = Step;
+        if (step <= 0) return;
+
+        int deltaCells = e.KeyModifiers.HasFlag(KeyModifiers.Shift) ? 4 : 1;
+        int curIndex = (int)Math.Round((Value - Minimum) / step);
+        int nextIndex = Math.Clamp(curIndex + (e.Delta.Y > 0 ? deltaCells : -deltaCells), 0, count);
+        Value = Math.Clamp(Minimum + nextIndex * step, Minimum, Maximum);
+        e.Handled = true;
+    }
+
     private void UpdateValueFromPointer(Point p)
     {
         double w = CellsHost.Bounds.Width;
