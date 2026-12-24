@@ -231,7 +231,8 @@ public sealed class NeuralInpaintingService : IDisposable
 
             // 3. Stage B：自适应多尺度 LaMa 推理（仅在仍有非纯色区域时加载/调用会话）
             int macroCount = 0, atlasCount = 0;
-            if (remainingBoxes.Count > 0 && Cv2.CountNonZero(lamaMask) > 0)
+            bool hasLama = remainingBoxes.Count > 0 && Cv2.CountNonZero(lamaMask) > 0;
+            if (hasLama)
             {
                 var session = GetOrCreateSession();
                 if (quality == InpaintQuality.Fast || (workW <= 768 && workH <= 768))
@@ -248,16 +249,20 @@ public sealed class NeuralInpaintingService : IDisposable
                 }
             }
 
-            // 4. Stage C：按档位执行边界/空间校色与局部颗粒质感还原
+            // 4. Stage C：按档位执行边界/空间校色与局部颗粒质感还原（纯色/平滑快路径已处理区域跳过）
             Mat finalWork;
-            if (quality == InpaintQuality.Standard)
+            if (!hasLama)
             {
-                finalWork = ApplyBoundaryColorMatch(origWorkBgr, workResult, workMask, 0.85f, 14f);
+                finalWork = workResult.Clone();
+            }
+            else if (quality == InpaintQuality.Standard)
+            {
+                finalWork = ApplyBoundaryColorMatch(origWorkBgr, workResult, lamaMask, workMask, 0.85f, 14f);
             }
             else if (quality == InpaintQuality.Ultra)
             {
-                using var spatial = ApplySpatialBoundaryColorMatchFast(origWorkBgr, workResult, workMask, 40.0 * workScale, 18f);
-                finalWork = ApplyLocalGrainTransferFast(origWorkBgr, spatial, workMask);
+                using var spatial = ApplySpatialBoundaryColorMatchFast(origWorkBgr, workResult, lamaMask, workMask, 40.0 * workScale, 18f);
+                finalWork = ApplyLocalGrainTransferFast(origWorkBgr, spatial, lamaMask, workMask);
             }
             else
             {
@@ -779,14 +784,14 @@ public sealed class NeuralInpaintingService : IDisposable
         return true;
     }
 
-    private static unsafe Mat ApplyBoundaryColorMatch(Mat origBgr, Mat repairedBgr, Mat mask, float damping, float maxShift)
+    private static unsafe Mat ApplyBoundaryColorMatch(Mat origBgr, Mat repairedBgr, Mat targetMask, Mat excludeMask, float damping, float maxShift)
     {
         int w = origBgr.Cols, h = origBgr.Rows;
         var adjusted = repairedBgr.Clone();
         using var labels = new Mat();
         using var stats = new Mat();
         using var centroids = new Mat();
-        int numLabels = Cv2.ConnectedComponentsWithStats(mask, labels, stats, centroids, PixelConnectivity.Connectivity8);
+        int numLabels = Cv2.ConnectedComponentsWithStats(targetMask, labels, stats, centroids, PixelConnectivity.Connectivity8);
         if (numLabels <= 1) return adjusted;
 
         using var kIn = Cv2.GetStructuringElement(MorphShapes.Ellipse, new OpenCvSharp.Size(5, 5));
@@ -799,8 +804,8 @@ public sealed class NeuralInpaintingService : IDisposable
         int aStep = (int)adjusted.Step();
         int* pLbl = (int*)labels.DataPointer;
         int lStep = (int)(labels.Step() / sizeof(int));
-        byte* pMsk = (byte*)mask.DataPointer;
-        int mStep = (int)mask.Step();
+        byte* pExcl = (byte*)excludeMask.DataPointer;
+        int exStep = (int)excludeMask.Step();
 
         for (int id = 1; id < numLabels; id++)
         {
@@ -842,7 +847,7 @@ public sealed class NeuralInpaintingService : IDisposable
                         int px = gy * rStep + gx * 3;
                         sRB += pRep[px]; sRG += pRep[px + 1]; sRR += pRep[px + 2]; cR++;
                     }
-                    else if (cv == 0 && pDil[y * dStep + x] != 0 && pMsk[gy * mStep + gx] == 0)
+                    else if (cv == 0 && pDil[y * dStep + x] != 0 && pExcl[gy * exStep + gx] == 0)
                     {
                         int px = gy * oStep + gx * 3;
                         sOB += pOrig[px]; sOG += pOrig[px + 1]; sOR += pOrig[px + 2]; cO++;
@@ -869,13 +874,13 @@ public sealed class NeuralInpaintingService : IDisposable
         return adjusted;
     }
 
-    private static unsafe Mat ApplySpatialBoundaryColorMatchFast(Mat origBgr, Mat repairedBgr, Mat mask, double sigma, float maxShift)
+    private static unsafe Mat ApplySpatialBoundaryColorMatchFast(Mat origBgr, Mat repairedBgr, Mat targetMask, Mat excludeMask, double sigma, float maxShift)
     {
         int w = origBgr.Cols, h = origBgr.Rows;
         double safeSigma = Math.Max(4.0, sigma);
         using var kOut = Cv2.GetStructuringElement(MorphShapes.Ellipse, new OpenCvSharp.Size(7, 7));
         using var outerDil = new Mat();
-        Cv2.Dilate(mask, outerDil, kOut);
+        Cv2.Dilate(targetMask, outerDil, kOut);
 
         using var repBlur = new Mat();
         Cv2.GaussianBlur(repairedBgr, repBlur, new OpenCvSharp.Size(5, 5), 1.5);
@@ -883,8 +888,10 @@ public sealed class NeuralInpaintingService : IDisposable
         using var delta = new Mat(h, w, MatType.CV_32FC3, Scalar.All(0));
         using var weight = new Mat(h, w, MatType.CV_32FC1, Scalar.All(0));
 
-        byte* pM = (byte*)mask.DataPointer;
-        int mS = (int)mask.Step();
+        byte* pM = (byte*)targetMask.DataPointer;
+        int mS = (int)targetMask.Step();
+        byte* pExcl = (byte*)excludeMask.DataPointer;
+        int exS = (int)excludeMask.Step();
         byte* pO = (byte*)outerDil.DataPointer;
         int oDS = (int)outerDil.Step();
         byte* pOrig = (byte*)origBgr.DataPointer;
@@ -900,7 +907,7 @@ public sealed class NeuralInpaintingService : IDisposable
         {
             for (int x = 0; x < w; x++)
             {
-                if (pM[y * mS + x] == 0 && pO[y * oDS + x] != 0)
+                if (pExcl[y * exS + x] == 0 && pO[y * oDS + x] != 0)
                 {
                     int px = y * origS + x * 3;
                     int rx = y * repS + x * 3;
@@ -998,7 +1005,7 @@ public sealed class NeuralInpaintingService : IDisposable
         }
     }
 
-    private static unsafe Mat ApplyLocalGrainTransferFast(Mat origBgr, Mat repairedBgr, Mat mask)
+    private static unsafe Mat ApplyLocalGrainTransferFast(Mat origBgr, Mat repairedBgr, Mat targetMask, Mat excludeMask)
     {
         int w = origBgr.Cols, h = origBgr.Rows;
         var outBgr = repairedBgr.Clone();
@@ -1006,16 +1013,19 @@ public sealed class NeuralInpaintingService : IDisposable
         using var labels = new Mat();
         using var stats = new Mat();
         using var centroids = new Mat();
-        int numLabels = Cv2.ConnectedComponentsWithStats(mask, labels, stats, centroids, PixelConnectivity.Connectivity8);
+        int numLabels = Cv2.ConnectedComponentsWithStats(targetMask, labels, stats, centroids, PixelConnectivity.Connectivity8);
         if (numLabels <= 1) return outBgr;
 
         using var kRing = Cv2.GetStructuringElement(MorphShapes.Ellipse, new OpenCvSharp.Size(49, 49));
         int* pLbl = (int*)labels.DataPointer;
         int lStep = (int)(labels.Step() / sizeof(int));
-        byte* pMsk = (byte*)mask.DataPointer;
-        int mStep = (int)mask.Step();
+        byte* pExcl = (byte*)excludeMask.DataPointer;
+        int exStep = (int)excludeMask.Step();
         byte* pOut = (byte*)outBgr.DataPointer;
         int outStep = (int)outBgr.Step();
+
+        Span<int> origHist = stackalloc int[65];
+        Span<int> repHist = stackalloc int[65];
 
         uint rngState = 0x13572468u;
         static float NextUniform(ref uint s)
@@ -1024,6 +1034,20 @@ public sealed class NeuralInpaintingService : IDisposable
             s ^= s >> 17;
             s ^= s << 5;
             return (s & 0x00FFFFFFu) * (1f / 16777216f);
+        }
+
+        static float Luma(byte* p, int px) => 0.299f * p[px + 2] + 0.587f * p[px + 1] + 0.114f * p[px];
+
+        static float EstimateMadStd(ReadOnlySpan<int> hist, int total)
+        {
+            int acc = 0;
+            for (int i = 0; i < hist.Length; i++)
+            {
+                acc += hist[i];
+                if (acc * 2 >= total)
+                    return 1.4826f * (i * 0.25f);
+            }
+            return 1.4826f * ((hist.Length - 1) * 0.25f);
         }
 
         for (int id = 1; id < numLabels; id++)
@@ -1065,8 +1089,9 @@ public sealed class NeuralInpaintingService : IDisposable
             int rS = (int)repRoi.Step();
             int rBS = (int)repBlur.Step();
 
-            double oS1 = 0, oS2 = 0; int oCnt = 0;
-            double rS1 = 0, rS2 = 0; int rCnt = 0;
+            origHist.Clear();
+            repHist.Clear();
+            int oCnt = 0, rCnt = 0;
             for (int y = 0; y < rh; y++)
             {
                 int gy = y0 + y;
@@ -1076,31 +1101,42 @@ public sealed class NeuralInpaintingService : IDisposable
                     if (pComp[y * cStep + x] != 0)
                     {
                         int px = y * rS + x * 3, bxP = y * rBS + x * 3;
-                        double l = 0.299 * (pR[px + 2] - pRB[bxP + 2]) + 0.587 * (pR[px + 1] - pRB[bxP + 1]) + 0.114 * (pR[px] - pRB[bxP]);
-                        rS1 += l; rS2 += l * l; rCnt++;
+                        float l = 0.299f * (pR[px + 2] - pRB[bxP + 2]) + 0.587f * (pR[px + 1] - pRB[bxP + 1]) + 0.114f * (pR[px] - pRB[bxP]);
+                        repHist[Math.Clamp((int)(MathF.Abs(l) * 4f + 0.5f), 0, 64)]++;
+                        rCnt++;
                     }
-                    else if (pDil[y * dStep + x] != 0 && pMsk[gy * mStep + gx] == 0)
+                    else if (pDil[y * dStep + x] != 0 && pExcl[gy * exStep + gx] == 0)
                     {
+                        // 剔除强梯度边缘像素（锐利文字、UI 边框），防止污染平坦背景底噪估计
+                        if (x > 0 && x < rw - 1 && y > 0 && y < rh - 1)
+                        {
+                            float gxDiff = MathF.Abs(Luma(pO, y * oS + (x + 1) * 3) - Luma(pO, y * oS + (x - 1) * 3));
+                            float gyDiff = MathF.Abs(Luma(pO, (y + 1) * oS + x * 3) - Luma(pO, (y - 1) * oS + x * 3));
+                            if (gxDiff > 28f || gyDiff > 28f) continue;
+                        }
                         int px = y * oS + x * 3, bxP = y * oBS + x * 3;
-                        double l = 0.299 * (pO[px + 2] - pOB[bxP + 2]) + 0.587 * (pO[px + 1] - pOB[bxP + 1]) + 0.114 * (pO[px] - pOB[bxP]);
-                        oS1 += l; oS2 += l * l; oCnt++;
+                        float l = 0.299f * (pO[px + 2] - pOB[bxP + 2]) + 0.587f * (pO[px + 1] - pOB[bxP + 1]) + 0.114f * (pO[px] - pOB[bxP]);
+                        origHist[Math.Clamp((int)(MathF.Abs(l) * 4f + 0.5f), 0, 64)]++;
+                        oCnt++;
                     }
                 }
             }
             if (oCnt < 40 || rCnt < 16) continue;
-            float oStd = MathF.Sqrt(MathF.Max(0f, (float)(oS2 / oCnt - (oS1 / oCnt) * (oS1 / oCnt))));
-            float rStd = MathF.Sqrt(MathF.Max(0f, (float)(rS2 / rCnt - (rS1 / rCnt) * (rS1 / rCnt))));
+            float oStd = EstimateMadStd(origHist, oCnt);
+            float rStd = EstimateMadStd(repHist, rCnt);
             if (oStd <= 1.2f || rStd >= oStd * 0.85f) continue;
 
-            float addStd = MathF.Min(oStd - rStd, 5.5f);
+            float addStd = MathF.Min(oStd - rStd, 4.5f);
             for (int y = 0; y < rh; y++)
             {
                 int gy = y0 + y;
                 for (int x = 0; x < rw; x++)
                 {
                     if (pComp[y * cStep + x] == 0) continue;
-                    float z = (NextUniform(ref rngState) + NextUniform(ref rngState) + NextUniform(ref rngState) - 1.5f) * 2.0f * addStd;
                     int px = gy * outStep + (x0 + x) * 3;
+                    float lum = Luma(pOut, px);
+                    float clipScale = Math.Clamp(MathF.Min(lum, 255f - lum) / 12f, 0f, 1f);
+                    float z = (NextUniform(ref rngState) + NextUniform(ref rngState) + NextUniform(ref rngState) - 1.5f) * 2.0f * addStd * clipScale;
                     pOut[px + 0] = (byte)Math.Clamp(pOut[px + 0] + z, 0f, 255f);
                     pOut[px + 1] = (byte)Math.Clamp(pOut[px + 1] + z, 0f, 255f);
                     pOut[px + 2] = (byte)Math.Clamp(pOut[px + 2] + z, 0f, 255f);
