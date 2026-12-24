@@ -1,14 +1,14 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        xmlns:round="using:ScreenCaptureTool.Controls"
+        xmlns:controls="using:ScreenCaptureTool.Controls"
         xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
         xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
-        mc:Ignorable="d" d:DesignWidth="760" d:DesignHeight="520"
+        mc:Ignorable="d" d:DesignWidth="860" d:DesignHeight="520"
         x:Class="ScreenCaptureTool.Windows.TranslationResultWindow"
         Icon="/Assets/Black.ico"
         Title="翻译 - yuSnip"
-        Width="760" Height="520"
-        MinWidth="600" MinHeight="400"
+        Width="860" Height="520"
+        MinWidth="540" MinHeight="380"
         WindowStartupLocation="CenterScreen"
         SystemDecorations="Full"
         ExtendClientAreaToDecorationsHint="True"
@@ -17,51 +17,125 @@
         FontFamily="Microsoft YaHei UI"
         FontSize="14">
 
-    <!-- 窗口专属样式：本窗口只写「译文为主 · 原文抽屉」版式自身的标签与正文排印。
-         标题栏按钮（titleIcon titleBarBtn / closeBtn）、文本链接（Button.link）、
-         图标按钮（Button.sctIconBtn，含分割线中央那枚箭头）、主/次按钮（primary / secondary）、
-         徽标（Border.badge + badgeText）、骨架条（Border.skeleton）、ComboBox / TextBox / GridSplitter
-         一律复用 Controls.axaml 与 Fluent 主题自带样式，此处不得重复定义 -->
     <Window.Styles>
         <StyleInclude Source="/Themes/Workspace.axaml" />
         <StyleInclude Source="/Themes/WorkspaceMenus.axaml" />
         <StyleInclude Source="/Themes/WorkspaceToolTips.axaml" />
-        <!-- 双语下拉：只给 MinWidth 兜底，宽度上限交给内容；写死 Width 会把选中文本裁掉 -->
+        <StyleInclude Source="/Themes/WorkspaceToggleButtons.axaml" />
+
+        <!-- 双语下拉：只给 MinWidth 兜底，避免截断选中语言名称 -->
         <Style Selector="ComboBox.trLang">
-            <Setter Property="MinWidth" Value="132" />
-            <Setter Property="FontSize" Value="13.5" />
+            <Setter Property="MinWidth" Value="128" />
+            <Setter Property="FontSize" Value="13" />
             <Setter Property="VerticalAlignment" Value="Center" />
         </Style>
 
-        <!-- 原文抽屉：卡片底 + 裁剪（收起时列宽归 0，内容不外溢） -->
-        <Style Selector="Border.trDrawer">
-            <Setter Property="Background" Value="{DynamicResource SctCardFillBrush}" />
-            <Setter Property="ClipToBounds" Value="True" />
+        <!-- 栏头：与 OcrWindow 同口径，36px + 底部 1px 柔和分割线 -->
+        <Style Selector="Border.trPaneHead">
+            <Setter Property="Background" Value="{DynamicResource SctTitleBarBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource SctSoftBorderBrush}" />
+            <Setter Property="BorderThickness" Value="0,0,0,1" />
+            <Setter Property="Padding" Value="12,0" />
+            <Setter Property="Height" Value="36" />
         </Style>
 
-        <!-- 侧别 / 栏头标签：12px 灰字，层级只靠字色，不加字距也不压透明度（设计规范 §4.2 §4.3） -->
+        <!-- 紧凑栏内小标签行（分行纯对照 / 合并纯对照） -->
+        <Style Selector="Border.trSubHead">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderBrush" Value="{DynamicResource SctSoftBorderBrush}" />
+            <Setter Property="BorderThickness" Value="0,0,0,1" />
+            <Setter Property="Padding" Value="12,0" />
+            <Setter Property="Height" Value="26" />
+        </Style>
+
+        <!-- 轻量幽灵按钮：复制原文 / 适应 / 复制图 -->
+        <Style Selector="Button.trGhost">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Foreground" Value="{DynamicResource SctTextMutedBrush}" />
+            <Setter Property="Padding" Value="7,3" />
+            <Setter Property="MinHeight" Value="22" />
+            <Setter Property="FontSize" Value="11.5" />
+            <Setter Property="CornerRadius" Value="{DynamicResource SctRadiusSmall}" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style Selector="Button.trGhost:pointerover /template/ ContentPresenter#PART_ContinuousPresenter">
+            <Setter Property="Background" Value="{DynamicResource SctRowHoverBgBrush}" />
+            <Setter Property="Foreground" Value="{DynamicResource SctTextPrimaryBrush}" />
+        </Style>
+
+        <!-- 双语卡片：严格「上原文 / 下译文」，全部走 Workspace Token -->
+        <Style Selector="Border.trCard">
+            <Setter Property="Background" Value="{DynamicResource SctCardFillBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource SctSoftBorderBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="{DynamicResource SctRadiusControl}" />
+            <Setter Property="Padding" Value="10,7" />
+            <Setter Property="Cursor" Value="Hand" />
+        </Style>
+        <Style Selector="Border.trCard:pointerover, Border.trCard.linked">
+            <Setter Property="Background" Value="{DynamicResource SctOcrHoverBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource SctAccentBrush}" />
+        </Style>
+        <Style Selector="Border.trCard.selected">
+            <Setter Property="Background" Value="{DynamicResource SctWorkspaceSelectedBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource SctAccentBrush}" />
+        </Style>
+
+        <!-- 分行纯对照行项：静息透明，悬停/联动与原图同步高亮 -->
+        <Style Selector="Border.trLineRow">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderBrush" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="{DynamicResource SctRadiusSmall}" />
+            <Setter Property="Padding" Value="8,4" />
+            <Setter Property="Cursor" Value="Hand" />
+        </Style>
+        <Style Selector="Border.trLineRow:pointerover, Border.trLineRow.linked">
+            <Setter Property="Background" Value="{DynamicResource SctOcrHoverBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource SctAccentBrush}" />
+        </Style>
+        <Style Selector="Border.trLineRow.selected">
+            <Setter Property="Background" Value="{DynamicResource SctWorkspaceSelectedBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource SctAccentBrush}" />
+        </Style>
+
+        <!-- 栏内小字标签 -->
         <Style Selector="TextBlock.trLab">
-            <Setter Property="FontSize" Value="12" />
+            <Setter Property="FontSize" Value="11.5" />
             <Setter Property="Foreground" Value="{DynamicResource SctTextMutedBrush}" />
             <Setter Property="VerticalAlignment" Value="Center" />
             <Setter Property="TextTrimming" Value="CharacterEllipsis" />
         </Style>
-        <!-- 原文超出字数上限：标签转警告色 -->
         <Style Selector="TextBlock.trLab.warn">
             <Setter Property="Foreground" Value="{DynamicResource SctWarnBrush}" />
         </Style>
 
-        <!-- 译文正文：整篇占满余下宽度，13.5px / 行高 28 -->
+        <!-- 场景小徽章 -->
+        <Style Selector="Border.trSceneBadge">
+            <Setter Property="Background" Value="{DynamicResource SctBadgeBgBrush}" />
+            <Setter Property="CornerRadius" Value="{DynamicResource SctRadiusSmall}" />
+            <Setter Property="Padding" Value="6,1" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+
+        <!-- 置顶按钮激活态 -->
+        <Style Selector="Button.titleBarBtn.pinned">
+            <Setter Property="Background" Value="{DynamicResource SctBadgeBgBrush}" />
+        </Style>
+
+        <!-- 合并模式译文正文 -->
         <Style Selector="SelectableTextBlock.trBody">
             <Setter Property="SelectionBrush" Value="{DynamicResource SctBadgeBgBrush}" />
             <Setter Property="SelectionForegroundBrush" Value="{DynamicResource SctTextPrimaryBrush}" />
             <Setter Property="FontSize" Value="13.5" />
-            <Setter Property="LineHeight" Value="28" />
+            <Setter Property="LineHeight" Value="24" />
             <Setter Property="TextWrapping" Value="Wrap" />
             <Setter Property="Foreground" Value="{DynamicResource SctTextPrimaryBrush}" />
         </Style>
 
-        <!-- 原文正文：与译文同字号，主次靠抽屉卡片底与发丝线区分，不用透明度造假层级 -->
+        <!-- 合并模式可编辑原文 -->
         <Style Selector="TextBox.trSource">
             <Setter Property="SelectionBrush" Value="{DynamicResource SctBadgeBgBrush}" />
             <Setter Property="SelectionForegroundBrush" Value="{DynamicResource SctTextPrimaryBrush}" />
@@ -71,7 +145,7 @@
             <Setter Property="Padding" Value="0" />
             <Setter Property="Margin" Value="0" />
             <Setter Property="MinHeight" Value="0" />
-            <Setter Property="FontSize" Value="13.5" />
+            <Setter Property="FontSize" Value="13" />
             <Setter Property="LineHeight" Value="22" />
             <Setter Property="Foreground" Value="{DynamicResource SctTextSecondaryBrush}" />
             <Setter Property="VerticalAlignment" Value="Top" />
@@ -90,9 +164,26 @@
             <Setter Property="BorderThickness" Value="0" />
         </Style>
 
-        <!-- 状态栏文字与状态点：颜色一律 DynamicResource，代码只增删 warn / busy 修饰 class -->
-        <Style Selector="TextBlock.trStatus">
+        <!-- 紧凑 Toggle（双语 / 联动） -->
+        <Style Selector="ToggleButton.trToggle">
+            <Setter Property="Height" Value="26" />
+            <Setter Property="MinHeight" Value="26" />
+            <Setter Property="Padding" Value="9,0" />
             <Setter Property="FontSize" Value="12" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+
+        <!-- 紧凑分段按钮 -->
+        <Style Selector="RadioButton.trSeg">
+            <Setter Property="Height" Value="24" />
+            <Setter Property="MinHeight" Value="24" />
+            <Setter Property="Padding" Value="10,0" />
+            <Setter Property="FontSize" Value="12" />
+        </Style>
+
+        <!-- 状态栏文字与指示点 -->
+        <Style Selector="TextBlock.trStatus">
+            <Setter Property="FontSize" Value="11.5" />
             <Setter Property="VerticalAlignment" Value="Center" />
             <Setter Property="TextTrimming" Value="CharacterEllipsis" />
             <Setter Property="Foreground" Value="{DynamicResource SctTextMutedBrush}" />
@@ -101,32 +192,42 @@
             <Setter Property="Foreground" Value="{DynamicResource SctWarnBrush}" />
         </Style>
         <Style Selector="Ellipse.status">
-            <Setter Property="Fill" Value="{DynamicResource SctBadgeTextBrush}" />
+            <Setter Property="Fill" Value="{DynamicResource SctOkBrush}" />
         </Style>
         <Style Selector="Ellipse.status.busy">
-            <Setter Property="Fill" Value="{DynamicResource SctTextMutedBrush}" />
+            <Setter Property="Fill" Value="{DynamicResource SctAccentBrush}" />
         </Style>
     </Window.Styles>
 
-    <Grid RowDefinitions="36,46,*,24">
+    <Grid RowDefinitions="36,44,*,25">
 
-        <!-- ══════ 标题栏（自绘，36px，按钮 44×36 直角贴死右上角） ══════ -->
+        <!-- ══════ 标题栏（36px） ══════ -->
         <Border Grid.Row="0"
                 Background="{DynamicResource SctTitleBarBrush}"
-                Padding="0"
                 PointerPressed="OnTitleBarPointerPressed">
             <Grid ColumnDefinitions="Auto,*,Auto">
-                <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" Margin="16,0,0,0" VerticalAlignment="Center">
+                <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" Margin="14,0,0,0" VerticalAlignment="Center">
                     <Path x:Name="IconTitle" Classes="sctIcon brand" />
-                    <TextBlock Text="翻译" FontSize="13.5" FontWeight="SemiBold" VerticalAlignment="Center"
+                    <TextBlock Text="翻译" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center"
                                Foreground="{DynamicResource SctTextPrimaryBrush}" />
+                    <Border Classes="trSceneBadge">
+                        <TextBlock x:Name="TxtSceneBadge" Text="文本翻译" FontSize="11" FontWeight="Medium"
+                                   Foreground="{DynamicResource SctBadgeTextBrush}" />
+                    </Border>
                 </StackPanel>
-                <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Stretch" Margin="0" Spacing="0">
+                <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Stretch" Spacing="0">
+                    <Button x:Name="BtnPin" Classes="titleIcon titleBarBtn" ToolTip.Tip="窗口置顶"
+                            AutomationProperties.Name="窗口置顶" Click="OnPinClick">
+                        <Path x:Name="IconPin" Width="13" Height="13" Stretch="Uniform"
+                              Stroke="{DynamicResource SctTextMutedBrush}" StrokeThickness="1.8"
+                              StrokeLineCap="Round" StrokeJoin="Round" Fill="Transparent"
+                              Data="M12 17v5 M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z" />
+                    </Button>
                     <Button Classes="titleIcon titleBarBtn" ToolTip.Tip="最小化" AutomationProperties.Name="最小化" Click="OnMinimizeClick">
                         <Path x:Name="IconMinimize" Classes="workspaceIcon" Width="12" Height="1" Fill="{DynamicResource SctTextMutedBrush}" StrokeThickness="0" />
                     </Button>
                     <Button Classes="titleIcon titleBarBtn" ToolTip.Tip="最大化" AutomationProperties.Name="最大化或还原" Click="OnMaximizeClick">
-                        <Path x:Name="IconMaximize" Classes="workspaceIcon" Width="12" Height="12" Fill="{DynamicResource SctTextMutedBrush}" StrokeThickness="0" />
+                        <Path x:Name="IconMaximize" Classes="workspaceIcon" Width="11" Height="11" Fill="{DynamicResource SctTextMutedBrush}" StrokeThickness="0" />
                     </Button>
                     <Button Classes="titleIcon titleBarBtn closeBtn" ToolTip.Tip="关闭" AutomationProperties.Name="关闭翻译窗口" Click="OnCloseClick">
                         <Path x:Name="IconClose" Classes="workspaceIcon" Width="12" Height="12" />
@@ -136,129 +237,283 @@
         </Border>
         <Rectangle Grid.Row="0" VerticalAlignment="Bottom" Height="1" Fill="{DynamicResource SctSoftBorderBrush}" />
 
-        <!-- ══════ 工具栏（46px）：复制 · 源语言 · 交换 · 译语言 ──推右── 重新翻译 / 翻译 ══════ -->
+        <!-- ══════ 顶栏（44px）：语言对 ──推右── 重新翻译 · 翻译 · 复制 ══════ -->
         <Border Grid.Row="1"
                 Background="{DynamicResource SctBackgroundBrush}"
                 BorderBrush="{DynamicResource SctSoftBorderBrush}"
                 BorderThickness="0,0,0,1"
-                Padding="16,0,12,0">
-            <Grid ColumnDefinitions="Auto,Auto,Auto,Auto,*,Auto,Auto" VerticalAlignment="Center">
-                <Button Grid.Column="0" x:Name="BtnCopy" Classes="primary"
-                        Content="复制"
-                        ToolTip.Tip="复制译文，有选区时优先复制选区（Ctrl+Shift+C）" Click="OnCopyClick" />
-                <ComboBox Grid.Column="1" x:Name="CmbSourceLang" Classes="trLang" Margin="16,0,0,0"
+                Padding="12,0">
+            <Grid ColumnDefinitions="Auto,Auto,Auto,*,Auto,Auto,Auto" VerticalAlignment="Center">
+                <ComboBox Grid.Column="0" x:Name="CmbSourceLang" Classes="trLang"
                           SelectionChanged="OnSourceLangChanged" />
-                <Button Grid.Column="2" x:Name="BtnSwap" Classes="sctIconBtn" Margin="8,0"
+                <Button Grid.Column="1" x:Name="BtnSwap" Classes="sctIconBtn" Margin="6,0"
                         ToolTip.Tip="交换语言（Ctrl+S）" Click="OnSwapClick">
                     <Path x:Name="IconSwap" Classes="sctIcon" />
                 </Button>
-                <ComboBox Grid.Column="3" x:Name="CmbTargetLang" Classes="trLang"
+                <ComboBox Grid.Column="2" x:Name="CmbTargetLang" Classes="trLang"
                           SelectionChanged="OnTargetLangChanged" />
-                <Button Grid.Column="5" x:Name="BtnReTranslate" Classes="secondary" Margin="10,0,0,0"
+
+                <Button Grid.Column="4" x:Name="BtnReTranslate" Classes="secondary" MinHeight="29" Padding="10,0"
                         ToolTip.Tip="重新翻译（Ctrl+R）" Click="OnReTranslateClick">
-                    <StackPanel Orientation="Horizontal" Spacing="6">
-                        <Path x:Name="IconRefresh" Classes="sctIcon" Width="13" Height="13" />
-                        <TextBlock Text="重新翻译" VerticalAlignment="Center" />
+                    <StackPanel Orientation="Horizontal" Spacing="5">
+                        <Path x:Name="IconRefresh" Classes="sctIcon" Width="12.5" Height="12.5" />
+                        <TextBlock Text="重新翻译" FontSize="12.5" VerticalAlignment="Center" />
                     </StackPanel>
                 </Button>
-                <Button Grid.Column="6" x:Name="BtnTranslate" Classes="primary" Margin="8,0,0,0"
-                        Content="翻译" ToolTip.Tip="翻译（Ctrl+Enter）" Click="OnTranslateClick" />
+                <Button Grid.Column="5" x:Name="BtnTranslate" Classes="secondary" MinHeight="29" Padding="10,0" Margin="6,0,0,0"
+                        Content="翻译" FontSize="12.5" IsVisible="False"
+                        ToolTip.Tip="翻译已编辑的原文（Ctrl+Enter）" Click="OnTranslateClick" />
+                <Button Grid.Column="6" x:Name="BtnCopy" Classes="primary" MinHeight="29" Padding="12,0" Margin="6,0,0,0"
+                        Content="复制双语" FontSize="12.5"
+                        ToolTip.Tip="复制译文或双语内容（Ctrl+Shift+C）" Click="OnCopyClick" />
             </Grid>
         </Border>
 
-        <!-- ══════ 主体：左原文抽屉（默认 200px，可拖可收起）‖ 8px 分割带 ‖ 右译文整篇 ══════ -->
-        <Grid Grid.Row="2" x:Name="BodyGrid" ColumnDefinitions="200,8,*" RowDefinitions="*">
+        <!-- ══════ 主体分栏（自动适配：扁横条图=上图下文 / 常规图=左图右文 / 无图=纯文本） ══════ -->
+        <Grid Grid.Row="2" x:Name="BodyGrid" ColumnDefinitions="*,6,*" RowDefinitions="*">
 
-            <!-- ─── 原文抽屉：卡片底，体内直接是可编辑正文，收起时列宽归 0 ─── -->
-            <Border Grid.Column="0" x:Name="SrcPane" Classes="trDrawer">
-                <Grid x:Name="SrcHost" RowDefinitions="Auto,*" Margin="12,10,12,12">
-                    <TextBlock Grid.Row="0" x:Name="TxtSourceLab" Classes="trLab" Text="原文" Margin="0,0,0,8" />
-                    <ScrollViewer Grid.Row="1" x:Name="SrcScroll"
-                                  VerticalScrollBarVisibility="Auto"
-                                  HorizontalScrollBarVisibility="Disabled"
-                                  PointerEntered="OnSourcePanePointerEntered"
-                                  ScrollChanged="OnSourceScrollChanged">
-                        <TextBox x:Name="TxtSource" Classes="trSource"
-                                 AcceptsReturn="True"
-                                 TextWrapping="Wrap"
-                                 ScrollViewer.VerticalScrollBarVisibility="Disabled"
-                                 ScrollViewer.HorizontalScrollBarVisibility="Disabled"
-                                 TextChanged="OnSourceTextChanged" />
-                    </ScrollViewer>
-                </Grid>
+            <!-- ── 图像区（有图时显示） ── -->
+            <Grid x:Name="ImgPane" Grid.Column="0" RowDefinitions="36,*" IsVisible="False" Background="{DynamicResource SctInputBgBrush}">
+                <Border Grid.Row="0" Classes="trPaneHead">
+                    <Grid ColumnDefinitions="*,Auto" VerticalAlignment="Center">
+                        <TextBlock Grid.Column="0" Text="图像预览" FontSize="12" FontWeight="SemiBold"
+                                   Foreground="{DynamicResource SctTextSecondaryBrush}" VerticalAlignment="Center" />
+                        <controls:ContinuousBorder Grid.Column="1" Classes="segmentedGroup" VerticalAlignment="Center">
+                            <StackPanel Orientation="Horizontal">
+                                <RadioButton x:Name="RadImgOriginal" GroupName="GrpTrImgMode" Classes="segmented trSeg"
+                                             Content="原图" IsChecked="True" IsCheckedChanged="OnImgModeChanged" />
+                                <RadioButton x:Name="RadImgTranslated" GroupName="GrpTrImgMode" Classes="segmented trSeg"
+                                             Content="翻译图" IsCheckedChanged="OnImgModeChanged" />
+                            </StackPanel>
+                        </controls:ContinuousBorder>
+                    </Grid>
+                </Border>
+
+                <Border Grid.Row="1" x:Name="ImgCanvasHost" ClipToBounds="True"
+                        Background="{DynamicResource SctInputBgBrush}"
+                        PointerWheelChanged="OnImgCanvasWheel"
+                        DoubleTapped="OnImgCanvasDoubleTapped">
+                    <Grid>
+                        <ScrollViewer x:Name="ImgScroll"
+                                      HorizontalScrollBarVisibility="Auto"
+                                      VerticalScrollBarVisibility="Auto"
+                                      Padding="14">
+                            <Panel x:Name="ImgContainer" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                <Image x:Name="ImgPreview" Stretch="Fill"
+                                       HorizontalAlignment="Stretch" VerticalAlignment="Stretch" />
+                                <controls:OcrHighlightOverlay x:Name="HighlightOverlay"
+                                                              HorizontalAlignment="Stretch"
+                                                              VerticalAlignment="Stretch" />
+                            </Panel>
+                        </ScrollViewer>
+
+                        <!-- 翻译图按需生成遮罩 -->
+                        <Border x:Name="ImgTranslatingOverlay" IsVisible="False"
+                                Background="{DynamicResource SctWorkspaceScrimBrush}"
+                                HorizontalAlignment="Stretch" VerticalAlignment="Stretch">
+                            <controls:ContinuousBorder Background="{DynamicResource SctMenuBackgroundBrush}"
+                                                       BorderBrush="{DynamicResource SctMenuBorderBrush}"
+                                                       BorderThickness="1"
+                                                       CornerRadius="{DynamicResource SctRadiusControl}"
+                                                       Padding="14,10"
+                                                       HorizontalAlignment="Center" VerticalAlignment="Center">
+                                <StackPanel Spacing="8" Width="180">
+                                    <TextBlock Text="正在生成翻译图…" FontSize="12.5" FontWeight="SemiBold"
+                                               Foreground="{DynamicResource SctTextPrimaryBrush}" HorizontalAlignment="Center" />
+                                    <ProgressBar IsIndeterminate="True" Height="4" />
+                                </StackPanel>
+                            </controls:ContinuousBorder>
+                        </Border>
+
+                        <!-- 右下角极简缩放与复制浮条 -->
+                        <controls:ContinuousBorder HorizontalAlignment="Right" VerticalAlignment="Bottom"
+                                                   Margin="0,0,10,8" Padding="4,2"
+                                                   Background="{DynamicResource SctMenuBackgroundBrush}"
+                                                   BorderBrush="{DynamicResource SctMenuBorderBrush}"
+                                                   BorderThickness="1"
+                                                   CornerRadius="{DynamicResource SctRadiusControl}">
+                            <StackPanel Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
+                                <Button Classes="trGhost" Content="−" Padding="6,2" FontSize="13" ToolTip.Tip="缩小" Click="OnZoomOutClick" />
+                                <TextBlock x:Name="TxtZoom" Text="100%" FontSize="11" MinWidth="36"
+                                           TextAlignment="Center" VerticalAlignment="Center"
+                                           Foreground="{DynamicResource SctTextSecondaryBrush}" />
+                                <Button Classes="trGhost" Content="+" Padding="6,2" FontSize="13" ToolTip.Tip="放大" Click="OnZoomInClick" />
+                                <Button Classes="trGhost" Content="适应" ToolTip.Tip="缩放至适应窗口" Click="OnZoomFitClick" />
+                                <Rectangle Width="1" Height="12" Fill="{DynamicResource SctSoftBorderBrush}" Margin="2,0" VerticalAlignment="Center" />
+                                <Button Classes="trGhost" Content="复制图" ToolTip.Tip="复制当前预览图像到剪贴板" Click="OnCopyImageClick" />
+                            </StackPanel>
+                        </controls:ContinuousBorder>
+                    </Grid>
+                </Border>
+            </Grid>
+
+            <!-- ── 自适应分隔线（左图右文=左右拖 / 上图下文=上下拖） ── -->
+            <Border Grid.Column="1" x:Name="MainSplitter" IsVisible="False"
+                    Background="{DynamicResource SctBackgroundBrush}"
+                    PointerPressed="OnMainSplitterPressed"
+                    PointerMoved="OnMainSplitterMoved"
+                    PointerReleased="OnMainSplitterReleased"
+                    PointerEntered="OnMainSplitterEntered"
+                    PointerExited="OnMainSplitterExited"
+                    ToolTip.Tip="拖动调整图像与文本区比例">
+                <Rectangle x:Name="MainSplitterBar" Width="2" Height="28" RadiusX="1" RadiusY="1"
+                           HorizontalAlignment="Center" VerticalAlignment="Center"
+                           Fill="{DynamicResource SctBorderBrush}" />
             </Border>
 
-            <!-- ─── 译文：整篇只读可选中，空态与骨架屏同处正文区（先声明，才不会被溢出到本列的箭头遮住） ─── -->
-            <Grid Grid.Column="2" x:Name="TgtPane" RowDefinitions="Auto,*" Margin="18,12,18,14">
-                <TextBlock Grid.Row="0" x:Name="TxtTargetLab" Classes="trLab" Text="译文" Margin="0,0,0,8" />
-                <Grid Grid.Row="1">
-                    <ScrollViewer x:Name="TgtScroll"
-                                  VerticalScrollBarVisibility="Auto"
+            <!-- ── 文本区：所有核心控制项直接可见 ── -->
+            <Grid x:Name="TextPane" Grid.Column="2" RowDefinitions="36,*" Background="{DynamicResource SctBackgroundBrush}">
+                <Border Grid.Row="0" Classes="trPaneHead">
+                    <Grid ColumnDefinitions="*,Auto" VerticalAlignment="Center">
+                        <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                            <controls:ContinuousBorder Classes="segmentedGroup" VerticalAlignment="Center"
+                                                       ToolTip.Tip="分行保留逐行对应与图文联动；合并按自然段连贯阅读与编辑">
+                                <StackPanel Orientation="Horizontal">
+                                    <RadioButton x:Name="RadModeLines" GroupName="GrpTrTextMode" Classes="segmented trSeg"
+                                                 Content="分行" IsChecked="True" IsCheckedChanged="OnTextModeChanged" />
+                                    <RadioButton x:Name="RadModeMerged" GroupName="GrpTrTextMode" Classes="segmented trSeg"
+                                                 Content="合并" IsCheckedChanged="OnTextModeChanged" />
+                                </StackPanel>
+                            </controls:ContinuousBorder>
+                            <ToggleButton x:Name="TglBilingual" Classes="selectBtn trToggle" Content="双语" IsChecked="True"
+                                          IsCheckedChanged="OnBilingualChanged"
+                                          ToolTip.Tip="开启：上原文 / 下译文成对展示；关闭：原文与译文分开对照" />
+                            <ToggleButton x:Name="TglLinkage" Classes="selectBtn trToggle" Content="联动" IsChecked="True"
+                                          IsCheckedChanged="OnLinkageChanged"
+                                          ToolTip.Tip="悬停或点击文本时高亮原图对应位置（合并模式下自动停用）" />
+                        </StackPanel>
+                        <Button Grid.Column="1" x:Name="BtnCopySource" Classes="trGhost" Content="复制原文"
+                                ToolTip.Tip="复制全部原文" Click="OnCopySourceClick" />
+                    </Grid>
+                </Border>
+
+                <Grid Grid.Row="1" x:Name="TextContentHost" SizeChanged="OnTextContentHostSizeChanged">
+
+                    <!-- ① 分行 + 双语 开：严格「上原文 / 下译文」，短词自动多列卡片网格 -->
+                    <ScrollViewer x:Name="BilingualScroll"
                                   HorizontalScrollBarVisibility="Disabled"
-                                  PointerEntered="OnTargetPanePointerEntered"
-                                  ScrollChanged="OnTargetScrollChanged">
-                        <SelectableTextBlock x:Name="TxtTarget" Classes="trBody" />
+                                  VerticalScrollBarVisibility="Auto"
+                                  Padding="10,10,10,12"
+                                  IsVisible="False">
+                        <UniformGrid x:Name="BilingualGrid" Columns="1" VerticalAlignment="Top" />
                     </ScrollViewer>
-                    <!-- 加载态：译文骨架屏，原文整篇立即可见 -->
-                    <StackPanel x:Name="SkeletonPanel" IsVisible="False" Spacing="14">
+
+                    <!-- ② 分行 + 双语 关：短/中词条「左原文 | 右译文」，长句「上原文 / 下译文」，同步滚动 + 图文联动 -->
+                    <Grid x:Name="SeparatedLinesGrid" IsVisible="False" ColumnDefinitions="*,1,*" RowDefinitions="*">
+                        <Grid x:Name="SepSrcPane" Grid.Column="0" RowDefinitions="26,*" Background="{DynamicResource SctInputBgBrush}">
+                            <Border Grid.Row="0" Classes="trSubHead">
+                                <TextBlock x:Name="TxtSepSrcLab" Classes="trLab" Text="原文" />
+                            </Border>
+                            <ScrollViewer Grid.Row="1" x:Name="SepSrcScroll"
+                                          VerticalScrollBarVisibility="Auto"
+                                          HorizontalScrollBarVisibility="Disabled"
+                                          PointerEntered="OnSepSrcEntered"
+                                          ScrollChanged="OnSepSrcScrollChanged">
+                                <StackPanel x:Name="SepSrcList" Spacing="2" Margin="6,6,6,10" />
+                            </ScrollViewer>
+                        </Grid>
+
+                        <Rectangle x:Name="SepLinesDivider" Grid.Column="1" Fill="{DynamicResource SctSoftBorderBrush}" />
+
+                        <Grid x:Name="SepTgtPane" Grid.Column="2" RowDefinitions="26,*" Background="{DynamicResource SctBackgroundBrush}">
+                            <Border Grid.Row="0" Classes="trSubHead">
+                                <TextBlock x:Name="TxtSepTgtLab" Classes="trLab" Text="译文" />
+                            </Border>
+                            <ScrollViewer Grid.Row="1" x:Name="SepTgtScroll"
+                                          VerticalScrollBarVisibility="Auto"
+                                          HorizontalScrollBarVisibility="Disabled"
+                                          PointerEntered="OnSepTgtEntered"
+                                          ScrollChanged="OnSepTgtScrollChanged">
+                                <StackPanel x:Name="SepTgtList" Spacing="2" Margin="6,6,6,10" />
+                            </ScrollViewer>
+                        </Grid>
+                    </Grid>
+
+                    <!-- ③ 合并 + 双语 关：整段可编辑原文 + 整段只读译文 -->
+                    <Grid x:Name="MergedSeparatedGrid" IsVisible="False" ColumnDefinitions="*,1,*" RowDefinitions="*">
+                        <Grid x:Name="MergedSrcPane" Grid.Column="0" RowDefinitions="26,*" Background="{DynamicResource SctInputBgBrush}">
+                            <Border Grid.Row="0" Classes="trSubHead">
+                                <TextBlock x:Name="TxtSourceLab" Classes="trLab" Text="原文（可编辑）" />
+                            </Border>
+                            <ScrollViewer Grid.Row="1" x:Name="SrcScroll"
+                                          VerticalScrollBarVisibility="Auto"
+                                          HorizontalScrollBarVisibility="Disabled"
+                                          PointerEntered="OnMergedSrcEntered"
+                                          ScrollChanged="OnMergedSrcScrollChanged">
+                                <TextBox x:Name="TxtSource" Classes="trSource" Margin="12,10"
+                                         AcceptsReturn="True"
+                                         TextWrapping="Wrap"
+                                         ScrollViewer.VerticalScrollBarVisibility="Disabled"
+                                         ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                                         TextChanged="OnSourceTextChanged" />
+                            </ScrollViewer>
+                        </Grid>
+
+                        <Rectangle x:Name="MergedDivider" Grid.Column="1" Fill="{DynamicResource SctSoftBorderBrush}" />
+
+                        <Grid x:Name="MergedTgtPane" Grid.Column="2" RowDefinitions="26,*" Background="{DynamicResource SctBackgroundBrush}">
+                            <Border Grid.Row="0" Classes="trSubHead">
+                                <TextBlock x:Name="TxtTargetLab" Classes="trLab" Text="译文" />
+                            </Border>
+                            <ScrollViewer Grid.Row="1" x:Name="TgtScroll"
+                                          VerticalScrollBarVisibility="Auto"
+                                          HorizontalScrollBarVisibility="Disabled"
+                                          PointerEntered="OnMergedTgtEntered"
+                                          ScrollChanged="OnMergedTgtScrollChanged">
+                                <SelectableTextBlock x:Name="TxtTarget" Classes="trBody" Margin="12,10" />
+                            </ScrollViewer>
+                        </Grid>
+                    </Grid>
+
+                    <!-- ④ 合并 + 双语 开：按自然段成对双语卡片 -->
+                    <ScrollViewer x:Name="MergedBilingualScroll"
+                                  HorizontalScrollBarVisibility="Disabled"
+                                  VerticalScrollBarVisibility="Auto"
+                                  Padding="12,10,12,12"
+                                  IsVisible="False">
+                        <StackPanel x:Name="MergedBilingualHost" Spacing="8" />
+                    </ScrollViewer>
+
+                    <!-- 加载态骨架屏 -->
+                    <StackPanel x:Name="SkeletonPanel" IsVisible="False" Spacing="12" Margin="16,16">
                         <Grid ColumnDefinitions="0.88*,0.12*"><Border Grid.Column="0" Classes="skeleton" /></Grid>
                         <Grid ColumnDefinitions="0.96*,0.04*"><Border Grid.Column="0" Classes="skeleton" /></Grid>
                         <Grid ColumnDefinitions="0.72*,0.28*"><Border Grid.Column="0" Classes="skeleton" /></Grid>
-                        <Grid ColumnDefinitions="0.90*,0.10*"><Border Grid.Column="0" Classes="skeleton" /></Grid>
+                        <Grid ColumnDefinitions="0.86*,0.14*"><Border Grid.Column="0" Classes="skeleton" /></Grid>
                         <Grid ColumnDefinitions="0.54*,0.46*"><Border Grid.Column="0" Classes="skeleton" /></Grid>
                     </StackPanel>
-                    <!-- 空态：合并进译文区，一行灰字 + 图标 -->
+
+                    <!-- 空态 -->
                     <StackPanel x:Name="EmptyPanel" IsVisible="False" Spacing="10"
                                 HorizontalAlignment="Center" VerticalAlignment="Center">
                         <Path x:Name="IconEmpty" Classes="sctIcon" Width="18" Height="18"
                               HorizontalAlignment="Center" />
-                        <TextBlock Classes="trLab" Text="在左侧原文栏输入或粘贴文本 · Ctrl+Enter 翻译"
+                        <TextBlock Classes="trLab" Text="暂无内容 · 在「合并」模式下粘贴或输入文本后按 Ctrl+Enter 翻译"
                                    HorizontalAlignment="Center" />
                     </StackPanel>
                 </Grid>
             </Grid>
-
-            <!-- ─── 统一分割带：1px 发丝线 + 居中矩形握条，整体可拖拽 / 可点击收展 / 双击复位 ─── -->
-            <Border Grid.Column="1" x:Name="DividerGrip"
-                    Background="Transparent"
-                    PointerEntered="OnDividerGripPointerEntered"
-                    PointerPressed="OnDividerGripPressed"
-                    PointerMoved="OnDividerGripMoved"
-                    PointerReleased="OnDividerGripReleased"
-                    PointerExited="OnDividerGripExited"
-                    ToolTip.Tip="拖动调整宽度 · 点击收展原文 · 双击复位">
-                <Rectangle x:Name="DividerGripBar" Width="3" Height="28" RadiusX="1.5" RadiusY="1.5"
-                           HorizontalAlignment="Center" VerticalAlignment="Center"
-                           Fill="{DynamicResource SctSoftBorderBrush}" />
-            </Border>
-
         </Grid>
 
-        <!-- ══════ 状态栏（24px）：状态点 + 文案 · 引擎徽标（常驻）· 同步滚动 · 一句快捷键提示 ══════ -->
+        <!-- ══════ 状态栏（25px） ══════ -->
         <Border Grid.Row="3"
                 Background="{DynamicResource SctTitleBarBrush}"
                 BorderBrush="{DynamicResource SctSoftBorderBrush}"
                 BorderThickness="0,1,0,0"
                 Padding="12,0">
-            <Grid ColumnDefinitions="Auto,*,Auto,Auto,Auto,Auto" VerticalAlignment="Center">
-                <Ellipse Grid.Column="0" x:Name="StatusDot" Classes="status" Width="5" Height="5" />
-                <TextBlock Grid.Column="1" x:Name="TxtStatus" Classes="trStatus" Margin="7,0,8,0" TextTrimming="CharacterEllipsis" />
-                <round:ContinuousBorder Grid.Column="3" x:Name="StatusEngineBadge" CornerRadius="{DynamicResource SctRadiusSmall}" Classes="badge" Margin="0,0,10,0" IsVisible="False">
+            <Grid ColumnDefinitions="Auto,*,Auto,Auto" VerticalAlignment="Center">
+                <Ellipse Grid.Column="0" x:Name="StatusDot" Classes="status" Width="6" Height="6" />
+                <TextBlock Grid.Column="1" x:Name="TxtStatus" Classes="trStatus" Margin="7,0,8,0" />
+                <controls:ContinuousBorder Grid.Column="2" x:Name="StatusEngineBadge"
+                                           CornerRadius="{DynamicResource SctRadiusSmall}" Classes="badge"
+                                           Margin="0,0,10,0" IsVisible="False">
                     <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
                         <Path x:Name="IconStatusEngineSpark" Classes="sctIcon" Width="11" Height="11" />
                         <TextBlock x:Name="TxtStatusEngine" Classes="badgeText" />
                     </StackPanel>
-                </round:ContinuousBorder>
-                <StackPanel Grid.Column="4" Orientation="Horizontal" Spacing="10" Margin="0,0,10,0">
-                    <CheckBox x:Name="ChkSentenceLink" Classes="toolCheck" Content="逐句联动" FontSize="12"
-                              Height="20" Padding="6,0,0,0" Focusable="True"
-                              IsCheckedChanged="OnSentenceLinkChanged"
-                              ToolTip.Tip="仅切换已有原文与译文的定位高亮，不重新翻译；无可靠句对时保留原文与译文。" />
-                    <TextBlock x:Name="TxtSyncScroll" Classes="trStatus" VerticalAlignment="Center" Text="同步滚动 开" />
-                </StackPanel>
-                <TextBlock Grid.Column="5" x:Name="TxtHint" Classes="trStatus" Text="Ctrl+Enter 翻译" />
+                </controls:ContinuousBorder>
+                <TextBlock Grid.Column="3" x:Name="TxtHint" Classes="trStatus" Text="Ctrl+Enter 翻译" />
             </Grid>
         </Border>
-
     </Grid>
 </Window>

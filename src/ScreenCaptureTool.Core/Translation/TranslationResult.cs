@@ -18,6 +18,15 @@ public sealed class TranslationResult
     /// <summary>本次翻译响应自带的对应范围，浮窗升级时原样复用，开关联动不请求翻译。</summary>
     public System.Collections.Generic.IReadOnlyList<TranslationTextPair> Pairs { get; set; } = System.Array.Empty<TranslationTextPair>();
 
+    /// <summary>截图翻译来源的原图 PNG 字节（可选，纯文本翻译时为 null）。</summary>
+    public byte[]? SourceImagePng { get; set; }
+
+    /// <summary>按需生成的原位翻译成品图 PNG 字节缓存（可选）。</summary>
+    public byte[]? TranslatedImagePng { get; set; }
+
+    /// <summary>OCR 行级框列表（原图像素坐标），用于新版翻译窗口的图文联动与逐行对照。</summary>
+    public System.Collections.Generic.IReadOnlyList<ScreenCaptureTool.Core.Capture.OcrLineRegion>? OcrLines { get; set; }
+
     /// <summary>源语言内部代码（auto 表示自动检测）。</summary>
     public string SourceLanguage { get; set; } = TranslationLanguage.Auto;
 

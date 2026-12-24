@@ -47,6 +47,8 @@ public partial class TranslateMiniWindow : Window
     private string _effectiveTargetLang = TranslationLanguage.ChineseSimplified;
     private string? _detectedSourceLang;
     private TranslationResult? _result;
+    private byte[]? _sourceImagePng;
+    private IReadOnlyList<ScreenCaptureTool.Core.Capture.OcrLineRegion>? _ocrLines;
 
     private CancellationTokenSource? _cts;
     private bool _closing;
@@ -101,17 +103,21 @@ public partial class TranslateMiniWindow : Window
     /// <param name="sourceText">OCR 得到的完整原文。</param>
     /// <param name="settings">应用设置（决定主题与翻译配置）。</param>
     /// <param name="anchor">定位锚点：截图选区或贴图窗口的屏幕像素矩形。</param>
-    public static TranslateMiniWindow ShowForText(string sourceText, AppSettings settings, PixelRect anchor)
+    public static TranslateMiniWindow ShowForText(string sourceText, AppSettings settings, PixelRect anchor,
+        byte[]? sourceImagePng = null,
+        IReadOnlyList<ScreenCaptureTool.Core.Capture.OcrLineRegion>? ocrLines = null)
     {
         if (_current is { } exist && !exist._closing)
         {
-            exist.RefreshWith(sourceText, settings, anchor);
+            exist.RefreshWith(sourceText, settings, anchor, sourceImagePng, ocrLines);
             return exist;
         }
 
         var win = new TranslateMiniWindow();
         _current = win;
         win._sourceText = sourceText ?? string.Empty;
+        win._sourceImagePng = sourceImagePng;
+        win._ocrLines = ocrLines;
         win.TxtSource.Text = win._sourceText;
         win.SetupCommon(settings, anchor);
 
@@ -122,7 +128,9 @@ public partial class TranslateMiniWindow : Window
     }
 
     /// <summary>复用已有浮窗：只刷新内容、重定位与重译，保留窗口本体不重建。</summary>
-    private void RefreshWith(string sourceText, AppSettings settings, PixelRect anchor)
+    private void RefreshWith(string sourceText, AppSettings settings, PixelRect anchor,
+        byte[]? sourceImagePng = null,
+        IReadOnlyList<ScreenCaptureTool.Core.Capture.OcrLineRegion>? ocrLines = null)
     {
         _anchor = anchor;
         _followOrigin = NativeMethods.GetCursorPos(out var cp) ? new PixelPoint(cp.X, cp.Y) : null;
@@ -133,6 +141,8 @@ public partial class TranslateMiniWindow : Window
         _sourceText = sourceText ?? string.Empty;
         _targetText = string.Empty;
         _result = null;
+        _sourceImagePng = sourceImagePng;
+        _ocrLines = ocrLines;
         _retryCount = 0;
         TxtSource.Text = _sourceText;
 
@@ -716,6 +726,8 @@ public partial class TranslateMiniWindow : Window
             DetectedSourceLanguage = _detectedSourceLang,
             Engine = _engineName
         };
+        result.SourceImagePng = _sourceImagePng;
+        result.OcrLines = _ocrLines;
 
         _closing = true;
         _cts?.Cancel();

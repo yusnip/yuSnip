@@ -306,7 +306,9 @@ public static class TranslationFlow
     /// 分流入口（UI 线程调用）：统一出极简浮窗（锚定截图选区或贴图），
     /// 按设置逐段显示对照，全部完成后自动写入剪贴板；完成后可通过浮窗升级到编辑主窗口。
     /// </summary>
-    public static void DispatchOcrText(string? sourceText, AppSettings settings, PixelRect anchor)
+    public static void DispatchOcrText(string? sourceText, AppSettings settings, PixelRect anchor,
+        byte[]? sourceImagePng = null,
+        System.Collections.Generic.IReadOnlyList<OcrLineRegion>? ocrLines = null)
     {
         try
         {
@@ -323,7 +325,7 @@ public static class TranslationFlow
                 return;
             }
 
-            TranslateMiniWindow.ShowForText(sourceText, settings, anchor);
+            TranslateMiniWindow.ShowForText(sourceText, settings, anchor, sourceImagePng, ocrLines);
         }
         catch (Exception ex)
         {
@@ -397,8 +399,20 @@ public static class TranslationFlow
                 var ocrLines = await CaptureSession.GetSharedOcrService()
                     .ExtractLinesWithBoxesAsync(copy).ConfigureAwait(false);
 
+                byte[]? sourceImagePng = null;
+                if (ocrLines.Count > 0)
+                {
+                    try
+                    {
+                        using var ms = new System.IO.MemoryStream();
+                        copy.Save(ms, System.Drawing.Imaging.ImageFormat.Png);
+                        sourceImagePng = ms.ToArray();
+                    }
+                    catch { }
+                }
+
                 string sourceText = ocrLines.Count == 0 ? string.Empty : JoinOcrLines(ocrLines);
-                await Dispatcher.UIThread.InvokeAsync(() => DispatchOcrText(sourceText, settings, anchor));
+                await Dispatcher.UIThread.InvokeAsync(() => DispatchOcrText(sourceText, settings, anchor, sourceImagePng, ocrLines));
             }
             catch (Exception ex)
             {

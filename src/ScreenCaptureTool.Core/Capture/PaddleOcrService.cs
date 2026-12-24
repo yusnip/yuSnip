@@ -636,7 +636,8 @@ public class PaddleOcrService : IDisposable
             }
 
             using var padded = new Mat();
-            Cv2.CopyMakeBorder(processed, padded, padTop, padBottom, padLeft, padRight, BorderTypes.Replicate);
+            Scalar borderBg = ComputeBorderBackgroundColor(processed);
+            Cv2.CopyMakeBorder(processed, padded, padTop, padBottom, padLeft, padRight, BorderTypes.Constant, borderBg);
 
             // --- 阶段1：文本检测 ---
             var detBoxes = RunDetection(padded);
@@ -711,6 +712,10 @@ public class PaddleOcrService : IDisposable
                     ? RectangleF.FromLTRB(minX, minY, maxX, maxY)
                     : RectangleF.Empty;
 
+                // 过滤贴边被截断的相邻行碎片（如选区上/下边缘擦到邻行 3-6px 笔画残影）
+                if ((minY <= 0.5f || maxY >= origHeight - 0.5f) && (maxY - minY) < 7.0f && score < 0.90f)
+                    continue;
+
                 results.Add(new OcrResultBox
                 {
                     Text = text,
@@ -747,6 +752,50 @@ public class PaddleOcrService : IDisposable
                 Boxes = results
             };
         }
+    }
+
+    /// <summary>
+    /// 采样图像四边像素的中位数颜色作为 OCR 留白填充色，
+    /// 避免 BorderTypes.Replicate 将边缘被截断的邻行残影竖直拉伸成伪笔画。
+    /// </summary>
+    private static Scalar ComputeBorderBackgroundColor(Mat image)
+    {
+        if (image.Empty() || image.Type() != MatType.CV_8UC3)
+            return Scalar.All(0);
+
+        int w = image.Cols;
+        int h = image.Rows;
+        int stepX = Math.Max(1, w / 64);
+        int stepY = Math.Max(1, h / 64);
+        var bs = new List<byte>(260);
+        var gs = new List<byte>(260);
+        var rs = new List<byte>(260);
+
+        void Sample(int x, int y)
+        {
+            var px = image.At<Vec3b>(y, x);
+            bs.Add(px.Item0);
+            gs.Add(px.Item1);
+            rs.Add(px.Item2);
+        }
+
+        for (int x = 0; x < w; x += stepX)
+        {
+            Sample(x, 0);
+            if (h > 1) Sample(x, h - 1);
+        }
+        for (int y = stepY; y < h - 1; y += stepY)
+        {
+            Sample(0, y);
+            if (w > 1) Sample(w - 1, y);
+        }
+
+        if (bs.Count == 0) return Scalar.All(0);
+        bs.Sort();
+        gs.Sort();
+        rs.Sort();
+        int mid = bs.Count / 2;
+        return new Scalar(bs[mid], gs[mid], rs[mid]);
     }
 
     // ========================================================
