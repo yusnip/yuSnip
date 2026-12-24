@@ -64,9 +64,13 @@ public partial class TranslationResultWindow : Window
     private bool _imgTranslating;
     private CancellationTokenSource? _imgTranslateCts;
 
-    // 文本与翻译状态
-    private string _sourceText = string.Empty;
-    private string _targetText = string.Empty;
+    // 文本与翻译状态（分行与合并各自缓存，避免切换重翻或丢段落）
+    private string _lineSourceText = string.Empty;
+    private string _lineTargetText = string.Empty;
+    private string _mergedSourceText = string.Empty;
+    private string _mergedTargetText = string.Empty;
+    private List<string> _mergedSourceParas = new();
+    private List<string> _mergedTargetParas = new();
     private IReadOnlyList<TranslationTextPair> _sentencePairs = Array.Empty<TranslationTextPair>();
     private List<AlignedLine> _alignedLines = new();
     private readonly List<Border> _biCards = new();
@@ -76,7 +80,14 @@ public partial class TranslationResultWindow : Window
     private CancellationTokenSource? _cts;
     private bool _loading;
     private bool _suppressLangEvents;
+    private bool _suppressModeSync;
     private bool _suppressSourceChanged;
+
+    private bool HasDistinctMergedText =>
+        _overlayBoxes.Count > 0 && _mergedSourceParas.Count > 0 && _mergedSourceParas.Count < _overlayBoxes.Count;
+
+    private string ActiveSourceText => _isMergedMode ? _mergedSourceText : _lineSourceText;
+    private string ActiveTargetText => _isMergedMode ? _mergedTargetText : _lineTargetText;
     private bool _syncingSepScroll;
     private bool _syncingMergedScroll;
     private ScrollViewer? _activeSepScroll;
@@ -120,8 +131,9 @@ public partial class TranslationResultWindow : Window
     {
         var win = new TranslationResultWindow();
         win.SetupCommon(settings);
-        win._sourceText = text ?? string.Empty;
-        win.SetMergedSourceTextQuiet(win._sourceText);
+        win._lineSourceText = text ?? string.Empty;
+        win.RebuildMergedSourceFromCurrent();
+        win.SetMergedSourceTextQuiet(win._mergedSourceText);
 
         var (_, effTgt, switched, _) = LanguageDetector.ResolveLanguages(
             text, win._currentSourceLang, win._currentTargetLang, win._config.SecondaryTargetLanguage);
@@ -131,6 +143,7 @@ public partial class TranslationResultWindow : Window
             win.SyncLanguageCombos();
         }
 
+        win.RebuildAlignedLines();
         win.ApplyAdaptiveLayoutAndSize();
         win.RebuildViews();
         win.UpdateEmptyState();
@@ -155,27 +168,47 @@ public partial class TranslationResultWindow : Window
         win._ocrLines = result.OcrLines;
         win.LoadSourceImageIfPresent();
 
-        win._sourceText = result.SourceText ?? string.Empty;
-        win._targetText = result.TargetText ?? string.Empty;
+        win._lineSourceText = result.SourceText ?? string.Empty;
+        win._lineTargetText = result.TargetText ?? string.Empty;
         win._sentencePairs = result.Pairs;
-        win.SetMergedSourceTextQuiet(win._sourceText);
-        win.TxtTarget.Text = win._targetText;
 
         win.SyncLanguageCombos();
         win.RebuildAlignedLines();
+        win.RebuildMergedSourceFromCurrent();
+
+        // 长文章/多行段落自动以「合并」打开（如 Passage 2：28 物理行 → 5 自然段）
+        bool shouldDefaultMerged = win.HasDistinctMergedText
+            && win._overlayBoxes.Count >= 6
+            && win._overlayBoxes.Count >= win._mergedSourceParas.Count * 2
+            && win.ComputeAverageSourceLength() >= 35;
+
+        if (shouldDefaultMerged)
+        {
+            win._isMergedMode = true;
+            win._suppressModeSync = true;
+            win.RadModeMerged.IsChecked = true;
+            win.RadModeLines.IsChecked = false;
+            win._suppressModeSync = false;
+        }
+
+        win.SetMergedSourceTextQuiet(win._mergedSourceText);
+        win.TxtTarget.Text = win._mergedTargetText;
+
         win.ApplyAdaptiveLayoutAndSize();
         win.RebuildViews();
         win.UpdateEmptyState();
 
-        if (!string.IsNullOrEmpty(result.TargetText))
+        if (shouldDefaultMerged || string.IsNullOrEmpty(win.ActiveTargetText))
+        {
+            if (shouldDefaultMerged)
+                win.SetStatus("正在合并段落并翻译…");
+            _ = win.DoTranslateAsync();
+        }
+        else
         {
             win.SetStatus(result.ElapsedSeconds > 0
                 ? $"翻译完成 · {result.ElapsedSeconds:F1}s"
                 : "翻译完成");
-        }
-        else
-        {
-            _ = win.DoTranslateAsync();
         }
 
         return win;
@@ -331,7 +364,7 @@ public partial class TranslationResultWindow : Window
 
         int lineCount = Math.Max(1, _alignedLines.Count);
         double avgSrcLen = ComputeAverageSourceLength();
-        int totalChars = _sourceText.Length;
+        int totalChars = _lineSourceText.Length;
 
         if (!_hasImage)
         {
@@ -474,11 +507,40 @@ public partial class TranslationResultWindow : Window
 
     // ── 对齐行构建与视图渲染 ──────────────────────────────────
 
+    private void RebuildMergedSourceFromCurrent()
+    {
+        _mergedSourceParas = _overlayBoxes.Count > 0
+            ? OcrNaturalFlow.FormatNaturalParagraphs(_overlayBoxes)
+            : SplitParagraphs(_lineSourceText).ToList();
+
+        _mergedSourceText = _mergedSourceParas.Count > 0
+            ? string.Join("\n\n", _mergedSourceParas)
+            : _lineSourceText;
+
+        if (!HasDistinctMergedText)
+        {
+            _mergedTargetText = _lineTargetText;
+            SyncMergedTargetParagraphs();
+        }
+        else
+        {
+            _mergedTargetText = string.Empty;
+            _mergedTargetParas.Clear();
+        }
+    }
+
+    private void SyncMergedTargetParagraphs()
+    {
+        _mergedTargetParas = AlignParagraphs(_mergedSourceText, _mergedTargetText)
+            .Select(p => p.Target)
+            .ToList();
+    }
+
     private void RebuildAlignedLines()
     {
         _alignedLines.Clear();
-        string[] srcLines = SplitLines(_sourceText);
-        string[] tgtLines = SplitLines(_targetText);
+        string[] srcLines = SplitLines(_lineSourceText);
+        string[] tgtLines = SplitLines(_lineTargetText);
         bool matchOcr = _ocrLines != null && _ocrLines.Count > 0 && _ocrLines.Count == srcLines.Length;
 
         if (srcLines.Length > 0 && srcLines.Length == tgtLines.Length)
@@ -493,8 +555,8 @@ public partial class TranslationResultWindow : Window
             for (int i = 0; i < _sentencePairs.Count; i++)
             {
                 var p = _sentencePairs[i];
-                string s = SafeSlice(_sourceText, p.SourceStart, p.SourceLength).Trim();
-                string t = SafeSlice(_targetText, p.TargetStart, p.TargetLength).Trim();
+                string s = SafeSlice(_lineSourceText, p.SourceStart, p.SourceLength).Trim();
+                string t = SafeSlice(_lineTargetText, p.TargetStart, p.TargetLength).Trim();
                 if (string.IsNullOrEmpty(s) && string.IsNullOrEmpty(t)) continue;
                 int boxIdx = -1;
                 if (_ocrLines != null && _ocrLines.Count > 0)
@@ -542,7 +604,7 @@ public partial class TranslationResultWindow : Window
 
     private double ComputeAverageSourceLength()
     {
-        if (_alignedLines.Count == 0) return _sourceText.Length;
+        if (_alignedLines.Count == 0) return _lineSourceText.Length;
         return _alignedLines.Average(l => l.Source.Length);
     }
 
@@ -606,19 +668,13 @@ public partial class TranslationResultWindow : Window
             SepTgtList.Children.Add(tgtRow);
         }
 
-        // ④ 合并 + 双语 开（按自然段成对卡片）
-        string[] srcParas = SplitParagraphs(_sourceText);
-        string[] tgtParas = SplitParagraphs(_targetText);
-        int pCount = Math.Max(srcParas.Length, tgtParas.Length);
-        if (pCount == 1 || srcParas.Length != tgtParas.Length)
+        // ④ 合并 + 双语 开：按自然段成对阅读卡片（左侧引用竖线 + 舒适行高 + 单段复制）
+        var pairs = AlignParagraphs(_mergedSourceText, _mergedTargetText);
+        int pTotal = pairs.Count;
+        for (int i = 0; i < pTotal; i++)
         {
-            if (!string.IsNullOrWhiteSpace(_sourceText) || !string.IsNullOrWhiteSpace(_targetText))
-                MergedBilingualHost.Children.Add(BuildMergedParagraphCard(_sourceText, _targetText));
-        }
-        else
-        {
-            for (int i = 0; i < pCount; i++)
-                MergedBilingualHost.Children.Add(BuildMergedParagraphCard(srcParas[i], tgtParas[i]));
+            MergedBilingualHost.Children.Add(
+                BuildMergedParagraphCard(i, pTotal, pairs[i].Source, pairs[i].Target));
         }
 
         UpdateBilingualColumns();
@@ -628,50 +684,130 @@ public partial class TranslationResultWindow : Window
         ApplyHighlightClasses();
     }
 
-    private static string[] SplitParagraphs(string? text)
+    private static List<(string Source, string Target)> AlignParagraphs(string? srcText, string? tgtText)
+    {
+        var result = new List<(string, string)>();
+        string[] srcParas = SplitParagraphsSmart(srcText, preferDoubleNewline: true);
+        string[] tgtParas = SplitParagraphsSmart(tgtText, preferDoubleNewline: true);
+
+        if (srcParas.Length > 1 && tgtParas.Length != srcParas.Length && !string.IsNullOrEmpty(tgtText))
+        {
+            string[] tgtSingle = SplitParagraphsSmart(tgtText, preferDoubleNewline: false);
+            if (tgtSingle.Length == srcParas.Length)
+                tgtParas = tgtSingle;
+        }
+        else if (tgtParas.Length > 1 && srcParas.Length != tgtParas.Length && !string.IsNullOrEmpty(srcText))
+        {
+            string[] srcSingle = SplitParagraphsSmart(srcText, preferDoubleNewline: false);
+            if (srcSingle.Length == tgtParas.Length)
+                srcParas = srcSingle;
+        }
+
+        int count = Math.Max(srcParas.Length, tgtParas.Length);
+        if (count == 0) return result;
+
+        for (int i = 0; i < count; i++)
+        {
+            string s = i < srcParas.Length ? srcParas[i] : string.Empty;
+            string t = i < tgtParas.Length ? tgtParas[i] : string.Empty;
+            if (s.Length > 0 || t.Length > 0)
+                result.Add((s, t));
+        }
+        return result;
+    }
+
+    private static string[] SplitParagraphsSmart(string? text, bool preferDoubleNewline)
     {
         if (string.IsNullOrWhiteSpace(text)) return Array.Empty<string>();
         string normalized = text.Replace("\r\n", "\n").Replace('\r', '\n').Trim();
-        var parts = normalized.Split(new[] { "\n\n" }, StringSplitOptions.RemoveEmptyEntries)
+        if (preferDoubleNewline)
+        {
+            var dbl = normalized.Split(new[] { "\n\n" }, StringSplitOptions.RemoveEmptyEntries)
+                .Select(p => p.Trim())
+                .Where(p => p.Length > 0)
+                .ToArray();
+            if (dbl.Length > 1) return dbl;
+        }
+        var single = normalized.Split('\n', StringSplitOptions.RemoveEmptyEntries)
             .Select(p => p.Trim())
             .Where(p => p.Length > 0)
             .ToArray();
-        return parts.Length > 0 ? parts : new[] { normalized };
+        return single.Length > 0 ? single : new[] { normalized };
     }
 
-    private Border BuildMergedParagraphCard(string src, string tgt)
+    private static string[] SplitParagraphs(string? text) => SplitParagraphsSmart(text, preferDoubleNewline: true);
+
+    private Border BuildMergedParagraphCard(int index, int totalCount, string src, string tgt)
     {
-        var stack = new StackPanel { Spacing = 6 };
-        var srcTb = new SelectableTextBlock
+        var stack = new StackPanel { Spacing = 8 };
+
+        if (totalCount > 1)
         {
-            Text = src,
-            FontSize = 12.5,
-            LineHeight = 20,
-            TextWrapping = TextWrapping.Wrap,
-        };
-        srcTb.Bind(SelectableTextBlock.ForegroundProperty, this.GetResourceObservable("SctTextMutedBrush"));
-        var sep = new Avalonia.Controls.Shapes.Rectangle { Height = 1 };
-        sep.Bind(Avalonia.Controls.Shapes.Shape.FillProperty, this.GetResourceObservable("SctSoftBorderBrush"));
+            var header = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+            var label = new TextBlock
+            {
+                Text = $"第 {index + 1} 段",
+                FontSize = 11,
+                FontWeight = FontWeight.Medium,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            label.Bind(TextBlock.ForegroundProperty, this.GetResourceObservable("SctTextMutedBrush"));
+            var copyBtn = new Button
+            {
+                Classes = { "trGhost" },
+                Content = "复制本段",
+            };
+            ToolTip.SetTip(copyBtn, "复制这一段的原文与译文");
+            copyBtn.Click += (_, _) =>
+                CopyWithStatus(string.IsNullOrEmpty(tgt) ? src : $"{src}\n{tgt}", $"已复制第 {index + 1} 段双语");
+            Grid.SetColumn(label, 0);
+            Grid.SetColumn(copyBtn, 1);
+            header.Children.Add(label);
+            header.Children.Add(copyBtn);
+            stack.Children.Add(header);
+        }
+
+        if (!string.IsNullOrEmpty(src))
+        {
+            var srcTb = new SelectableTextBlock
+            {
+                Text = src,
+                FontSize = 12.5,
+                LineHeight = 21,
+                TextWrapping = TextWrapping.Wrap,
+            };
+            srcTb.Bind(SelectableTextBlock.ForegroundProperty, this.GetResourceObservable("SctTextMutedBrush"));
+
+            var quoteBar = new Border
+            {
+                BorderThickness = new Thickness(2.5, 0, 0, 0),
+                Padding = new Thickness(10, 2, 0, 2),
+                Child = srcTb,
+            };
+            quoteBar.Bind(Border.BorderBrushProperty, this.GetResourceObservable("SctBorderBrush"));
+            stack.Children.Add(quoteBar);
+        }
+
         var tgtTb = new SelectableTextBlock
         {
-            Text = tgt,
-            FontSize = 13.5,
-            LineHeight = 23,
+            Text = string.IsNullOrEmpty(tgt) ? "…" : tgt,
+            FontSize = 14,
+            LineHeight = 25,
             TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 2, 0, 0),
         };
         tgtTb.Bind(SelectableTextBlock.ForegroundProperty, this.GetResourceObservable("SctTextPrimaryBrush"));
-
-        stack.Children.Add(srcTb);
-        stack.Children.Add(sep);
         stack.Children.Add(tgtTb);
 
-        return new Border
+        var card = new Border
         {
             Classes = { "trCard" },
-            Padding = new Thickness(12, 10),
+            Padding = new Thickness(16, 13),
             Cursor = Cursor.Default,
             Child = stack,
         };
+        card.Bind(Border.CornerRadiusProperty, this.GetResourceObservable("SctRadiusCard"));
+        return card;
     }
 
     private Border BuildSeparatedLineRow(int idx, string text, bool isSource, AlignedLine line)
@@ -802,19 +938,16 @@ public partial class TranslationResultWindow : Window
 
     private void UpdateBilingualColumns()
     {
-        if (_alignedLines.Count == 0)
+        int cols = 1;
+        if (_alignedLines.Count > 0 && ComputeAverageSourceLength() < 20)
         {
-            BilingualGrid.Columns = 1;
-            return;
+            double availW = TextContentHost.Bounds.Width > 0 ? TextContentHost.Bounds.Width - 20 : 480;
+            cols = Math.Clamp((int)(availW / 185.0), 1, 3);
         }
-        double avgSrcLen = ComputeAverageSourceLength();
-        if (avgSrcLen >= 20)
-        {
-            BilingualGrid.Columns = 1;
-            return;
-        }
-        double availW = TextContentHost.Bounds.Width > 0 ? TextContentHost.Bounds.Width - 20 : 480;
-        BilingualGrid.Columns = Math.Clamp((int)(availW / 185.0), 1, 3);
+        BilingualGrid.Columns = cols;
+        var cardMargin = cols == 1 ? new Thickness(0, 0, 0, 7) : new Thickness(0, 0, 6, 6);
+        for (int i = 0; i < _biCards.Count; i++)
+            _biCards[i].Margin = cardMargin;
     }
 
     private void OnTextContentHostSizeChanged(object? sender, SizeChangedEventArgs e)
@@ -824,7 +957,8 @@ public partial class TranslationResultWindow : Window
 
     private void UpdateVisibleTextView()
     {
-        bool empty = string.IsNullOrWhiteSpace(_sourceText);
+        string activeSrc = ActiveSourceText;
+        bool empty = string.IsNullOrWhiteSpace(activeSrc);
         bool showSkeleton = _loading && !empty;
 
         EmptyPanel.IsVisible = empty;
@@ -836,8 +970,8 @@ public partial class TranslationResultWindow : Window
 
         // 仅在合并编辑态显示「翻译」按钮，保持顶栏克制
         BtnTranslate.IsVisible = _isMergedMode && !_isBilingual;
-        BtnTranslate.IsEnabled = !empty && !_loading && _sourceText.Length <= MaxInputChars;
-        BtnReTranslate.IsEnabled = !empty && !_loading && _sourceText.Length <= MaxInputChars;
+        BtnTranslate.IsEnabled = !empty && !_loading && activeSrc.Length <= MaxInputChars;
+        BtnReTranslate.IsEnabled = !empty && !_loading && activeSrc.Length <= MaxInputChars;
     }
 
     private void UpdateEmptyState() => UpdateVisibleTextView();
@@ -1046,11 +1180,28 @@ public partial class TranslationResultWindow : Window
 
     private void OnTextModeChanged(object? sender, RoutedEventArgs e)
     {
-        if (RadModeLines == null || RadModeMerged == null) return;
-        _isMergedMode = RadModeMerged.IsChecked == true;
+        if (_suppressModeSync || RadModeLines == null || RadModeMerged == null) return;
+        bool wantMerged = RadModeMerged.IsChecked == true;
+        if (wantMerged == _isMergedMode) return;
+        _isMergedMode = wantMerged;
+
         if (_isMergedMode)
-            SetMergedSourceTextQuiet(_sourceText);
+        {
+            SetMergedSourceTextQuiet(_mergedSourceText);
+            TxtTarget.Text = _mergedTargetText;
+            if (HasDistinctMergedText && string.IsNullOrEmpty(_mergedTargetText) && !string.IsNullOrWhiteSpace(_mergedSourceText))
+            {
+                SetStatus("正在合并段落并翻译…");
+                _ = DoTranslateAsync();
+            }
+        }
+        else if (string.IsNullOrEmpty(_lineTargetText) && !string.IsNullOrWhiteSpace(_lineSourceText))
+        {
+            _ = DoTranslateAsync();
+        }
+
         UpdateLinkageEnabledState();
+        UpdateLabels();
         UpdateVisibleTextView();
         UpdateStatusHint();
     }
@@ -1154,10 +1305,15 @@ public partial class TranslationResultWindow : Window
             : TranslationLanguage.GetDisplayName(_currentSourceLang);
         string targetLang = TranslationLanguage.GetDisplayName(_currentTargetLang);
 
-        int srcLen = _sourceText.Length;
-        int tgtLen = _targetText.Length;
-        TxtSourceLab.Text = srcLen > 0 ? $"原文 · {sourceLang} · {srcLen} 字" : $"原文 · {sourceLang}";
-        TxtTargetLab.Text = tgtLen > 0 ? $"译文 · {targetLang} · {tgtLen} 字" : $"译文 · {targetLang}";
+        int mergedSrcLen = _mergedSourceText.Length;
+        int mergedTgtLen = _mergedTargetText.Length;
+        int paraCount = Math.Max(_mergedSourceParas.Count, _mergedTargetParas.Count);
+        TxtSourceLab.Text = mergedSrcLen > 0
+            ? (paraCount > 1 ? $"原文 · {sourceLang} · {paraCount} 段 / {mergedSrcLen} 字" : $"原文 · {sourceLang} · {mergedSrcLen} 字")
+            : $"原文 · {sourceLang}";
+        TxtTargetLab.Text = mergedTgtLen > 0
+            ? (paraCount > 1 ? $"译文 · {targetLang} · {paraCount} 段 / {mergedTgtLen} 字" : $"译文 · {targetLang} · {mergedTgtLen} 字")
+            : $"译文 · {targetLang}";
         TxtSepSrcLab.Text = _alignedLines.Count > 0 ? $"原文 · {sourceLang} · {_alignedLines.Count} 行" : $"原文 · {sourceLang}";
         TxtSepTgtLab.Text = _alignedLines.Count > 0 ? $"译文 · {targetLang} · {_alignedLines.Count} 行" : $"译文 · {targetLang}";
     }
@@ -1179,6 +1335,7 @@ public partial class TranslationResultWindow : Window
         if (CmbSourceLang.SelectedItem is ComboBoxItem item)
         {
             _currentSourceLang = item.Tag?.ToString() ?? TranslationLanguage.Auto;
+            ClearInactiveTranslationCache();
             SyncLanguageCombos();
             _ = DoTranslateAsync();
         }
@@ -1190,8 +1347,23 @@ public partial class TranslationResultWindow : Window
         if (CmbTargetLang.SelectedItem is ComboBoxItem item)
         {
             _currentTargetLang = item.Tag?.ToString() ?? TranslationLanguage.ChineseSimplified;
+            ClearInactiveTranslationCache();
             SyncLanguageCombos();
             _ = DoTranslateAsync();
+        }
+    }
+
+    private void ClearInactiveTranslationCache()
+    {
+        if (_isMergedMode)
+        {
+            _lineTargetText = string.Empty;
+            _sentencePairs = Array.Empty<TranslationTextPair>();
+        }
+        else
+        {
+            _mergedTargetText = string.Empty;
+            _mergedTargetParas.Clear();
         }
     }
 
@@ -1209,15 +1381,29 @@ public partial class TranslationResultWindow : Window
         _currentTargetLang = newTarget;
         SyncLanguageCombos();
 
-        string oldSrc = _sourceText;
-        _sourceText = _targetText;
-        _targetText = oldSrc;
-        SetMergedSourceTextQuiet(_sourceText);
-        TxtTarget.Text = _targetText;
-        RebuildAlignedLines();
+        if (_isMergedMode)
+        {
+            string oldSrc = _mergedSourceText;
+            _mergedSourceText = _mergedTargetText;
+            _mergedTargetText = oldSrc;
+            _mergedSourceParas = SplitParagraphs(_mergedSourceText).ToList();
+            SyncMergedTargetParagraphs();
+            SetMergedSourceTextQuiet(_mergedSourceText);
+            TxtTarget.Text = _mergedTargetText;
+        }
+        else
+        {
+            string oldSrc = _lineSourceText;
+            _lineSourceText = _lineTargetText;
+            _lineTargetText = oldSrc;
+            RebuildAlignedLines();
+            RebuildMergedSourceFromCurrent();
+            SetMergedSourceTextQuiet(_mergedSourceText);
+            TxtTarget.Text = _mergedTargetText;
+        }
         RebuildViews();
 
-        if (!string.IsNullOrWhiteSpace(_sourceText))
+        if (!string.IsNullOrWhiteSpace(ActiveSourceText))
             _ = DoTranslateAsync();
     }
 
@@ -1250,7 +1436,8 @@ public partial class TranslationResultWindow : Window
 
     internal async Task TranslateAsync(TranslationService translator)
     {
-        string text = _sourceText;
+        bool forMerged = _isMergedMode;
+        string text = ActiveSourceText;
         if (string.IsNullOrWhiteSpace(text))
         {
             SetStatus("");
@@ -1285,7 +1472,7 @@ public partial class TranslationResultWindow : Window
                 {
                     await Dispatcher.UIThread.InvokeAsync(() =>
                     {
-                        if (ct.IsCancellationRequested || text != _sourceText) return;
+                        if (ct.IsCancellationRequested || text != (forMerged ? _mergedSourceText : _lineSourceText)) return;
                         SetLoading(false);
                         SetStatus("已取消模型下载", true);
                     });
@@ -1300,16 +1487,39 @@ public partial class TranslationResultWindow : Window
 
             await Dispatcher.UIThread.InvokeAsync(() =>
             {
-                if (ct.IsCancellationRequested || text != _sourceText) return;
+                if (ct.IsCancellationRequested || text != (forMerged ? _mergedSourceText : _lineSourceText)) return;
                 if (result.Success)
                 {
                     UsageStatistics.RecordTranslate();
-                    _targetText = result.TranslatedText ?? string.Empty;
-                    TxtTarget.Text = _targetText;
-                    _sentencePairs = result.Pairs;
+                    string translated = result.TranslatedText ?? string.Empty;
                     _detectedSourceLang = result.DetectedSourceLanguage;
+
+                    if (forMerged)
+                    {
+                        _mergedTargetText = translated;
+                        SyncMergedTargetParagraphs();
+                        TxtTarget.Text = _mergedTargetText;
+                        if (!HasDistinctMergedText)
+                        {
+                            _lineTargetText = translated;
+                            _sentencePairs = result.Pairs;
+                            RebuildAlignedLines();
+                        }
+                    }
+                    else
+                    {
+                        _lineTargetText = translated;
+                        _sentencePairs = result.Pairs;
+                        RebuildAlignedLines();
+                        if (!HasDistinctMergedText)
+                        {
+                            _mergedTargetText = translated;
+                            SyncMergedTargetParagraphs();
+                            TxtTarget.Text = _mergedTargetText;
+                        }
+                    }
+
                     SyncLanguageCombos();
-                    RebuildAlignedLines();
                     RebuildViews();
                     SetStatus($"翻译完成 · {sw.Elapsed.TotalSeconds:F1}s");
                 }
@@ -1375,7 +1585,10 @@ public partial class TranslationResultWindow : Window
     private void OnSourceTextChanged(object? sender, TextChangedEventArgs e)
     {
         if (_suppressSourceChanged) return;
-        _sourceText = TxtSource.Text ?? string.Empty;
+        _mergedSourceText = TxtSource.Text ?? string.Empty;
+        _mergedSourceParas = SplitParagraphs(_mergedSourceText).ToList();
+        if (!HasDistinctMergedText)
+            _lineSourceText = _mergedSourceText;
         UpdateLabels();
         UpdateVisibleTextView();
     }
@@ -1395,18 +1608,18 @@ public partial class TranslationResultWindow : Window
         if (_isBilingual)
         {
             string combined = _isMergedMode
-                ? $"{_sourceText}\n\n{_targetText}"
+                ? string.Join("\n\n", AlignParagraphs(_mergedSourceText, _mergedTargetText).Select(p => $"{p.Source}\n{p.Target}"))
                 : string.Join("\n\n", _alignedLines.Select(l => $"{l.Source}\n{l.Target}"));
             CopyWithStatus(combined, "双语内容已复制到剪贴板");
         }
         else
         {
-            CopyWithStatus(_targetText, "译文已复制到剪贴板");
+            CopyWithStatus(ActiveTargetText, "译文已复制到剪贴板");
         }
     }
 
     private void OnCopySourceClick(object? sender, RoutedEventArgs e) =>
-        CopyWithStatus(_sourceText, "原文已复制到剪贴板");
+        CopyWithStatus(ActiveSourceText, "原文已复制到剪贴板");
 
     private void CopyWithStatus(string? text, string message)
     {

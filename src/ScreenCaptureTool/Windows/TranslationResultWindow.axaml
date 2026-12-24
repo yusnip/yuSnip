@@ -146,7 +146,7 @@
             <Setter Property="Margin" Value="0" />
             <Setter Property="MinHeight" Value="0" />
             <Setter Property="FontSize" Value="13" />
-            <Setter Property="LineHeight" Value="22" />
+            <Setter Property="LineHeight" Value="24" />
             <Setter Property="Foreground" Value="{DynamicResource SctTextSecondaryBrush}" />
             <Setter Property="VerticalAlignment" Value="Top" />
             <Setter Property="VerticalContentAlignment" Value="Top" />
@@ -440,7 +440,7 @@
                                           HorizontalScrollBarVisibility="Disabled"
                                           PointerEntered="OnMergedSrcEntered"
                                           ScrollChanged="OnMergedSrcScrollChanged">
-                                <TextBox x:Name="TxtSource" Classes="trSource" Margin="12,10"
+                                <TextBox x:Name="TxtSource" Classes="trSource" Margin="14,12"
                                          AcceptsReturn="True"
                                          TextWrapping="Wrap"
                                          ScrollViewer.VerticalScrollBarVisibility="Disabled"
@@ -460,7 +460,7 @@
                                           HorizontalScrollBarVisibility="Disabled"
                                           PointerEntered="OnMergedTgtEntered"
                                           ScrollChanged="OnMergedTgtScrollChanged">
-                                <SelectableTextBlock x:Name="TxtTarget" Classes="trBody" Margin="12,10" />
+                                <SelectableTextBlock x:Name="TxtTarget" Classes="trBody" Margin="14,12" />
                             </ScrollViewer>
                         </Grid>
                     </Grid>
@@ -469,9 +469,9 @@
                     <ScrollViewer x:Name="MergedBilingualScroll"
                                   HorizontalScrollBarVisibility="Disabled"
                                   VerticalScrollBarVisibility="Auto"
-                                  Padding="12,10,12,12"
+                                  Padding="12,12,12,14"
                                   IsVisible="False">
-                        <StackPanel x:Name="MergedBilingualHost" Spacing="8" />
+                        <StackPanel x:Name="MergedBilingualHost" Spacing="12" />
                     </ScrollViewer>
 
                     <!-- 加载态骨架屏 -->

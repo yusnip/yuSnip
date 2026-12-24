@@ -23,26 +23,38 @@ public static class OcrNaturalFlow
 
     public static string FormatNaturalText(IReadOnlyList<OcrResultBox>? boxes)
     {
-        if (boxes == null || boxes.Count == 0) return string.Empty;
+        var paragraphs = FormatNaturalParagraphs(boxes);
+        return paragraphs.Count == 0 ? string.Empty : string.Join("\n", paragraphs);
+    }
+
+    /// <summary>
+    /// 按视觉行距与句末规则将 OCR 物理行框合并为自然段落列表（供合并双语视图按段对照）。
+    /// </summary>
+    public static List<string> FormatNaturalParagraphs(IReadOnlyList<OcrResultBox>? boxes)
+    {
+        var result = new List<string>();
+        if (boxes == null || boxes.Count == 0) return result;
         var validBoxes = new List<OcrResultBox>(boxes.Count);
         foreach (var b in boxes) if (!string.IsNullOrWhiteSpace(b.Text)) validBoxes.Add(b);
-        if (validBoxes.Count == 0) return string.Empty;
-        if (validBoxes.Count == 1) return JoinParagraphLines(new[] { validBoxes[0].Text });
+        if (validBoxes.Count == 0) return result;
+        if (validBoxes.Count == 1)
+        {
+            string single = JoinParagraphLines(new[] { validBoxes[0].Text });
+            if (!string.IsNullOrWhiteSpace(single)) result.Add(single);
+            return result;
+        }
 
         float medH = CalculateMedianHeight(validBoxes);
         float medGap = CalculateMedianGap(validBoxes);
         var paragraphs = GroupBoxesIntoParagraphs(validBoxes, medH, medGap);
 
-        var sb = new StringBuilder();
         foreach (var para in paragraphs)
         {
             if (para.Count == 0) continue;
             string paraText = JoinParagraphLines(para.Select(b => b.Text));
-            if (string.IsNullOrWhiteSpace(paraText)) continue;
-            if (sb.Length > 0) sb.Append((char)10);
-            sb.Append(paraText);
+            if (!string.IsNullOrWhiteSpace(paraText)) result.Add(paraText);
         }
-        return sb.ToString();
+        return result;
     }
 
     private static List<List<OcrResultBox>> GroupBoxesIntoParagraphs(List<OcrResultBox> boxes, float medH, float medGap)
