@@ -14,12 +14,17 @@ using SkiaSharp;
 
 namespace ScreenCaptureTool.Core.Translation;
 
+/// <summary>窗口已译好的自然段与其覆盖的原始 OCR 行框索引，供翻译图直接合并碎行块并 100% 复用译文。</summary>
+public sealed record PrecomputedImageParagraph(string Source, string Target, int[] BoxIndices);
+
 /// <summary>Index 专属本机成品图流程：OCR 稳定区域 → 编号翻译 → 背景判定与补图 → 实测字体回填。</summary>
 public static class LocalImageTranslation
 {
     public static async Task<ImageTranslationResult> TranslateAsync(byte[] bytes, TranslationService translator,
         Func<Bitmap, Task<List<OcrLineRegion>>> recognize, CancellationToken ct = default,
-        IReadOnlyList<OcrLineRegion>? precomputedLines = null)
+        IReadOnlyList<OcrLineRegion>? precomputedLines = null,
+        IReadOnlyDictionary<string, string>? precomputedTranslations = null,
+        IReadOnlyList<PrecomputedImageParagraph>? precomputedParagraphs = null)
     {
         var timer = System.Diagnostics.Stopwatch.StartNew();
         string stage = "解码";
@@ -55,12 +60,62 @@ public static class LocalImageTranslation
                 long groupedMs = timer.ElapsedMilliseconds;
                 if (grouping.Blocks.Count > 0)
                 {
-                    string blockSource = string.Join('\n', grouping.Blocks.Select(b => b.CombinedText));
+                    var activeBlocks = grouping.Blocks;
+                    var paraTargetOverrides = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                    if (precomputedParagraphs is { Count: > 0 } && activeBlocks.Count > precomputedParagraphs.Count)
+                    {
+                        activeBlocks = MergeBlocksByPrecomputedParagraphs(activeBlocks, precomputedParagraphs, paraTargetOverrides);
+                    }
+
+                    string blockSource = string.Join('\n', activeBlocks.Select(b => b.CombinedText));
                     var (nSrc, nTgt, _, _) = LanguageDetector.ResolveLanguages(blockSource, translator.Config.SourceLanguage,
                         translator.Config.TargetLanguage, translator.Config.SecondaryTargetLanguage);
-                    var uniqueBlocks = grouping.Blocks.Select(b => b.CombinedText).Distinct(StringComparer.Ordinal).ToArray();
-                    // 已是目标语言的文字块（如英文 UI 截图里夹杂的中文项目名「知识库-服务器管理」）直接原样保留，节省翻译请求
-                    var toTranslate = uniqueBlocks.Where(t => !IsAlreadyTargetLanguage(t, nTgt)).ToArray();
+                    var uniqueBlocks = activeBlocks.Select(b => b.CombinedText).Distinct(StringComparer.Ordinal).ToArray();
+                    // 优先复用窗口已译缓存（精确 / 段落框合并覆盖 / 空白归一化匹配），未命中项再请求翻译引擎
+                    Dictionary<string, string>? normalizedCache = null;
+                    if (precomputedTranslations is { Count: > 0 } || paraTargetOverrides.Count > 0)
+                    {
+                        normalizedCache = new Dictionary<string, string>(
+                            (precomputedTranslations?.Count ?? 0) + paraTargetOverrides.Count,
+                            StringComparer.OrdinalIgnoreCase);
+                        if (precomputedTranslations != null)
+                        {
+                            foreach (var kv in precomputedTranslations)
+                            {
+                                string normKey = NormalizeCacheKey(kv.Key);
+                                if (normKey.Length > 0 && !string.IsNullOrWhiteSpace(kv.Value))
+                                    normalizedCache[normKey] = kv.Value;
+                            }
+                        }
+                        foreach (var kv in paraTargetOverrides)
+                        {
+                            string normKey = NormalizeCacheKey(kv.Key);
+                            if (normKey.Length > 0 && !string.IsNullOrWhiteSpace(kv.Value))
+                                normalizedCache[normKey] = kv.Value;
+                        }
+                    }
+
+                    var blockMap = new Dictionary<string, string>(uniqueBlocks.Length, StringComparer.Ordinal);
+                    var toTranslateList = new List<string>(uniqueBlocks.Length);
+                    int reusedCount = 0;
+                    foreach (var t in uniqueBlocks)
+                    {
+                        if (IsAlreadyTargetLanguage(t, nTgt))
+                        {
+                            blockMap[t] = t;
+                        }
+                        else if (normalizedCache != null && normalizedCache.TryGetValue(NormalizeCacheKey(t), out string? cachedTgt))
+                        {
+                            blockMap[t] = cachedTgt;
+                            reusedCount++;
+                        }
+                        else
+                        {
+                            blockMap[t] = t;
+                            toTranslateList.Add(t);
+                        }
+                    }
+                    var toTranslate = toTranslateList.ToArray();
 
                     stage = "并行翻译与LaMa修复";
                     long parallelStart = timer.ElapsedMilliseconds;
@@ -94,21 +149,18 @@ public static class LocalImageTranslation
                     ct.ThrowIfCancellationRequested();
                     if (!nResult.Success)
                     {
-                        AppLogger.Warn($"[本机图片翻译·神经] 翻译未完成 provider={translator.Config.Provider} err={nResult.ErrorCode ?? "-"} 段落={grouping.Blocks.Count} 去重={uniqueBlocks.Length} 联网={transDoneMs}ms LaMa={inpaintDoneMs}ms");
+                        AppLogger.Warn($"[本机图片翻译·神经] 翻译未完成 provider={translator.Config.Provider} err={nResult.ErrorCode ?? "-"} 段落={activeBlocks.Count} 去重={uniqueBlocks.Length} 复用={reusedCount} 联网={transDoneMs}ms LaMa={inpaintDoneMs}ms");
                         return Fail(nResult.ErrorMessage ?? "图片文字翻译失败");
                     }
 
-                    var blockMap = new Dictionary<string, string>(uniqueBlocks.Length, StringComparer.Ordinal);
-                    foreach (var t in uniqueBlocks)
-                        blockMap[t] = t;
                     for (int idx = 0; idx < toTranslate.Length; idx++)
                         blockMap[toTranslate[idx]] = nResult.Translations[idx];
-                    var blockTranslations = grouping.Blocks.Select(b => blockMap[b.CombinedText]).ToArray();
+                    var blockTranslations = activeBlocks.Select(b => blockMap[b.CombinedText]).ToArray();
 
                     stage = "Skia重排";
                     long renderStart = timer.ElapsedMilliseconds;
-                    int rendered = SkiaTextRenderer.RenderBlocks(repairedBitmap, grouping.Blocks, blockTranslations, nTgt, ct);
-                    int nSkipped = Math.Max(0, grouping.Blocks.Count - rendered);
+                    int rendered = SkiaTextRenderer.RenderBlocks(repairedBitmap, activeBlocks, blockTranslations, nTgt, ct);
+                    int nSkipped = Math.Max(0, activeBlocks.Count - rendered);
                     long renderMs = timer.ElapsedMilliseconds - renderStart;
 
                     stage = "PNG编码";
@@ -116,7 +168,7 @@ public static class LocalImageTranslation
                     using var skData = skImg.Encode(SKEncodedImageFormat.Png, 100);
                     byte[] pngBytes = skData.ToArray();
 
-                    AppLogger.Info($"[本机图片翻译·神经] 完成 精度={translator.Config.InpaintQuality} 尺寸={image.Width}x{image.Height} OCR行={lines.Count} 段落={grouping.Blocks.Count} 去重={uniqueBlocks.Length} 跳过={nSkipped} 解码={decodedMs}ms OCR={recognizedMs - decodedMs}ms 聚类掩膜={groupedMs - recognizedMs}ms 并行翻译={transDoneMs}ms 并行LaMa={inpaintDoneMs}ms Skia排版={renderMs}ms 总计={timer.ElapsedMilliseconds}ms");
+                    AppLogger.Info($"[本机图片翻译·神经] 完成 精度={translator.Config.InpaintQuality} 尺寸={image.Width}x{image.Height} OCR行={lines.Count} 段落={activeBlocks.Count} 去重={uniqueBlocks.Length} 复用={reusedCount} 跳过={nSkipped} 解码={decodedMs}ms OCR={recognizedMs - decodedMs}ms 聚类掩膜={groupedMs - recognizedMs}ms 并行翻译={transDoneMs}ms 并行LaMa={inpaintDoneMs}ms Skia排版={renderMs}ms 总计={timer.ElapsedMilliseconds}ms");
                     return ImageTranslationResult.Ok(pngBytes, nSrc, timer.ElapsedMilliseconds, nSkipped);
                 }
             }
@@ -162,6 +214,99 @@ public static class LocalImageTranslation
     }
 
     private static ImageTranslationResult Fail(string message) => ImageTranslationResult.Fail(ImageTranslationFailure.Unknown, message);
+
+    private static IReadOnlyList<GroupedTextBlock> MergeBlocksByPrecomputedParagraphs(
+        IReadOnlyList<GroupedTextBlock> blocks,
+        IReadOnlyList<PrecomputedImageParagraph> paragraphs,
+        Dictionary<string, string> targetOverrides)
+    {
+        var consumed = new bool[blocks.Count];
+        var result = new List<GroupedTextBlock>(paragraphs.Count + 4);
+
+        foreach (var para in paragraphs)
+        {
+            if (string.IsNullOrWhiteSpace(para.Target) || para.BoxIndices == null || para.BoxIndices.Length == 0)
+                continue;
+            var boxSet = new HashSet<int>(para.BoxIndices);
+            var matched = new List<int>();
+            for (int i = 0; i < blocks.Count; i++)
+            {
+                if (consumed[i]) continue;
+                var bLines = blocks[i].Lines;
+                if (bLines.Count > 0 && bLines.All(l => boxSet.Contains(l.LineIndex)))
+                    matched.Add(i);
+            }
+
+            if (matched.Count == 1)
+            {
+                int idx = matched[0];
+                consumed[idx] = true;
+                var b = blocks[idx];
+                targetOverrides[b.CombinedText] = para.Target.Trim();
+                result.Add(b);
+            }
+            else if (matched.Count >= 2)
+            {
+                var mergedLines = new List<OcrLineRegion>();
+                var heights = new List<float>();
+                RectangleF union = blocks[matched[0]].Bounds;
+                var style = blocks[matched[0]].Style;
+                foreach (int idx in matched)
+                {
+                    consumed[idx] = true;
+                    var b = blocks[idx];
+                    union = RectangleF.Union(union, b.Bounds);
+                    mergedLines.AddRange(b.Lines);
+                    heights.Add(b.MedianLineHeight);
+                }
+                heights.Sort();
+                float medH = heights[heights.Count / 2];
+                string key = string.IsNullOrWhiteSpace(para.Source)
+                    ? string.Join(' ', mergedLines.Select(l => l.Text.Trim()))
+                    : para.Source.Trim();
+                targetOverrides[key] = para.Target.Trim();
+                result.Add(new GroupedTextBlock(
+                    union,
+                    mergedLines,
+                    key,
+                    IsVertical: false,
+                    AngleDeg: 0f,
+                    Alignment: TextAlign.Left,
+                    MedianLineHeight: medH,
+                    Style: style));
+            }
+        }
+
+        for (int i = 0; i < blocks.Count; i++)
+        {
+            if (!consumed[i])
+                result.Add(blocks[i]);
+        }
+
+        return result.OrderBy(b => b.Bounds.Top).ThenBy(b => b.Bounds.Left).ToList();
+    }
+
+    private static string NormalizeCacheKey(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return string.Empty;
+        var sb = new System.Text.StringBuilder(text.Length);
+        bool prevSpace = true;
+        for (int i = 0; i < text.Length; i++)
+        {
+            char c = text[i];
+            if (char.IsWhiteSpace(c))
+            {
+                if (!prevSpace) { sb.Append(' '); prevSpace = true; }
+            }
+            else
+            {
+                sb.Append(c);
+                prevSpace = false;
+            }
+        }
+        if (sb.Length > 0 && sb[^1] == ' ') sb.Length -= 1;
+        return sb.ToString();
+    }
 
     private static bool IsAlreadyTargetLanguage(string text, string targetLang)
     {

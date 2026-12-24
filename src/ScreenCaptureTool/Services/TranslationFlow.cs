@@ -188,7 +188,9 @@ public static class TranslationFlow
     /// <summary>带可选宿主贴图与阶段文案回调的重载：下载失败或去设置切换引擎时会登记续跑任务。</summary>
     public static async Task<ImageTranslationResult> TranslateImageAsync(TranslationService translator, byte[] png,
         StickerWindow? ownerSticker, Action<string>? onStageStatus, CancellationToken ct = default,
-        System.Collections.Generic.IReadOnlyList<OcrLineRegion>? precomputedOcrLines = null)
+        System.Collections.Generic.IReadOnlyList<OcrLineRegion>? precomputedOcrLines = null,
+        System.Collections.Generic.IReadOnlyDictionary<string, string>? precomputedTranslations = null,
+        System.Collections.Generic.IReadOnlyList<PrecomputedImageParagraph>? precomputedParagraphs = null)
     {
         if (translator.Config.Provider is TranslationProvider.Baidu or TranslationProvider.Youdao
             && translator.Config.UseCloudImageTranslation)
@@ -269,7 +271,7 @@ public static class TranslationFlow
             return ImageTranslationResult.Fail(ImageTranslationFailure.Unknown, "背景修复组件（LaMa）未就绪，请重试下载");
         ct.ThrowIfCancellationRequested();
         return await Task.Run(() => LocalImageTranslation.TranslateAsync(png, activeTranslator,
-            bitmap => CaptureSession.GetSharedOcrService().ExtractLinesWithBoxesAsync(bitmap), ct, precomputedOcrLines), ct).ConfigureAwait(false);
+            bitmap => CaptureSession.GetSharedOcrService().ExtractLinesWithBoxesAsync(bitmap), ct, precomputedOcrLines, precomputedTranslations, precomputedParagraphs), ct).ConfigureAwait(false);
     }
 
     /// <summary>历史分流常量（已废弃）：已取消超过 400 字强制开编辑主窗口的限制，所有文本均统一出浮窗。</summary>

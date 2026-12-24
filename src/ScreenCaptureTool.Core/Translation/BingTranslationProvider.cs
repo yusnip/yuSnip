@@ -137,7 +137,8 @@ public sealed class BingTranslationProvider : ITranslationProvider
     /// 保证 40+ 个界面文字块通常 1–2 次请求即可完成。
     /// </summary>
     public async Task<TextSegmentsTranslationResult> TranslateSegmentsAsync(
-        IReadOnlyList<string> segments, string sourceLang, string targetLang, CancellationToken ct = default)
+        IReadOnlyList<string> segments, string sourceLang, string targetLang, CancellationToken ct = default,
+        Action<int, string>? onUnitCompleted = null)
     {
         if (segments.Count == 0)
             return new TextSegmentsTranslationResult { Success = true, Translations = Array.Empty<string>() };
@@ -186,7 +187,12 @@ public sealed class BingTranslationProvider : ITranslationProvider
                         Interlocked.CompareExchange(ref firstFailure, batchRes, null);
                         return;
                     }
-                    for (int k = 0; k < slice.Length; k++) results[start + k] = batchRes.Translations[k];
+                    for (int k = 0; k < slice.Length; k++)
+                    {
+                        string val = batchRes.Translations[k];
+                        results[start + k] = val;
+                        onUnitCompleted?.Invoke(start + k, val);
+                    }
                 }
                 finally
                 {

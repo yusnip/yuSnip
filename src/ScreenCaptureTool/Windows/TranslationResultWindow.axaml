@@ -23,9 +23,9 @@
         <StyleInclude Source="/Themes/WorkspaceToolTips.axaml" />
         <StyleInclude Source="/Themes/WorkspaceToggleButtons.axaml" />
 
-        <!-- 双语下拉：只给 MinWidth 兜底，避免截断选中语言名称 -->
+        <!-- 双语下拉：收敛 MinWidth 保障窄窗（540px）不挤压溢出 -->
         <Style Selector="ComboBox.trLang">
-            <Setter Property="MinWidth" Value="128" />
+            <Setter Property="MinWidth" Value="108" />
             <Setter Property="FontSize" Value="13" />
             <Setter Property="VerticalAlignment" Value="Center" />
         </Style>
@@ -259,7 +259,7 @@
                 BorderBrush="{DynamicResource SctSoftBorderBrush}"
                 BorderThickness="0,0,0,1"
                 Padding="12,0">
-            <Grid ColumnDefinitions="Auto,Auto,Auto,*,Auto,Auto,Auto" VerticalAlignment="Center">
+            <Grid ColumnDefinitions="Auto,Auto,Auto,*,Auto,Auto" VerticalAlignment="Center">
                 <ComboBox Grid.Column="0" x:Name="CmbSourceLang" Classes="trLang"
                           SelectionChanged="OnSourceLangChanged" />
                 <Button Grid.Column="1" x:Name="BtnSwap" Classes="sctIconBtn" Margin="6,0"
@@ -270,16 +270,13 @@
                           SelectionChanged="OnTargetLangChanged" />
 
                 <Button Grid.Column="4" x:Name="BtnReTranslate" Classes="secondary" MinHeight="29" Padding="10,0"
-                        ToolTip.Tip="重新翻译（Ctrl+R）" Click="OnReTranslateClick">
+                        ToolTip.Tip="重新翻译（Ctrl+R / Ctrl+Enter）" Click="OnReTranslateClick">
                     <StackPanel Orientation="Horizontal" Spacing="5">
                         <Path x:Name="IconRefresh" Classes="sctIcon" Width="12.5" Height="12.5" />
-                        <TextBlock Text="重新翻译" FontSize="12.5" VerticalAlignment="Center" />
+                        <TextBlock x:Name="TxtReTranslateLabel" Text="重新翻译" FontSize="12.5" VerticalAlignment="Center" />
                     </StackPanel>
                 </Button>
-                <Button Grid.Column="5" x:Name="BtnTranslate" Classes="secondary" MinHeight="29" Padding="10,0" Margin="6,0,0,0"
-                        Content="翻译" FontSize="12.5" IsVisible="False"
-                        ToolTip.Tip="翻译已编辑的原文（Ctrl+Enter）" Click="OnTranslateClick" />
-                <Button Grid.Column="6" x:Name="BtnCopy" Classes="primary" MinHeight="29" Padding="12,0" Margin="6,0,0,0"
+                <Button Grid.Column="5" x:Name="BtnCopy" Classes="primary" MinHeight="29" Padding="12,0" Margin="6,0,0,0"
                         Content="复制双语" FontSize="12.5"
                         ToolTip.Tip="复制译文或双语内容（Ctrl+Shift+C）" Click="OnCopyClick" />
             </Grid>
@@ -483,12 +480,16 @@
                         </Grid>
                     </Grid>
 
-                    <!-- ④ 合并 + 双语 开：按自然段成对双语卡片 -->
+                    <!-- ④ 合并 + 双语 开：按自然段成对双语卡片（宽屏限制 860px 舒适阅读行宽） -->
                     <ScrollViewer x:Name="MergedBilingualScroll"
                                   HorizontalScrollBarVisibility="Disabled"
                                   VerticalScrollBarVisibility="Auto"
                                   IsVisible="False">
-                        <StackPanel x:Name="MergedBilingualHost" Margin="14,12,16,14" Spacing="10" />
+                        <StackPanel x:Name="MergedBilingualHost"
+                                    Margin="14,12,16,14"
+                                    Spacing="10"
+                                    MaxWidth="860"
+                                    HorizontalAlignment="Stretch" />
                     </ScrollViewer>
 
                     <!-- 加载态骨架屏 -->

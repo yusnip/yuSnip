@@ -180,8 +180,117 @@ public sealed class LocalMtProWorker : IDisposable
         }
     }
 
+    /// <summary>单段超长文本真 SSE 流式输出（llama-server stream: true，逐字推送 delta）。</summary>
+    public async Task<TextTranslationResult> TranslateTextStreamAsync(
+        string text, string sourceLang, string targetLang, int idleMinutes,
+        Action<string> onDelta, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return TextTranslationResult.Ok(string.Empty);
+        if (!IsModelAvailable)
+            return TextTranslationResult.Fail("MODEL_NOT_INSTALLED", "尚未下载本地高精翻译包（混元 Hy-MT3）");
+
+        UpdateIdleMinutes(idleMinutes);
+        EnterRequest();
+        try
+        {
+            int port = await EnsureStartedAsync(ct).ConfigureAwait(false);
+            string tgtName = MapLangNameZh(targetLang);
+            string prompt = $"将以下文本准确翻译为{tgtName}，注意只需要输出翻译后的结果，不要额外解释：\n\n{text}";
+            int maxTokens = Math.Clamp((int)(text.Length * 1.8) + 64, 128, 2048);
+
+            byte[] body;
+            using (var ms = new MemoryStream())
+            {
+                using (var w = new Utf8JsonWriter(ms))
+                {
+                    w.WriteStartObject();
+                    w.WriteStartArray("messages");
+                    w.WriteStartObject();
+                    w.WriteString("role", "user");
+                    w.WriteString("content", prompt);
+                    w.WriteEndObject();
+                    w.WriteEndArray();
+                    w.WriteNumber("temperature", 0.0);
+                    w.WriteNumber("max_tokens", maxTokens);
+                    w.WriteNumber("repeat_penalty", 1.05);
+                    w.WriteBoolean("cache_prompt", false);
+                    w.WriteBoolean("stream", true);
+                    w.WriteEndObject();
+                }
+                body = ms.ToArray();
+            }
+
+            const int maxAttempts = 12;
+            for (int attempt = 1; attempt <= maxAttempts; attempt++)
+            {
+                using var req = new HttpRequestMessage(HttpMethod.Post, $"http://127.0.0.1:{port}/v1/chat/completions")
+                {
+                    Content = new ByteArrayContent(body),
+                };
+                req.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/json");
+
+                using var resp = await LocalHttp.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+                if (resp.StatusCode == HttpStatusCode.ServiceUnavailable && attempt < maxAttempts)
+                {
+                    if (attempt == 1)
+                        AppLogger.Warn($"[本地翻译·混元] SSE 收到 HTTP 503，等待子进程就绪后重试 端口={port}");
+                    await Task.Delay(Math.Min(150 * attempt, 500), ct).ConfigureAwait(false);
+                    continue;
+                }
+                if (!resp.IsSuccessStatusCode)
+                    return TextTranslationResult.Fail("LOCAL_MT_ERROR", $"HTTP {(int)resp.StatusCode}");
+
+                var sb = new StringBuilder();
+                using var stream = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+                using var reader = new StreamReader(stream, Encoding.UTF8);
+                while (true)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    string? line = await reader.ReadLineAsync(ct).ConfigureAwait(false);
+                    if (line == null) break;
+                    if (!line.StartsWith("data:", StringComparison.Ordinal)) continue;
+                    string payload = line.AsSpan(5).Trim().ToString();
+                    if (payload.Length == 0 || string.Equals(payload, "[DONE]", StringComparison.Ordinal)) break;
+
+                    try
+                    {
+                        using var doc = JsonDocument.Parse(payload);
+                        if (!doc.RootElement.TryGetProperty("choices", out var choices) || choices.GetArrayLength() == 0)
+                            continue;
+                        var first = choices[0];
+                        if (first.TryGetProperty("delta", out var delta) && delta.TryGetProperty("content", out var cElem))
+                        {
+                            string? piece = cElem.GetString();
+                            if (!string.IsNullOrEmpty(piece))
+                            {
+                                sb.Append(piece);
+                                onDelta(piece);
+                            }
+                        }
+                    }
+                    catch { }
+                }
+
+                return TextTranslationResult.Ok(sb.ToString().Trim(), sourceLang);
+            }
+
+            return TextTranslationResult.Fail("LOCAL_MT_ERROR", "HTTP 503");
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[本地翻译·混元] SSE 流式翻译异常：{ex.Message}");
+            return TextTranslationResult.Fail("LOCAL_MT_ERROR", ex.Message);
+        }
+        finally
+        {
+            ExitRequest();
+        }
+    }
+
     public async Task<TextSegmentsTranslationResult> TranslateBatchAsync(
-        IReadOnlyList<string> segments, string sourceLang, string targetLang, int idleMinutes, CancellationToken ct = default)
+        IReadOnlyList<string> segments, string sourceLang, string targetLang, int idleMinutes, CancellationToken ct = default,
+        Action<int, string>? onUnitCompleted = null)
     {
         if (segments.Count == 0)
             return new() { Success = true, Translations = Array.Empty<string>() };
@@ -195,21 +304,34 @@ public sealed class LocalMtProWorker : IDisposable
             int port = await EnsureStartedAsync(ct).ConfigureAwait(false);
             string tgtName = MapLangNameZh(targetLang);
 
-            if (segments.Count < 8 && !segments.Any(s => s.Length > 180))
+            if (segments.Count < 8 && !segments.Any(s => s.Length > 45))
             {
                 var single = await TranslateChunkWithFallbackAsync(port, segments, tgtName, ct).ConfigureAwait(false);
+                if (single.Success && onUnitCompleted != null)
+                {
+                    for (int k = 0; k < single.Translations.Count; k++)
+                        onUnitCompleted(k, single.Translations[k]);
+                }
                 return single;
             }
 
-            if (segments.Any(s => s.Length > 180))
+            // 含中长句/印刷行（>45字）时：按 4 槽并发逐条翻译，彻底避免半截断句进 batchPrompt 触发递归二分风暴
+            if (segments.Any(s => s.Length > 45))
             {
+                var paraOut = new string[segments.Count];
                 using var sem = new SemaphoreSlim(ParallelSlots, ParallelSlots);
-                var paraTasks = segments.Select(async seg =>
+                var paraTasks = segments.Select(async (seg, idx) =>
                 {
                     await sem.WaitAsync(ct).ConfigureAwait(false);
                     try
                     {
-                        return await TranslateChunkWithFallbackAsync(port, new[] { seg }, tgtName, ct).ConfigureAwait(false);
+                        var r = await TranslateChunkWithFallbackAsync(port, new[] { seg }, tgtName, ct).ConfigureAwait(false);
+                        if (r.Success && r.Translations.Count > 0)
+                        {
+                            paraOut[idx] = r.Translations[0];
+                            onUnitCompleted?.Invoke(idx, r.Translations[0]);
+                        }
+                        return r;
                     }
                     finally
                     {
@@ -218,26 +340,52 @@ public sealed class LocalMtProWorker : IDisposable
                 }).ToArray();
                 var paraResults = await Task.WhenAll(paraTasks).ConfigureAwait(false);
 
-                var paraMerged = new List<string>(segments.Count);
                 foreach (var r in paraResults)
                 {
                     if (!r.Success) return r;
-                    paraMerged.AddRange(r.Translations);
                 }
-                return new() { Success = true, Translations = paraMerged };
+                return new() { Success = true, Translations = paraOut };
             }
 
-            // 并行拆分为最多 4 块，吃满 llama-server -np 4 连续批处理（47 条 UI 仅 ~2.3s）
-            int chunkCount = Math.Min(ParallelSlots, segments.Count);
-            var chunks = SplitBalanced(segments, chunkCount);
-            var tasks = chunks.Select(ch => TranslateChunkWithFallbackAsync(port, ch, tgtName, ct)).ToArray();
+            // 短条目（UI 标签）：按每批 4–6 条拆小批，吃满 llama-server -np 4 连续批处理，每批完即回调
+            var indexedSlices = new List<(int Start, IReadOnlyList<string> Items)>();
+            int batchSize = Math.Clamp((segments.Count + ParallelSlots - 1) / ParallelSlots, 4, 6);
+            for (int pos = 0; pos < segments.Count; pos += batchSize)
+            {
+                int sz = Math.Min(batchSize, segments.Count - pos);
+                var ch = new List<string>(sz);
+                for (int j = 0; j < sz; j++) ch.Add(segments[pos + j]);
+                indexedSlices.Add((pos, ch));
+            }
+
+            var merged = new string[segments.Count];
+            using var gate = new SemaphoreSlim(ParallelSlots, ParallelSlots);
+            var tasks = indexedSlices.Select(async slice =>
+            {
+                await gate.WaitAsync(ct).ConfigureAwait(false);
+                try
+                {
+                    var r = await TranslateChunkWithFallbackAsync(port, slice.Items, tgtName, ct).ConfigureAwait(false);
+                    if (r.Success)
+                    {
+                        for (int k = 0; k < r.Translations.Count; k++)
+                        {
+                            merged[slice.Start + k] = r.Translations[k];
+                            onUnitCompleted?.Invoke(slice.Start + k, r.Translations[k]);
+                        }
+                    }
+                    return r;
+                }
+                finally
+                {
+                    gate.Release();
+                }
+            }).ToArray();
             var results = await Task.WhenAll(tasks).ConfigureAwait(false);
 
-            var merged = new List<string>(segments.Count);
             foreach (var r in results)
             {
                 if (!r.Success) return r;
-                merged.AddRange(r.Translations);
             }
             return new() { Success = true, Translations = merged };
         }
@@ -263,7 +411,7 @@ public sealed class LocalMtProWorker : IDisposable
         if (chunk.Count == 1)
         {
             string prompt = $"将以下文本准确翻译为{tgtName}，注意只需要输出翻译后的结果，不要额外解释：\n\n{chunk[0]}";
-            int maxTok = Math.Clamp((int)(chunk[0].Length * 1.8) + 64, 96, 2048);
+            int maxTok = Math.Clamp((int)(chunk[0].Length * 1.5) + 48, 64, 1536);
             var (ok, content, err) = await SendChatAsync(port, prompt, maxTok, stop: null, ct).ConfigureAwait(false);
             if (!ok) return TextSegmentsTranslationResult.Fail("LOCAL_MT_ERROR", err ?? "本地推理失败");
             string clean = content.Replace("\r", "").Trim();
@@ -295,7 +443,7 @@ public sealed class LocalMtProWorker : IDisposable
             $"请将以下每行文本逐行准确翻译为{tgtName}，严格保持相同行数（共 {chunk.Count} 行），" +
             $"每行只输出译文，译文结束后另起一行输出 {Sentinel}，不要额外解释：\n\n" +
             joined + $"\n{Sentinel}";
-        int estMaxTokens = Math.Clamp((int)(joined.Length * 1.5) + chunk.Count * 8 + 64, 256, 1600);
+        int estMaxTokens = Math.Clamp((int)(joined.Length * 1.4) + chunk.Count * 8 + 48, 160, 768);
 
         var (bOk, bContent, bErr) = await SendChatAsync(port, batchPrompt, estMaxTokens, new[] { Sentinel }, ct).ConfigureAwait(false);
         if (!bOk) return TextSegmentsTranslationResult.Fail("LOCAL_MT_ERROR", bErr ?? "本地批量推理失败");

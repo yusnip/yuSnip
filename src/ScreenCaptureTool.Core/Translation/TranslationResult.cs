@@ -4,6 +4,9 @@ using System;
 
 namespace ScreenCaptureTool.Core.Translation;
 
+/// <summary>单次翻译产生的语义单元（句子或独立标签），携带所属段落索引与覆盖的 OCR 框索引。</summary>
+public sealed record TranslatedUnit(string Source, string Target, int ParagraphIndex, int[] BoxIndices);
+
 /// <summary>
 /// 一次翻译的完整结果。极简浮窗与编辑主窗口共享同一份实例，
 /// 避免两窗口各自持有一份数据导致升级时译文对不上。
@@ -17,6 +20,61 @@ public sealed class TranslationResult
     public string TargetText { get; set; } = string.Empty;
     /// <summary>本次翻译响应自带的对应范围，浮窗升级时原样复用，开关联动不请求翻译。</summary>
     public System.Collections.Generic.IReadOnlyList<TranslationTextPair> Pairs { get; set; } = System.Array.Empty<TranslationTextPair>();
+
+    /// <summary>已译好的语义单元列表（迷你窗 → 编辑窗 0ms 共享，「分行/逐句 ↔ 合并」零重翻切换）。</summary>
+    public System.Collections.Generic.IReadOnlyList<TranslatedUnit> Units { get; set; } = System.Array.Empty<TranslatedUnit>();
+
+    /// <summary>按 ParagraphIndex 将语义单元聚合为自然段（纯内存 O(n) 操作，零模型调用）。</summary>
+    public static System.Collections.Generic.List<(string Source, string Target, int[] BoxIndices)> GroupUnitsIntoParagraphs(
+        System.Collections.Generic.IReadOnlyList<TranslatedUnit> units)
+    {
+        var result = new System.Collections.Generic.List<(string, string, int[])>();
+        if (units == null || units.Count == 0) return result;
+
+        int i = 0;
+        while (i < units.Count)
+        {
+            int pIdx = units[i].ParagraphIndex;
+            var srcSb = new System.Text.StringBuilder();
+            var tgtSb = new System.Text.StringBuilder();
+            var boxes = new System.Collections.Generic.List<int>();
+
+            while (i < units.Count && units[i].ParagraphIndex == pIdx)
+            {
+                var u = units[i++];
+                AppendSmart(srcSb, u.Source);
+                if (!string.IsNullOrWhiteSpace(u.Target))
+                    AppendSmart(tgtSb, u.Target);
+                if (u.BoxIndices is { Length: > 0 })
+                {
+                    foreach (int b in u.BoxIndices)
+                        if (!boxes.Contains(b)) boxes.Add(b);
+                }
+            }
+            boxes.Sort();
+            result.Add((srcSb.ToString(), tgtSb.ToString(), boxes.ToArray()));
+        }
+        return result;
+    }
+
+    private static void AppendSmart(System.Text.StringBuilder sb, string part)
+    {
+        string trimmed = (part ?? string.Empty).Trim();
+        if (trimmed.Length == 0) return;
+        if (sb.Length == 0) { sb.Append(trimmed); return; }
+        char last = sb[^1];
+        char first = trimmed[0];
+        bool cjkSide = IsCjkOrPunct(last) || IsCjkOrPunct(first);
+        if (!cjkSide && last != ' ')
+            sb.Append(' ');
+        sb.Append(trimmed);
+    }
+
+    private static bool IsCjkOrPunct(char c) =>
+        (c >= '\u4E00' && c <= '\u9FFF') ||
+        (c >= '\u3000' && c <= '\u303F') ||
+        (c >= '\uFF00' && c <= '\uFFEF') ||
+        c is '。' or '！' or '？' or '；' or '，' or '、' or '：' or '”' or '“' or '’' or '‘' or '）' or '（';
 
     /// <summary>截图翻译来源的原图 PNG 字节（可选，纯文本翻译时为 null）。</summary>
     public byte[]? SourceImagePng { get; set; }

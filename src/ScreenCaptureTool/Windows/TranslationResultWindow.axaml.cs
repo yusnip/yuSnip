@@ -39,7 +39,7 @@ public partial class TranslationResultWindow : Window
     private const double MinZoom = 0.15;
     private const double MaxZoom = 3.0;
 
-    private readonly record struct AlignedLine(string Source, string Target, int OcrBoxIndex);
+    private readonly record struct AlignedLine(string Source, string Target, int[] OcrBoxIndices, int ParagraphIndex);
 
     private AppSettings _settings = new();
     private TranslationConfig _config = new();
@@ -57,6 +57,8 @@ public partial class TranslationResultWindow : Window
     private List<OcrResultBox> _overlayBoxes = new();
     private bool _hasImage;
     private bool _imageOnTop;
+    private bool _isWideStrip;
+    private bool _isTallImage;
     private bool _showingTranslatedImage;
     private double _imgPixelW;
     private double _imgPixelH;
@@ -75,13 +77,18 @@ public partial class TranslationResultWindow : Window
     private List<string> _mergedSourceParas = new();
     private List<string> _mergedTargetParas = new();
     private List<OcrNaturalFlow.OcrParagraphGroup> _paragraphGroups = new();
+    private List<TranslatedUnit> _units = new();
     private bool _mergedSourceEdited;
     private IReadOnlyList<TranslationTextPair> _sentencePairs = Array.Empty<TranslationTextPair>();
     private List<AlignedLine> _alignedLines = new();
     private readonly List<Border> _biCards = new();
+    private readonly List<TextBlock> _biTargetBlocks = new();
     private readonly List<Border> _sepSrcRows = new();
     private readonly List<Border> _sepTgtRows = new();
+    private readonly List<TextBlock> _sepTargetBlocks = new();
     private readonly List<Border> _mergedParaCards = new();
+    private readonly List<SelectableTextBlock> _mergedParaTargetBlocks = new();
+    private readonly Dictionary<int, List<int>> _paraToUnitIndices = new();
 
     private CancellationTokenSource? _cts;
     private bool _loading;
@@ -131,6 +138,7 @@ public partial class TranslationResultWindow : Window
             if (_hasImage && Math.Abs(_imgScale - ComputeFitScale()) < 0.01)
                 FitImage();
         };
+        SizeChanged += (_, _) => UpdateResponsiveLayoutForWidth();
     }
 
     // ── 工厂方法 ──────────────────────────────────────────────
@@ -178,6 +186,40 @@ public partial class TranslationResultWindow : Window
         win.LoadSourceImageIfPresent();
 
         win._lineSourceText = result.SourceText ?? string.Empty;
+        win._sentencePairs = result.Pairs;
+
+        // 优先直接接管迷你窗已完成的一次性语义单元结果（0ms 秒开，绝不重翻！）
+        if (result.Units is { Count: > 0 })
+        {
+            win._units = result.Units.ToList();
+            win.SyncViewsFromUnits();
+
+            bool shouldDefaultMerged = win.HasDistinctMergedText
+                && win._overlayBoxes.Count >= 6
+                && win._overlayBoxes.Count >= win._mergedSourceParas.Count * 2
+                && win.ComputeAverageSourceLength() >= 35;
+
+            if (shouldDefaultMerged)
+            {
+                win._isMergedMode = true;
+                win._suppressModeSync = true;
+                win.RadModeMerged.IsChecked = true;
+                win.RadModeLines.IsChecked = false;
+                win._suppressModeSync = false;
+            }
+
+            win.SetMergedSourceTextQuiet(win._mergedSourceText);
+            win.TxtTarget.Text = win._mergedTargetText;
+            win.ApplyAdaptiveLayoutAndSize();
+            win.RebuildViews();
+            win.UpdateEmptyState();
+            win._skipAutoPreGenOnOpen = false;
+            win.SetStatus(result.ElapsedSeconds > 0
+                ? $"翻译完成 · {result.ElapsedSeconds:F1}s"
+                : "翻译完成");
+            return win;
+        }
+
         string rawTarget = result.TargetText ?? string.Empty;
         string[] srcLines = SplitLines(win._lineSourceText);
         string[] tgtLines = SplitLines(rawTarget);
@@ -185,14 +227,12 @@ public partial class TranslationResultWindow : Window
 
         if (!lineAligned && !string.IsNullOrEmpty(rawTarget))
         {
-            // 若浮窗把多行合并成了较少的段落，丢弃错位的行译文，避免右段左句对不上号
             win._lineTargetText = string.Empty;
             win._sentencePairs = Array.Empty<TranslationTextPair>();
         }
         else
         {
             win._lineTargetText = rawTarget;
-            win._sentencePairs = result.Pairs;
         }
 
         win.SyncLanguageCombos();
@@ -200,12 +240,12 @@ public partial class TranslationResultWindow : Window
         win.RebuildMergedSourceFromCurrent();
 
         // 长文章/多行段落自动以「合并」打开（如 Passage 2：28 物理行 → 5 自然段）
-        bool shouldDefaultMerged = win.HasDistinctMergedText
+        bool fallbackDefaultMerged = win.HasDistinctMergedText
             && win._overlayBoxes.Count >= 6
             && win._overlayBoxes.Count >= win._mergedSourceParas.Count * 2
             && win.ComputeAverageSourceLength() >= 35;
 
-        if (shouldDefaultMerged)
+        if (fallbackDefaultMerged)
         {
             win._isMergedMode = true;
             win._suppressModeSync = true;
@@ -221,10 +261,10 @@ public partial class TranslationResultWindow : Window
         win.RebuildViews();
         win.UpdateEmptyState();
 
-        if (shouldDefaultMerged || string.IsNullOrEmpty(win.ActiveTargetText))
+        if (fallbackDefaultMerged || string.IsNullOrEmpty(win.ActiveTargetText))
         {
             win._skipAutoPreGenOnOpen = true;
-            if (shouldDefaultMerged)
+            if (fallbackDefaultMerged)
                 win.SetStatus("正在合并段落并翻译…");
             _ = win.DoTranslateAsync();
         }
@@ -386,8 +426,11 @@ public partial class TranslationResultWindow : Window
         TglLinkage.IsVisible = _hasImage;
         HighlightOverlay.LinkageEnabled = CanUseLinkage && _isLinkage;
 
-        // 扁横条截图（宽高比 > 2.4 且高度 ≤ 220）自动切为「上图下文」，彻底消灭左右死白
-        _imageOnTop = _hasImage && _imgPixelW > _imgPixelH * 2.4 && _imgPixelH <= 220;
+        // 扁横条判据去 DPI 化（纯粹按宽高比）；超长竖图按适宽顶部对齐展示
+        double aspect = _imgPixelH > 0 ? _imgPixelW / _imgPixelH : 1.0;
+        _isWideStrip = _hasImage && aspect >= 2.2;
+        _isTallImage = _hasImage && aspect <= 0.4;
+        _imageOnTop = _isWideStrip || (_hasImage && Bounds.Width > 0 && Bounds.Width < 680);
 
         int lineCount = Math.Max(1, _alignedLines.Count);
         double avgSrcLen = ComputeAverageSourceLength();
@@ -412,7 +455,6 @@ public partial class TranslationResultWindow : Window
         }
         else
         {
-            double aspect = _imgPixelH > 0 ? _imgPixelW / _imgPixelH : 1.0;
             double imgColW = Math.Clamp(260 + Math.Min(_imgPixelW, 560) * 0.30, 290, 440);
             double txtColW = Math.Clamp(360 + Math.Min(avgSrcLen, 50) * 3.6 + (aspect < 0.9 ? 40 : 0), 380, 560);
             _imgPaneSize = Math.Round(imgColW);
@@ -466,13 +508,31 @@ public partial class TranslationResultWindow : Window
         }
     }
 
+    private void UpdateResponsiveLayoutForWidth()
+    {
+        if (!_hasImage || _isWideStrip) return;
+        double w = Bounds.Width;
+        if (w <= 0) return;
+
+        // 40px 滞回防抖：窄窗 < 680 折叠为上图下文，拉宽 >= 720 恢复左图右文
+        bool shouldTop = _imageOnTop ? w < 720 : w < 680;
+        if (shouldTop == _imageOnTop) return;
+
+        _imageOnTop = shouldTop;
+        _imgPaneSize = shouldTop ? Math.Clamp(Bounds.Height * 0.34, 140, 240) : Math.Clamp(w * 0.42, 260, 440);
+        ApplyBodyGridOrientation();
+        ApplySubPaneOrientations();
+        Dispatcher.UIThread.Post(FitImage, DispatcherPriority.Render);
+    }
+
     private void ApplySubPaneOrientations()
     {
+        double availW = TextContentHost.Bounds.Width > 0 ? TextContentHost.Bounds.Width : (Width - (_hasImage && !_imageOnTop ? _imgPaneSize : 0));
         double avgSrcLen = ComputeAverageSourceLength();
-        bool sepSideBySide = avgSrcLen < 32 || _imageOnTop || !_hasImage;
+        bool sepSideBySide = availW >= 460 && (avgSrcLen < 24 || _imageOnTop || !_hasImage);
         ApplySplitGrid(SeparatedLinesGrid, SepSrcPane, SepLinesDivider, SepTgtPane, sepSideBySide);
 
-        bool mergedSideBySide = _imageOnTop || !_hasImage;
+        bool mergedSideBySide = availW >= 620 || (_imageOnTop && availW >= 540) || (!_hasImage && availW >= 520);
         ApplySplitGrid(MergedSeparatedGrid, MergedSrcPane, MergedDivider, MergedTgtPane, mergedSideBySide);
     }
 
@@ -534,6 +594,65 @@ public partial class TranslationResultWindow : Window
 
     // ── 对齐行构建与视图渲染 ──────────────────────────────────
 
+    private void SyncViewsFromUnits()
+    {
+        _alignedLines.Clear();
+        _paragraphGroups.Clear();
+        _mergedSourceParas.Clear();
+        _mergedTargetParas.Clear();
+        _paraToUnitIndices.Clear();
+        _mergedSourceEdited = false;
+
+        if (_units.Count == 0)
+        {
+            _mergedSourceText = _lineSourceText;
+            _mergedTargetText = _lineTargetText;
+            return;
+        }
+
+        for (int i = 0; i < _units.Count; i++)
+        {
+            var u = _units[i];
+            _alignedLines.Add(new AlignedLine(u.Source, u.Target, u.BoxIndices ?? Array.Empty<int>(), u.ParagraphIndex));
+            if (!_paraToUnitIndices.TryGetValue(u.ParagraphIndex, out var list))
+            {
+                list = new List<int>();
+                _paraToUnitIndices[u.ParagraphIndex] = list;
+            }
+            list.Add(i);
+        }
+
+        var grouped = TranslationResult.GroupUnitsIntoParagraphs(_units);
+        foreach (var (src, tgt, boxes) in grouped)
+        {
+            _paragraphGroups.Add(new OcrNaturalFlow.OcrParagraphGroup(src, boxes));
+            _mergedSourceParas.Add(src);
+            _mergedTargetParas.Add(tgt);
+        }
+
+        _lineSourceText = string.Join("\n", _units.Select(u => u.Source));
+        _lineTargetText = string.Join("\n", _units.Select(u => u.Target));
+        _mergedSourceText = string.Join("\n\n", _mergedSourceParas);
+        _mergedTargetText = string.Join("\n\n", _mergedTargetParas);
+    }
+
+    private void RebuildUnitsFromOcrIfAvailable()
+    {
+        _units.Clear();
+        if (_overlayBoxes.Count > 0)
+        {
+            var sem = OcrNaturalFlow.BuildSemanticUnits(_overlayBoxes);
+            foreach (var u in sem)
+                _units.Add(new TranslatedUnit(u.Text, string.Empty, u.ParagraphIndex, u.BoxIndices));
+        }
+        else
+        {
+            var paras = SplitParagraphs(_lineSourceText);
+            for (int i = 0; i < paras.Length; i++)
+                _units.Add(new TranslatedUnit(paras[i], string.Empty, i, Array.Empty<int>()));
+        }
+    }
+
     private void RebuildMergedSourceFromCurrent()
     {
         if (_overlayBoxes.Count > 0)
@@ -574,6 +693,16 @@ public partial class TranslationResultWindow : Window
     private void RebuildAlignedLines()
     {
         _alignedLines.Clear();
+        if (_units.Count > 0)
+        {
+            for (int i = 0; i < _units.Count; i++)
+            {
+                var u = _units[i];
+                _alignedLines.Add(new AlignedLine(u.Source, u.Target, u.BoxIndices ?? Array.Empty<int>(), u.ParagraphIndex));
+            }
+            return;
+        }
+
         string[] srcLines = SplitLines(_lineSourceText);
         string[] tgtLines = SplitLines(_lineTargetText);
         bool matchOcr = _ocrLines != null && _ocrLines.Count > 0 && _ocrLines.Count == srcLines.Length;
@@ -581,7 +710,7 @@ public partial class TranslationResultWindow : Window
         if (srcLines.Length > 0 && srcLines.Length == tgtLines.Length)
         {
             for (int i = 0; i < srcLines.Length; i++)
-                _alignedLines.Add(new AlignedLine(srcLines[i], tgtLines[i], matchOcr ? i : -1));
+                _alignedLines.Add(new AlignedLine(srcLines[i], tgtLines[i], matchOcr ? new[] { i } : Array.Empty<int>(), i));
             return;
         }
 
@@ -596,7 +725,7 @@ public partial class TranslationResultWindow : Window
                 int boxIdx = -1;
                 if (_ocrLines != null && _ocrLines.Count > 0)
                     boxIdx = FindMatchingOcrBoxIndex(s);
-                _alignedLines.Add(new AlignedLine(s, t, boxIdx));
+                _alignedLines.Add(new AlignedLine(s, t, boxIdx >= 0 ? new[] { boxIdx } : Array.Empty<int>(), i));
             }
             if (_alignedLines.Count > 0) return;
         }
@@ -606,7 +735,7 @@ public partial class TranslationResultWindow : Window
         {
             string s = i < srcLines.Length ? srcLines[i] : string.Empty;
             string t = i < tgtLines.Length ? tgtLines[i] : string.Empty;
-            _alignedLines.Add(new AlignedLine(s, t, matchOcr && i < _ocrLines!.Count ? i : -1));
+            _alignedLines.Add(new AlignedLine(s, t, matchOcr && i < _ocrLines!.Count ? new[] { i } : Array.Empty<int>(), i));
         }
     }
 
@@ -646,15 +775,18 @@ public partial class TranslationResultWindow : Window
     private void RebuildViews()
     {
         _biCards.Clear();
+        _biTargetBlocks.Clear();
         _sepSrcRows.Clear();
         _sepTgtRows.Clear();
+        _sepTargetBlocks.Clear();
         _mergedParaCards.Clear();
+        _mergedParaTargetBlocks.Clear();
         BilingualGrid.Children.Clear();
         SepSrcList.Children.Clear();
         SepTgtList.Children.Clear();
         MergedBilingualHost.Children.Clear();
 
-        // ① 分行 + 双语 开（严格上原文 / 下译文）
+        // ① 分行/逐句 + 双语 开（严格上原文 / 下译文）
         for (int i = 0; i < _alignedLines.Count; i++)
         {
             int idx = i;
@@ -688,29 +820,34 @@ public partial class TranslationResultWindow : Window
             };
             WireLinkedItemEvents(card, idx, line);
             _biCards.Add(card);
+            _biTargetBlocks.Add(tgtTb);
             BilingualGrid.Children.Add(card);
         }
 
-        // ② 分行 + 双语 关（左原文 | 右译文，或长句上/下）
+        // ② 分行/逐句 + 双语 关（左原文 | 右译文，或长句上/下）
         for (int i = 0; i < _alignedLines.Count; i++)
         {
             int idx = i;
             var line = _alignedLines[i];
-            var srcRow = BuildSeparatedLineRow(idx, line.Source, isSource: true, line);
-            var tgtRow = BuildSeparatedLineRow(idx, string.IsNullOrEmpty(line.Target) ? "…" : line.Target, isSource: false, line);
+            var srcRow = BuildSeparatedLineRow(idx, line.Source, isSource: true, line, out _);
+            var tgtRow = BuildSeparatedLineRow(idx, string.IsNullOrEmpty(line.Target) ? "…" : line.Target, isSource: false, line, out var tgtTb);
             _sepSrcRows.Add(srcRow);
             _sepTgtRows.Add(tgtRow);
+            _sepTargetBlocks.Add(tgtTb);
             SepSrcList.Children.Add(srcRow);
             SepTgtList.Children.Add(tgtRow);
         }
 
         // ④ 合并 + 双语 开：按自然段成对阅读卡片（左侧引用竖线 + 舒适行高 + 单段复制 + 整段图文联动）
-        var pairs = AlignParagraphs(_mergedSourceText, _mergedTargetText);
+        var pairs = _units.Count > 0 && !_mergedSourceEdited
+            ? _mergedSourceParas.Select((s, idx) => (Source: s, Target: idx < _mergedTargetParas.Count ? _mergedTargetParas[idx] : string.Empty)).ToList()
+            : AlignParagraphs(_mergedSourceText, _mergedTargetText);
         int pTotal = pairs.Count;
         for (int i = 0; i < pTotal; i++)
         {
-            var pCard = BuildMergedParagraphCard(i, pTotal, pairs[i].Source, pairs[i].Target);
+            var pCard = BuildMergedParagraphCard(i, pTotal, pairs[i].Source, pairs[i].Target, out var paraTgtTb);
             _mergedParaCards.Add(pCard);
+            _mergedParaTargetBlocks.Add(paraTgtTb);
             MergedBilingualHost.Children.Add(pCard);
         }
 
@@ -774,7 +911,7 @@ public partial class TranslationResultWindow : Window
 
     private static string[] SplitParagraphs(string? text) => SplitParagraphsSmart(text, preferDoubleNewline: true);
 
-    private Border BuildMergedParagraphCard(int index, int totalCount, string src, string tgt)
+    private Border BuildMergedParagraphCard(int index, int totalCount, string src, string tgt, out SelectableTextBlock tgtTextBlock)
     {
         var stack = new StackPanel { Spacing = 8 };
 
@@ -835,6 +972,7 @@ public partial class TranslationResultWindow : Window
         };
         tgtTb.Bind(SelectableTextBlock.ForegroundProperty, this.GetResourceObservable("SctTextPrimaryBrush"));
         stack.Children.Add(tgtTb);
+        tgtTextBlock = tgtTb;
 
         var card = new Border
         {
@@ -886,11 +1024,12 @@ public partial class TranslationResultWindow : Window
             if (!_isMergedMode || !_isBilingual || !CanUseLinkage || !_isLinkage) return;
             _selectedIndex = _selectedIndex == paraIdx ? -1 : paraIdx;
             HighlightOverlay.SetSelectedIndices(_selectedIndex >= 0 ? boxIndices : null);
+            if (_selectedIndex >= 0) ScrollImageToBoxes(boxIndices);
             ApplyHighlightClasses();
         }, RoutingStrategies.Bubble, true);
     }
 
-    private Border BuildSeparatedLineRow(int idx, string text, bool isSource, AlignedLine line)
+    private Border BuildSeparatedLineRow(int idx, string text, bool isSource, AlignedLine line, out TextBlock bodyTextBlock)
     {
         var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("18,*") };
         var num = new TextBlock
@@ -914,6 +1053,7 @@ public partial class TranslationResultWindow : Window
         Grid.SetColumn(body, 1);
         grid.Children.Add(num);
         grid.Children.Add(body);
+        bodyTextBlock = body;
 
         var row = new Border
         {
@@ -946,7 +1086,7 @@ public partial class TranslationResultWindow : Window
         {
             _hoverIndex = lineIdx;
             if (CanUseLinkage && _isLinkage && !_isMergedMode)
-                HighlightOverlay.SetHoverIndices(line.OcrBoxIndex >= 0 ? new[] { line.OcrBoxIndex } : null);
+                HighlightOverlay.SetHoverIndices(line.OcrBoxIndices.Length > 0 ? line.OcrBoxIndices : null);
             ApplyHighlightClasses();
         };
         item.PointerExited += (_, _) =>
@@ -963,9 +1103,61 @@ public partial class TranslationResultWindow : Window
             if (!e.GetCurrentPoint(item).Properties.IsLeftButtonPressed) return;
             _selectedIndex = _selectedIndex == lineIdx ? -1 : lineIdx;
             if (CanUseLinkage && _isLinkage && !_isMergedMode)
-                HighlightOverlay.SetSelectedIndices(_selectedIndex >= 0 && line.OcrBoxIndex >= 0 ? new[] { line.OcrBoxIndex } : null);
+            {
+                if (_selectedIndex >= 0 && line.OcrBoxIndices.Length > 0)
+                {
+                    HighlightOverlay.SetSelectedIndices(line.OcrBoxIndices);
+                    ScrollImageToBoxes(line.OcrBoxIndices);
+                }
+                else
+                {
+                    HighlightOverlay.SetSelectedIndices(null);
+                }
+            }
             ApplyHighlightClasses();
         };
+    }
+
+    private void ScrollImageToBoxes(int[] boxIndices)
+    {
+        if (!_hasImage || boxIndices == null || boxIndices.Length == 0 || _overlayBoxes.Count == 0) return;
+        double minX = double.MaxValue, minY = double.MaxValue, maxX = double.MinValue, maxY = double.MinValue;
+        bool any = false;
+        foreach (int bIdx in boxIndices)
+        {
+            if (bIdx < 0 || bIdx >= _overlayBoxes.Count) continue;
+            var b = _overlayBoxes[bIdx].Bounds;
+            minX = Math.Min(minX, b.Left);
+            minY = Math.Min(minY, b.Top);
+            maxX = Math.Max(maxX, b.Right);
+            maxY = Math.Max(maxY, b.Bottom);
+            any = true;
+        }
+        if (!any) return;
+
+        double scale = _imgScale > 0 ? _imgScale : 1.0;
+        double vpW = ImgScroll.Viewport.Width;
+        double vpH = ImgScroll.Viewport.Height;
+        if (vpW <= 10 || vpH <= 10) return;
+
+        double rTop = minY * scale;
+        double rBot = maxY * scale;
+        double rLeft = minX * scale;
+        double rRight = maxX * scale;
+        double curY = ImgScroll.Offset.Y;
+        double curX = ImgScroll.Offset.X;
+
+        double targetY = curY;
+        if (rTop < curY + 12 || rBot > curY + vpH - 12)
+            targetY = Math.Max(0, (rTop + rBot) * 0.5 - vpH * 0.5);
+
+        double targetX = curX;
+        if (rLeft < curX + 12 || rRight > curX + vpW - 12)
+            targetX = Math.Max(0, (rLeft + rRight) * 0.5 - vpW * 0.5);
+
+        double maxOffX = Math.Max(0, ImgScroll.Extent.Width - vpW);
+        double maxOffY = Math.Max(0, ImgScroll.Extent.Height - vpH);
+        ImgScroll.Offset = new Vector(Math.Clamp(targetX, 0, maxOffX), Math.Clamp(targetY, 0, maxOffY));
     }
 
     private void ApplyHighlightClasses()
@@ -1007,8 +1199,8 @@ public partial class TranslationResultWindow : Window
             ApplyHighlightClasses();
             return;
         }
-        _hoverIndex = boxIdx >= 0 ? _alignedLines.FindIndex(l => l.OcrBoxIndex == boxIdx) : -1;
-        HighlightOverlay.SetHoverIndices(_hoverIndex >= 0 ? new[] { boxIdx } : null);
+        _hoverIndex = boxIdx >= 0 ? _alignedLines.FindIndex(l => Array.IndexOf(l.OcrBoxIndices, boxIdx) >= 0) : -1;
+        HighlightOverlay.SetHoverIndices(_hoverIndex >= 0 ? _alignedLines[_hoverIndex].OcrBoxIndices : null);
         ApplyHighlightClasses();
     }
 
@@ -1025,10 +1217,10 @@ public partial class TranslationResultWindow : Window
             ScrollLineIntoView(pIdx);
             return;
         }
-        int lineIdx = _alignedLines.FindIndex(l => l.OcrBoxIndex == boxIdx);
+        int lineIdx = _alignedLines.FindIndex(l => Array.IndexOf(l.OcrBoxIndices, boxIdx) >= 0);
         if (lineIdx < 0) return;
         _selectedIndex = lineIdx;
-        HighlightOverlay.SetSelectedIndices(new[] { boxIdx });
+        HighlightOverlay.SetSelectedIndices(_alignedLines[lineIdx].OcrBoxIndices);
         ApplyHighlightClasses();
         ScrollLineIntoView(lineIdx);
     }
@@ -1063,13 +1255,14 @@ public partial class TranslationResultWindow : Window
     private void OnTextContentHostSizeChanged(object? sender, SizeChangedEventArgs e)
     {
         UpdateBilingualColumns();
+        ApplySubPaneOrientations();
     }
 
     private void UpdateVisibleTextView()
     {
         string activeSrc = ActiveSourceText;
         bool empty = string.IsNullOrWhiteSpace(activeSrc);
-        bool showSkeleton = _loading && !empty;
+        bool showSkeleton = _loading && !empty && !HasAnyVisibleTranslation();
 
         EmptyPanel.IsVisible = empty;
         SkeletonPanel.IsVisible = showSkeleton;
@@ -1078,10 +1271,13 @@ public partial class TranslationResultWindow : Window
         MergedSeparatedGrid.IsVisible = !empty && !showSkeleton && _isMergedMode && !_isBilingual;
         MergedBilingualScroll.IsVisible = !empty && !showSkeleton && _isMergedMode && _isBilingual;
 
-        // 仅在合并编辑态显示「翻译」按钮，保持顶栏克制
-        BtnTranslate.IsVisible = _isMergedMode && !_isBilingual;
-        BtnTranslate.IsEnabled = !empty && !_loading && activeSrc.Length <= MaxInputChars;
         BtnReTranslate.IsEnabled = !empty && !_loading && activeSrc.Length <= MaxInputChars;
+    }
+
+    private bool HasAnyVisibleTranslation()
+    {
+        if (_units.Any(u => !string.IsNullOrWhiteSpace(u.Target))) return true;
+        return !string.IsNullOrWhiteSpace(ActiveTargetText);
     }
 
     private void UpdateEmptyState() => UpdateVisibleTextView();
@@ -1237,6 +1433,38 @@ public partial class TranslationResultWindow : Window
         return _imgTranslateTask;
     }
 
+    private Dictionary<string, string>? BuildPrecomputedTranslationCache()
+    {
+        if (_units.Count == 0 && _mergedSourceParas.Count == 0) return null;
+        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var u in _units)
+        {
+            if (!string.IsNullOrWhiteSpace(u.Source) && !string.IsNullOrWhiteSpace(u.Target))
+                map[u.Source.Trim()] = u.Target.Trim();
+        }
+        for (int i = 0; i < Math.Min(_mergedSourceParas.Count, _mergedTargetParas.Count); i++)
+        {
+            string s = _mergedSourceParas[i];
+            string t = _mergedTargetParas[i];
+            if (!string.IsNullOrWhiteSpace(s) && !string.IsNullOrWhiteSpace(t))
+                map[s.Trim()] = t.Trim();
+        }
+        return map.Count > 0 ? map : null;
+    }
+
+    private List<PrecomputedImageParagraph>? BuildPrecomputedImageParagraphs()
+    {
+        if (_units.Count == 0) return null;
+        var grouped = TranslationResult.GroupUnitsIntoParagraphs(_units);
+        var list = new List<PrecomputedImageParagraph>(grouped.Count);
+        foreach (var (src, tgt, boxes) in grouped)
+        {
+            if (!string.IsNullOrWhiteSpace(tgt) && boxes is { Length: > 0 })
+                list.Add(new PrecomputedImageParagraph(src, tgt, boxes));
+        }
+        return list.Count > 0 ? list : null;
+    }
+
     private async Task RunTranslateImageInternalAsync(
         TranslationConfig activeCfg,
         byte[] png,
@@ -1246,8 +1474,10 @@ public partial class TranslationResultWindow : Window
     {
         try
         {
+            var cachedTranslations = BuildPrecomputedTranslationCache();
+            var cachedParagraphs = BuildPrecomputedImageParagraphs();
             var res = await TranslationFlow.TranslateImageAsync(
-                new TranslationService(activeCfg), png, null, null, ct, precomputedOcr);
+                new TranslationService(activeCfg), png, null, null, ct, precomputedOcr, cachedTranslations, cachedParagraphs);
             if (ct.IsCancellationRequested || !ReferenceEquals(localCts, _imgTranslateCts)) return;
 
             if (res.Success && res.ImageBytes is { Length: > 0 } bytes)
@@ -1323,10 +1553,19 @@ public partial class TranslationResultWindow : Window
         double vw = ImgCanvasHost.Bounds.Width > 32 ? ImgCanvasHost.Bounds.Width - 28 : (_imageOnTop ? Width - 40 : _imgPaneSize - 28);
         double vh = ImgCanvasHost.Bounds.Height > 32 ? ImgCanvasHost.Bounds.Height - 28 : (_imageOnTop ? _imgPaneSize - 64 : Height - 160);
         if (vw <= 10 || vh <= 10) return 1.0;
-        return Math.Clamp(Math.Min(vw / _imgPixelW, vh / _imgPixelH), MinZoom, MaxZoom);
+
+        // 超长竖图按适宽顶部对齐展示，普通图适应整图；自动适应上限锁定 1.0（只缩小不模糊放大）
+        double fit = _isTallImage
+            ? vw / _imgPixelW
+            : Math.Min(vw / _imgPixelW, vh / _imgPixelH);
+        return Math.Clamp(Math.Min(fit, 1.0), MinZoom, 1.0);
     }
 
-    private void FitImage() => ApplyImageScale(ComputeFitScale());
+    private void FitImage()
+    {
+        ImgContainer.VerticalAlignment = _isTallImage ? VerticalAlignment.Top : VerticalAlignment.Center;
+        ApplyImageScale(ComputeFitScale());
+    }
 
     private void ApplyImageScale(double scale)
     {
@@ -1440,13 +1679,14 @@ public partial class TranslationResultWindow : Window
         {
             SetMergedSourceTextQuiet(_mergedSourceText);
             TxtTarget.Text = _mergedTargetText;
-            if (HasDistinctMergedText && string.IsNullOrEmpty(_mergedTargetText) && !string.IsNullOrWhiteSpace(_mergedSourceText))
+            // 有语义单元缓存时 0ms 瞬切，绝不重翻！
+            if (_units.Count == 0 && HasDistinctMergedText && string.IsNullOrEmpty(_mergedTargetText) && !string.IsNullOrWhiteSpace(_mergedSourceText))
             {
                 SetStatus("正在合并段落并翻译…");
                 _ = DoTranslateAsync();
             }
         }
-        else if (string.IsNullOrEmpty(_lineTargetText) && !string.IsNullOrWhiteSpace(_lineSourceText))
+        else if (_units.Count == 0 && string.IsNullOrEmpty(_lineTargetText) && !string.IsNullOrWhiteSpace(_lineSourceText))
         {
             _ = DoTranslateAsync();
         }
@@ -1639,6 +1879,7 @@ public partial class TranslationResultWindow : Window
         }
         _currentSourceLang = newSource;
         _currentTargetLang = newTarget;
+        _units.Clear();
         InvalidateTranslatedImageCache();
         SyncLanguageCombos();
 
@@ -1695,6 +1936,49 @@ public partial class TranslationResultWindow : Window
 
     private Task DoTranslateAsync() => TranslateAsync(new TranslationService(_config));
 
+    private void UpdateUnitTranslationInPlace(int unitIdx, string targetText)
+    {
+        if (unitIdx < 0 || unitIdx >= _units.Count) return;
+        _units[unitIdx] = _units[unitIdx] with { Target = targetText };
+        string display = string.IsNullOrEmpty(targetText) ? "…" : targetText;
+
+        if (unitIdx < _biTargetBlocks.Count)
+            _biTargetBlocks[unitIdx].Text = display;
+        if (unitIdx < _sepTargetBlocks.Count)
+            _sepTargetBlocks[unitIdx].Text = display;
+        if (unitIdx < _alignedLines.Count)
+            _alignedLines[unitIdx] = _alignedLines[unitIdx] with { Target = targetText };
+
+        int pIdx = _units[unitIdx].ParagraphIndex;
+        if (_paraToUnitIndices.TryGetValue(pIdx, out var members))
+        {
+            var sb = new System.Text.StringBuilder();
+            foreach (int m in members)
+            {
+                string t = _units[m].Target;
+                if (string.IsNullOrWhiteSpace(t)) continue;
+                if (sb.Length > 0 && !IsCjkEnd(sb[^1]) && !IsCjkEnd(t[0]))
+                    sb.Append(' ');
+                sb.Append(t.Trim());
+            }
+            string mergedPara = sb.ToString();
+            // 段落索引在 _paraToUnitIndices 按插入序与 _mergedParaTargetBlocks 一一对应
+            int visualParaIdx = 0;
+            foreach (var key in _paraToUnitIndices.Keys)
+            {
+                if (key == pIdx) break;
+                visualParaIdx++;
+            }
+            if (visualParaIdx < _mergedParaTargetBlocks.Count)
+                _mergedParaTargetBlocks[visualParaIdx].Text = string.IsNullOrEmpty(mergedPara) ? "…" : mergedPara;
+            if (visualParaIdx < _mergedTargetParas.Count)
+                _mergedTargetParas[visualParaIdx] = mergedPara;
+        }
+    }
+
+    private static bool IsCjkEnd(char c) =>
+        (c >= '\u4E00' && c <= '\u9FFF') || c is '。' or '！' or '？' or '；' or '，' or '”' or '’' or '）';
+
     internal async Task TranslateAsync(TranslationService translator)
     {
         bool forMerged = _isMergedMode;
@@ -1722,6 +2006,7 @@ public partial class TranslationResultWindow : Window
         string sourceLang = _currentSourceLang;
         string targetLang = _currentTargetLang;
 
+        TxtReTranslateLabel.Text = "重新翻译";
         SetLoading(true);
         var sw = Stopwatch.StartNew();
 
@@ -1748,104 +2033,145 @@ public partial class TranslationResultWindow : Window
             string effSrc = sourceLang == TranslationLanguage.Auto ? detSrc : sourceLang;
             string effTgt = sourceLang == TranslationLanguage.Auto ? detTgt : targetLang;
 
-            bool success = false;
-            string? translated = null;
-            string? detectedLang = null;
-            string? errMessage = null;
-            IReadOnlyList<TranslationTextPair> pairs = Array.Empty<TranslationTextPair>();
-            List<string>? segTranslations = null;
+            // 单次语义单元流式翻译：无论当前在「分行/逐句」还是「合并」，一次翻完、局部 O(1) 就地更新！
+            if (!_mergedSourceEdited)
+            {
+                if (_units.Count == 0)
+                    RebuildUnitsFromOcrIfAvailable();
 
-            if (forMerged && _mergedSourceParas.Count >= 2 && !_mergedSourceEdited)
-            {
-                var segRes = await translator.TranslateSegmentsAsync(_mergedSourceParas, effSrc, effTgt, ct).ConfigureAwait(false);
-                success = segRes.Success && segRes.Translations.Count == _mergedSourceParas.Count;
-                if (success)
+                if (_units.Count >= 1)
                 {
-                    segTranslations = segRes.Translations.ToList();
-                    translated = string.Join("\n\n", segTranslations);
-                    detectedLang = effSrc;
-                }
-                else
-                {
-                    errMessage = segRes.ErrorMessage ?? "分段翻译条数不匹配";
-                }
-            }
-            else if (!forMerged)
-            {
-                string[] srcLines = SplitLines(text);
-                if (srcLines.Length >= 2)
-                {
-                    var segRes = await translator.TranslateSegmentsAsync(srcLines, effSrc, effTgt, ct).ConfigureAwait(false);
-                    success = segRes.Success && segRes.Translations.Count == srcLines.Length;
-                    if (success)
+                    var unitSources = _units.Select(u => u.Source).ToArray();
+                    // 单段超长纯文本且为混元 Hy-MT3 → 真 SSE 逐字流式吐字
+                    if (_units.Count == 1 && unitSources[0].Length > 260
+                        && _config.Provider == TranslationProvider.Local
+                        && _config.LocalTier == LocalMtTier.Pro
+                        && LocalMtProWorker.Instance.IsModelAvailable)
                     {
-                        segTranslations = segRes.Translations.ToList();
-                        translated = string.Join("\n", segTranslations);
-                        detectedLang = effSrc;
+                        await Dispatcher.UIThread.InvokeAsync(() =>
+                        {
+                            if (ct.IsCancellationRequested) return;
+                            SyncViewsFromUnits();
+                            RebuildViews();
+                            _loading = true;
+                            SkeletonPanel.IsVisible = false;
+                            UpdateVisibleTextView();
+                        });
+
+                        var sseBuf = new System.Text.StringBuilder();
+                        int sseQueued = 0;
+                        var sseRes = await LocalMtProWorker.Instance.TranslateTextStreamAsync(
+                            unitSources[0], effSrc, effTgt, _config.LocalIdleUnloadMinutes, delta =>
+                            {
+                                sseBuf.Append(delta);
+                                if (Interlocked.Exchange(ref sseQueued, 1) == 0)
+                                {
+                                    Dispatcher.UIThread.Post(() =>
+                                    {
+                                        Interlocked.Exchange(ref sseQueued, 0);
+                                        if (ct.IsCancellationRequested) return;
+                                        string cur = sseBuf.ToString();
+                                        UpdateUnitTranslationInPlace(0, cur);
+                                        TxtTarget.Text = cur;
+                                        SetStatus($"流式翻译中 · {cur.Length} 字");
+                                    }, DispatcherPriority.Background);
+                                }
+                            }, ct).ConfigureAwait(false);
+                        sw.Stop();
+
+                        await Dispatcher.UIThread.InvokeAsync(() =>
+                        {
+                            if (ct.IsCancellationRequested) return;
+                            if (sseRes.Success)
+                            {
+                                UsageStatistics.RecordTranslate();
+                                _units[0] = _units[0] with { Target = sseRes.TranslatedText ?? string.Empty };
+                                _detectedSourceLang = sseRes.DetectedSourceLanguage ?? effSrc;
+                                SyncViewsFromUnits();
+                                RebuildViews();
+                                SetStatus($"翻译完成 · {sw.Elapsed.TotalSeconds:F1}s");
+                                StartPreGenerateTranslatedImageIfEligible();
+                            }
+                            else
+                            {
+                                SetStatus($"翻译失败：{sseRes.ErrorMessage}", true);
+                            }
+                        });
+                        return;
                     }
-                    else
+
+                    // 预建占位卡片，流式到达时 O(1) 就地更新 TextBlock，绝不重建视图
+                    await Dispatcher.UIThread.InvokeAsync(() =>
                     {
-                        errMessage = segRes.ErrorMessage ?? "逐行翻译条数不匹配";
-                    }
-                }
-                else
-                {
-                    var docRes = await translator.TranslateDocumentAsync(text, effSrc, effTgt, null, ct).ConfigureAwait(false);
-                    success = docRes.Success;
-                    translated = docRes.TranslatedText ?? string.Empty;
-                    detectedLang = docRes.DetectedSourceLanguage;
-                    pairs = docRes.Pairs;
-                    errMessage = docRes.ErrorMessage;
+                        if (ct.IsCancellationRequested) return;
+                        for (int k = 0; k < _units.Count; k++)
+                            _units[k] = _units[k] with { Target = string.Empty };
+                        SyncViewsFromUnits();
+                        RebuildViews();
+                        SetStatus($"翻译中 · 0/{_units.Count}");
+                    });
+
+                    int doneCount = 0;
+                    var segRes = await translator.TranslateSegmentsAsync(unitSources, effSrc, effTgt, ct, (uIdx, uText) =>
+                    {
+                        int done = Interlocked.Increment(ref doneCount);
+                        Dispatcher.UIThread.Post(() =>
+                        {
+                            if (ct.IsCancellationRequested) return;
+                            if (SkeletonPanel.IsVisible)
+                            {
+                                SkeletonPanel.IsVisible = false;
+                                UpdateVisibleTextView();
+                            }
+                            UpdateUnitTranslationInPlace(uIdx, uText);
+                            SetStatus($"翻译中 · {done}/{_units.Count}");
+                        }, DispatcherPriority.Background);
+                    }).ConfigureAwait(false);
+                    sw.Stop();
+
+                    await Dispatcher.UIThread.InvokeAsync(() =>
+                    {
+                        if (ct.IsCancellationRequested) return;
+                        if (segRes.Success && segRes.Translations.Count == _units.Count)
+                        {
+                            UsageStatistics.RecordTranslate();
+                            for (int k = 0; k < _units.Count; k++)
+                                _units[k] = _units[k] with { Target = segRes.Translations[k] };
+                            _detectedSourceLang = effSrc;
+                            SyncViewsFromUnits();
+                            TxtTarget.Text = _mergedTargetText;
+                            SyncLanguageCombos();
+                            UpdateLabels();
+                            SetStatus($"翻译完成 · {sw.Elapsed.TotalSeconds:F1}s");
+                            StartPreGenerateTranslatedImageIfEligible();
+                        }
+                        else
+                        {
+                            SetStatus($"翻译失败：{segRes.ErrorMessage ?? "分段翻译条数不匹配"}", true);
+                        }
+                    });
+                    return;
                 }
             }
-            else
-            {
-                var docRes = await translator.TranslateDocumentAsync(text, effSrc, effTgt, null, ct).ConfigureAwait(false);
-                success = docRes.Success;
-                translated = docRes.TranslatedText ?? string.Empty;
-                detectedLang = docRes.DetectedSourceLanguage;
-                pairs = docRes.Pairs;
-                errMessage = docRes.ErrorMessage;
-            }
+
+            // 手动编辑原文后的自由翻译路径
+            var docRes = await translator.TranslateDocumentAsync(text, effSrc, effTgt, null, ct).ConfigureAwait(false);
             sw.Stop();
 
             await Dispatcher.UIThread.InvokeAsync(() =>
             {
                 if (ct.IsCancellationRequested || text != (forMerged ? _mergedSourceText : _lineSourceText)) return;
-                if (success)
+                if (docRes.Success)
                 {
                     UsageStatistics.RecordTranslate();
-                    string finalTranslated = translated ?? string.Empty;
-                    _detectedSourceLang = detectedLang;
-
-                    if (forMerged)
-                    {
-                        _mergedTargetText = finalTranslated;
-                        if (segTranslations != null)
-                            _mergedTargetParas = segTranslations;
-                        else
-                            SyncMergedTargetParagraphs();
-                        TxtTarget.Text = _mergedTargetText;
-                        if (!HasDistinctMergedText)
-                        {
-                            _lineTargetText = finalTranslated;
-                            _sentencePairs = pairs;
-                            RebuildAlignedLines();
-                        }
-                    }
-                    else
-                    {
-                        _lineTargetText = finalTranslated;
-                        _sentencePairs = pairs;
-                        RebuildAlignedLines();
-                        if (!HasDistinctMergedText)
-                        {
-                            _mergedTargetText = finalTranslated;
-                            SyncMergedTargetParagraphs();
-                            TxtTarget.Text = _mergedTargetText;
-                        }
-                    }
-
+                    string finalTranslated = docRes.TranslatedText ?? string.Empty;
+                    _detectedSourceLang = docRes.DetectedSourceLanguage;
+                    _mergedTargetText = finalTranslated;
+                    SyncMergedTargetParagraphs();
+                    TxtTarget.Text = _mergedTargetText;
+                    _lineTargetText = finalTranslated;
+                    _sentencePairs = docRes.Pairs;
+                    RebuildAlignedLines();
                     SyncLanguageCombos();
                     RebuildViews();
                     SetStatus($"翻译完成 · {sw.Elapsed.TotalSeconds:F1}s");
@@ -1853,7 +2179,7 @@ public partial class TranslationResultWindow : Window
                 }
                 else
                 {
-                    SetStatus($"翻译失败：{errMessage}", true);
+                    SetStatus($"翻译失败：{docRes.ErrorMessage}", true);
                 }
             });
         }
@@ -1918,6 +2244,8 @@ public partial class TranslationResultWindow : Window
         _mergedSourceText = TxtSource.Text ?? string.Empty;
         _mergedSourceParas = SplitParagraphs(_mergedSourceText).ToList();
         _mergedSourceEdited = true;
+        _units.Clear();
+        TxtReTranslateLabel.Text = "翻译";
         if (!HasDistinctMergedText)
             _lineSourceText = _mergedSourceText;
         UpdateLinkageEnabledState();
@@ -1927,7 +2255,6 @@ public partial class TranslationResultWindow : Window
 
     // ── 复制与标题栏交互 ──────────────────────────────────────
 
-    private void OnTranslateClick(object? sender, RoutedEventArgs e) => _ = DoTranslateAsync();
     private void OnReTranslateClick(object? sender, RoutedEventArgs e)
     {
         InvalidateTranslatedImageCache();

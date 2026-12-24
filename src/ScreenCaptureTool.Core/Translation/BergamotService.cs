@@ -192,7 +192,8 @@ public sealed unsafe class BergamotService : IDisposable
     }
 
     public Task<TextSegmentsTranslationResult> TranslateBatchAsync(
-        IReadOnlyList<string> segments, string sourceLang, string targetLang, int idleMinutes, CancellationToken ct = default)
+        IReadOnlyList<string> segments, string sourceLang, string targetLang, int idleMinutes, CancellationToken ct = default,
+        Action<int, string>? onUnitCompleted = null)
     {
         return Task.Run(() =>
         {
@@ -209,11 +210,23 @@ public sealed unsafe class BergamotService : IDisposable
             EnterCall(idleMinutes);
             try
             {
-                var inputs = new string[segments.Count];
-                for (int i = 0; i < segments.Count; i++)
-                    inputs[i] = string.IsNullOrWhiteSpace(segments[i]) ? "" : segments[i].Trim();
+                const int chunkSize = 12;
+                var outputs = new string[segments.Count];
+                for (int start = 0; start < segments.Count; start += chunkSize)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    int len = Math.Min(chunkSize, segments.Count - start);
+                    var inputs = new string[len];
+                    for (int k = 0; k < len; k++)
+                        inputs[k] = string.IsNullOrWhiteSpace(segments[start + k]) ? "" : segments[start + k].Trim();
 
-                string[] outputs = TranslateCore(inputs, zhToEn);
+                    string[] chunkOut = TranslateCore(inputs, zhToEn);
+                    for (int k = 0; k < len; k++)
+                    {
+                        outputs[start + k] = chunkOut[k];
+                        onUnitCompleted?.Invoke(start + k, chunkOut[k]);
+                    }
+                }
                 return new TextSegmentsTranslationResult { Success = true, Translations = outputs };
             }
             catch (OperationCanceledException) { throw; }

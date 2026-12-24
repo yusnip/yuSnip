@@ -56,31 +56,32 @@ public sealed partial class TranslationService
         return result;
     }
 
-    /// <summary>图片区域按 ID 合批，Index 每批最多 64 项／4000 字符；文本整篇流程不调用本方法。</summary>
+    /// <summary>图片区域按 ID 合批，Index 每批最多 64 项／4000 字符；支持可选逐条完成回调实现渐进式上屏。</summary>
     public async Task<TextSegmentsTranslationResult> TranslateSegmentsAsync(IReadOnlyList<string> segments,
-        string sourceLang, string targetLang, CancellationToken ct = default)
+        string sourceLang, string targetLang, CancellationToken ct = default,
+        Action<int, string>? onUnitCompleted = null)
     {
         if (_provider == null) return TextSegmentsTranslationResult.Fail("NOT_CONFIGURED", "未启用翻译服务");
         var results = new List<string>();
         if (_provider is LocalMtTranslationProvider localMt)
         {
-            return await localMt.TranslateSegmentsAsync(segments, sourceLang, targetLang, ct).ConfigureAwait(false);
+            return await localMt.TranslateSegmentsAsync(segments, sourceLang, targetLang, ct, onUnitCompleted).ConfigureAwait(false);
         }
         else if (_provider is BingTranslationProvider bing)
         {
-            return await bing.TranslateSegmentsAsync(segments, sourceLang, targetLang, ct).ConfigureAwait(false);
+            return await bing.TranslateSegmentsAsync(segments, sourceLang, targetLang, ct, onUnitCompleted).ConfigureAwait(false);
         }
         else if (_provider is BaiduTranslationProvider baidu)
         {
-            return await TranslateBatchDivideAndConquerAsync(
+            return await TranslateChunkedWithCallbackAsync(
                 (batch, s, t, token) => baidu.TranslateSegmentsBatchAsync(batch, s, t, token),
-                segments, sourceLang, targetLang, ct).ConfigureAwait(false);
+                segments, sourceLang, targetLang, ct, onUnitCompleted).ConfigureAwait(false);
         }
         else if (_provider is YoudaoTranslationProvider youdao)
         {
-            return await TranslateBatchDivideAndConquerAsync(
+            return await TranslateChunkedWithCallbackAsync(
                 (batch, s, t, token) => youdao.TranslateSegmentsBatchAsync(batch, s, t, token),
-                segments, sourceLang, targetLang, ct).ConfigureAwait(false);
+                segments, sourceLang, targetLang, ct, onUnitCompleted).ConfigureAwait(false);
         }
         else
         {
@@ -98,9 +99,63 @@ public sealed partial class TranslationService
                 if (!translated.Success || string.IsNullOrWhiteSpace(translated.TranslatedText))
                     return TextSegmentsTranslationResult.Fail(translated.ErrorCode ?? "EMPTY_RESULT", translated.ErrorMessage ?? "翻译服务未返回对应译文");
                 results.Add(translated.TranslatedText);
+                onUnitCompleted?.Invoke(i, translated.TranslatedText);
             }
         }
         return new() { Success = true, Translations = results };
+    }
+
+    /// <summary>百度/有道超长文本按 ≤1500 字切批顺序调用，每完成一批立即回调上屏，同时严控 QPS。</summary>
+    private async Task<TextSegmentsTranslationResult> TranslateChunkedWithCallbackAsync(
+        Func<IReadOnlyList<string>, string, string, CancellationToken, Task<TextSegmentsTranslationResult>> batchCall,
+        IReadOnlyList<string> segments, string sourceLang, string targetLang, CancellationToken ct,
+        Action<int, string>? onUnitCompleted)
+    {
+        if (segments.Count == 0)
+            return new() { Success = true, Translations = Array.Empty<string>() };
+
+        int totalChars = segments.Sum(s => (s?.Length ?? 0) + 1);
+        if (totalChars <= 1500 || segments.Count == 1)
+        {
+            var singleBatch = await TranslateBatchDivideAndConquerAsync(batchCall, segments, sourceLang, targetLang, ct).ConfigureAwait(false);
+            if (singleBatch.Success && onUnitCompleted != null)
+            {
+                for (int k = 0; k < singleBatch.Translations.Count; k++)
+                    onUnitCompleted(k, singleBatch.Translations[k]);
+            }
+            return singleBatch;
+        }
+
+        var merged = new List<string>(segments.Count);
+        int i = 0;
+        bool firstChunk = true;
+        while (i < segments.Count)
+        {
+            if (!firstChunk) await Task.Delay(1100, ct).ConfigureAwait(false);
+            firstChunk = false;
+
+            int start = i;
+            int chars = 0;
+            var chunk = new List<string>();
+            while (i < segments.Count)
+            {
+                int len = (segments[i]?.Length ?? 0) + 1;
+                if (chunk.Count > 0 && chars + len > 1500) break;
+                chunk.Add(segments[i]);
+                chars += len;
+                i++;
+            }
+
+            var chunkRes = await TranslateBatchDivideAndConquerAsync(batchCall, chunk, sourceLang, targetLang, ct).ConfigureAwait(false);
+            if (!chunkRes.Success) return chunkRes;
+
+            for (int k = 0; k < chunkRes.Translations.Count; k++)
+            {
+                merged.Add(chunkRes.Translations[k]);
+                onUnitCompleted?.Invoke(start + k, chunkRes.Translations[k]);
+            }
+        }
+        return new() { Success = true, Translations = merged };
     }
 
     public Task<TextTranslationResult> TranslateTextAlignedAsync(string source, string sourceLang,

@@ -29,12 +29,222 @@ public static class OcrNaturalFlow
 
     public readonly record struct OcrParagraphGroup(string Text, int[] BoxIndices);
 
+    /// <summary>语义单元（UI 行或自然段内的完整句子）：关联所属段落号与覆盖的原始 OCR 框索引。</summary>
+    public readonly record struct OcrSemanticUnit(string Text, int ParagraphIndex, int[] BoxIndices);
+
     /// <summary>
     /// 按视觉行距与句末规则将 OCR 物理行框合并为自然段落列表（供合并双语视图按段对照）。
     /// </summary>
     public static List<string> FormatNaturalParagraphs(IReadOnlyList<OcrResultBox>? boxes)
     {
         return FormatNaturalParagraphGroups(boxes).Select(g => g.Text).ToList();
+    }
+
+    /// <summary>
+    /// 将 OCR 行框构建为「语义单元（完整句子/独立标签）↔ 段落索引 ↔ OCR 框索引」统一底座。
+    /// </summary>
+    public static List<OcrSemanticUnit> BuildSemanticUnits(IReadOnlyList<OcrResultBox>? boxes)
+    {
+        var result = new List<OcrSemanticUnit>();
+        if (boxes == null || boxes.Count == 0) return result;
+
+        var validBoxes = new List<OcrResultBox>(boxes.Count);
+        var origIndices = new List<int>(boxes.Count);
+        for (int i = 0; i < boxes.Count; i++)
+        {
+            var b = boxes[i];
+            if (string.IsNullOrWhiteSpace(b.Text)) continue;
+            validBoxes.Add(b);
+            origIndices.Add(b.LineIndex >= 0 ? b.LineIndex : i);
+        }
+        if (validBoxes.Count == 0) return result;
+        if (validBoxes.Count == 1)
+        {
+            string single = JoinParagraphLines(new[] { validBoxes[0].Text });
+            if (!string.IsNullOrWhiteSpace(single))
+                result.Add(new OcrSemanticUnit(single, 0, new[] { origIndices[0] }));
+            return result;
+        }
+
+        float medH = CalculateMedianHeight(validBoxes);
+        float medGap = CalculateMedianGap(validBoxes);
+        var paragraphs = GroupBoxesIntoParagraphs(validBoxes, medH, medGap);
+
+        int cursor = 0;
+        int paraIdx = 0;
+        foreach (var para in paragraphs)
+        {
+            if (para.Count == 0) continue;
+            var paraBoxIndices = new int[para.Count];
+            var paraTexts = new List<string>(para.Count);
+            for (int k = 0; k < para.Count; k++)
+            {
+                paraBoxIndices[k] = origIndices[cursor++];
+                paraTexts.Add(para[k].Text);
+            }
+
+            if (para.Count == 1)
+            {
+                string single = JoinParagraphLines(paraTexts);
+                if (!string.IsNullOrWhiteSpace(single))
+                    result.Add(new OcrSemanticUnit(single, paraIdx++, new[] { paraBoxIndices[0] }));
+                continue;
+            }
+
+            // 多行自然段：同步记录每个物理行在拼合串中的字符区间，再按完整句末切分并映射覆盖的 OCR 框
+            string joined = JoinParagraphLinesWithSpans(paraTexts, paraBoxIndices, out var lineSpans);
+            if (string.IsNullOrWhiteSpace(joined)) continue;
+
+            var sentences = SplitParagraphIntoSentenceSpans(joined);
+            if (sentences.Count <= 1)
+            {
+                result.Add(new OcrSemanticUnit(joined, paraIdx++, paraBoxIndices));
+                continue;
+            }
+
+            foreach (var (sStart, sLen) in sentences)
+            {
+                int sEnd = sStart + sLen;
+                string sentence = joined.Substring(sStart, sLen).Trim();
+                if (string.IsNullOrWhiteSpace(sentence)) continue;
+
+                var hitBoxes = new List<int>();
+                for (int k = 0; k < lineSpans.Count; k++)
+                {
+                    var ls = lineSpans[k];
+                    if (ls.End > sStart && ls.Start < sEnd)
+                    {
+                        if (!hitBoxes.Contains(ls.BoxIndex))
+                            hitBoxes.Add(ls.BoxIndex);
+                    }
+                }
+                if (hitBoxes.Count == 0)
+                    hitBoxes.Add(paraBoxIndices[0]);
+                hitBoxes.Sort();
+                result.Add(new OcrSemanticUnit(sentence, paraIdx, hitBoxes.ToArray()));
+            }
+            paraIdx++;
+        }
+
+        return result;
+    }
+
+    private static string JoinParagraphLinesWithSpans(
+        IReadOnlyList<string> rawLines,
+        int[] boxIndices,
+        out List<(int Start, int End, int BoxIndex)> spans)
+    {
+        spans = new List<(int, int, int)>(rawLines.Count);
+        var acc = new StringBuilder();
+        for (int k = 0; k < rawLines.Count; k++)
+        {
+            string s = rawLines[k]?.Trim() ?? string.Empty;
+            if (s.Length == 0) continue;
+
+            int lineStart;
+            if (acc.Length == 0)
+            {
+                lineStart = 0;
+                acc.Append(s);
+            }
+            else if (ClosePunctHeadRegex.IsMatch(s))
+            {
+                lineStart = acc.Length;
+                acc.Append(s);
+            }
+            else
+            {
+                char last = acc[^1];
+                char first = s[0];
+                if (IsCjk(last) && IsCjk(first))
+                {
+                    lineStart = acc.Length;
+                    acc.Append(s);
+                }
+                else if (HyphenTailRegex.IsMatch(acc.ToString()) && LowerHeadRegex.IsMatch(s))
+                {
+                    acc.Length -= 1;
+                    lineStart = acc.Length;
+                    acc.Append(s);
+                }
+                else if (last == ' ' || IsCjkPunct(last) || IsCjkPunct(first))
+                {
+                    lineStart = acc.Length;
+                    acc.Append(s);
+                }
+                else
+                {
+                    acc.Append(' ');
+                    lineStart = acc.Length;
+                    acc.Append(s);
+                }
+            }
+            spans.Add((lineStart, acc.Length, boxIndices[k]));
+        }
+
+        string rawJoined = acc.ToString();
+        string spaced = ApplySpacing(rawJoined);
+        if (!string.Equals(spaced, rawJoined, StringComparison.Ordinal))
+        {
+            // ApplySpacing 仅在 CJK 与字母/数字间插入空格，按单调映射更新行区间
+            var remapped = new List<(int, int, int)>(spans.Count);
+            int rIdx = 0, sIdx = 0;
+            int[] map = new int[rawJoined.Length + 1];
+            while (rIdx < rawJoined.Length && sIdx < spaced.Length)
+            {
+                map[rIdx] = sIdx;
+                if (rawJoined[rIdx] == spaced[sIdx]) { rIdx++; sIdx++; }
+                else if (spaced[sIdx] == ' ') { sIdx++; }
+                else { rIdx++; sIdx++; }
+            }
+            while (rIdx <= rawJoined.Length) { map[rIdx++] = Math.Min(sIdx, spaced.Length); }
+
+            foreach (var sp in spans)
+            {
+                int ns = map[Math.Clamp(sp.Start, 0, rawJoined.Length)];
+                int ne = map[Math.Clamp(sp.End, 0, rawJoined.Length)];
+                remapped.Add((ns, Math.Max(ns, ne), sp.BoxIndex));
+            }
+            spans = remapped;
+        }
+        return spaced;
+    }
+
+    private static List<(int Start, int Length)> SplitParagraphIntoSentenceSpans(string text)
+    {
+        var result = new List<(int, int)>();
+        int start = 0;
+        void Add(int end)
+        {
+            int s = start;
+            int e = end;
+            while (s < e && char.IsWhiteSpace(text[s])) s++;
+            while (e > s && char.IsWhiteSpace(text[e - 1])) e--;
+            if (e > s) result.Add((s, e - s));
+        }
+        for (int i = 0; i < text.Length; i++)
+        {
+            char c = text[i];
+            if (c == '\r' || c == '\n') { Add(i); start = i + 1; continue; }
+            if ("。！？!?；;.".IndexOf(c) < 0) continue;
+            if (c == '.')
+            {
+                if (i > 0 && i + 1 < text.Length && char.IsDigit(text[i - 1]) && char.IsDigit(text[i + 1])) continue;
+                int word = i - 1;
+                while (word >= start && char.IsLetter(text[word])) word--;
+                string token = text.Substring(word + 1, i - word - 1);
+                if (CommonAbbrs.Contains(token + ".")) continue;
+                if (i + 1 < text.Length && char.IsLetterOrDigit(text[i + 1])) continue;
+                if (token.Length == 1 && char.IsUpper(token[0])) continue;
+            }
+            int end = i + 1;
+            while (end < text.Length && "。！？!?\"'”’」』)）]】".IndexOf(text[end]) >= 0) end++;
+            Add(end);
+            start = end;
+            i = end - 1;
+        }
+        Add(text.Length);
+        return result;
     }
 
     /// <summary>

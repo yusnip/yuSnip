@@ -48,7 +48,8 @@ public sealed class LocalMtTranslationProvider : ITranslationProvider
     }
 
     public async Task<TextSegmentsTranslationResult> TranslateSegmentsAsync(
-        IReadOnlyList<string> segments, string sourceLang, string targetLang, CancellationToken ct = default)
+        IReadOnlyList<string> segments, string sourceLang, string targetLang, CancellationToken ct = default,
+        Action<int, string>? onUnitCompleted = null)
     {
         var tier = ResolveEffectiveTier();
         if (tier == LocalMtTier.Lite)
@@ -56,11 +57,11 @@ public sealed class LocalMtTranslationProvider : ITranslationProvider
             if (!BergamotService.Instance.IsModelAvailable)
                 return TextSegmentsTranslationResult.Fail("MODEL_NOT_INSTALLED", "尚未下载本地翻译模型，请先下载轻量包或高精包");
             return await BergamotService.Instance.TranslateBatchAsync(
-                segments, sourceLang, targetLang, _config.LocalIdleUnloadMinutes, ct).ConfigureAwait(false);
+                segments, sourceLang, targetLang, _config.LocalIdleUnloadMinutes, ct, onUnitCompleted).ConfigureAwait(false);
         }
 
         return await LocalMtProWorker.Instance.TranslateBatchAsync(
-            segments, sourceLang, targetLang, _config.LocalIdleUnloadMinutes, ct).ConfigureAwait(false);
+            segments, sourceLang, targetLang, _config.LocalIdleUnloadMinutes, ct, onUnitCompleted).ConfigureAwait(false);
     }
 
     public Task<ImageTranslationResult> TranslateImageAsync(

@@ -393,6 +393,138 @@ public partial class TranslateMiniWindow : Window
                     translator = new TranslationService(AppSettings.Current.ToTranslationConfig());
                     engine = TranslationFlow.GetEngineName(translator.Config);
                 }
+                IReadOnlyList<ScreenCaptureTool.Core.Capture.OcrLineRegion>? ocrLinesSnapshot = _ocrLines;
+                if (ocrLinesSnapshot is { Count: > 0 })
+                {
+                    var boxes = new List<ScreenCaptureTool.Core.Capture.OcrResultBox>(ocrLinesSnapshot.Count);
+                    for (int i = 0; i < ocrLinesSnapshot.Count; i++)
+                    {
+                        var l = ocrLinesSnapshot[i];
+                        var poly = l.Polygon is { Length: >= 3 }
+                            ? l.Polygon
+                            : new[]
+                            {
+                                new System.Drawing.PointF(l.Bounds.Left, l.Bounds.Top),
+                                new System.Drawing.PointF(l.Bounds.Right, l.Bounds.Top),
+                                new System.Drawing.PointF(l.Bounds.Right, l.Bounds.Bottom),
+                                new System.Drawing.PointF(l.Bounds.Left, l.Bounds.Bottom),
+                            };
+                        boxes.Add(new ScreenCaptureTool.Core.Capture.OcrResultBox
+                        {
+                            Text = l.Text,
+                            Polygon = poly,
+                            Bounds = l.Bounds,
+                            Score = l.Score,
+                            CharX = l.CharX,
+                            LineIndex = i,
+                        });
+                    }
+
+                    var semUnits = ScreenCaptureTool.Core.Capture.OcrNaturalFlow.BuildSemanticUnits(boxes);
+                    if (semUnits.Count > 0)
+                    {
+                        var unitSources = semUnits.Select(u => u.Text).ToArray();
+                        var unitTargets = new string[semUnits.Count];
+                        int doneCount = 0;
+                        int uiQueued = 0;
+                        bool firstShown = false;
+
+                        if (streaming)
+                        {
+                            await Dispatcher.UIThread.InvokeAsync(() =>
+                            {
+                                if (ct.IsCancellationRequested || _closing) return;
+                                PrepareStreamRows(unitSources);
+                            });
+                        }
+
+                        var segRes = await translator.TranslateSegmentsAsync(unitSources, sourceLang, targetLang, ct, (idx, text) =>
+                        {
+                            if (idx < 0 || idx >= unitTargets.Length) return;
+                            unitTargets[idx] = text;
+                            int done = Interlocked.Increment(ref doneCount);
+
+                            if (Interlocked.Exchange(ref uiQueued, 1) == 0)
+                            {
+                                Dispatcher.UIThread.Post(() =>
+                                {
+                                    Interlocked.Exchange(ref uiQueued, 0);
+                                    if (ct.IsCancellationRequested || _closing) return;
+
+                                    _streamCompleted = done;
+                                    if (streaming)
+                                    {
+                                        for (int k = 0; k < Math.Min(unitTargets.Length, _streamTargets.Count); k++)
+                                        {
+                                            if (!string.IsNullOrEmpty(unitTargets[k]))
+                                                _streamTargets[k].Text = unitTargets[k];
+                                        }
+                                        UpdateFooter();
+                                    }
+                                    else
+                                    {
+                                        var partialUnits = new List<TranslatedUnit>(semUnits.Count);
+                                        for (int k = 0; k < semUnits.Count; k++)
+                                        {
+                                            if (!string.IsNullOrEmpty(unitTargets[k]))
+                                                partialUnits.Add(new TranslatedUnit(semUnits[k].Text, unitTargets[k], semUnits[k].ParagraphIndex, semUnits[k].BoxIndices));
+                                        }
+                                        if (partialUnits.Count > 0)
+                                        {
+                                            var grouped = TranslationResult.GroupUnitsIntoParagraphs(partialUnits);
+                                            string previewText = string.Join("\n\n", grouped.Select(g => g.Target));
+                                            if (!firstShown)
+                                            {
+                                                firstShown = true;
+                                                SkeletonPanel.IsVisible = false;
+                                                TxtTarget.IsVisible = true;
+                                            }
+                                            TxtTarget.Text = previewText;
+                                            _targetText = previewText;
+                                            TxtFooter.Text = $"翻译中 · {done}/{semUnits.Count}";
+                                        }
+                                    }
+                                }, DispatcherPriority.Background);
+                            }
+                        }).ConfigureAwait(false);
+                        sw.Stop();
+
+                        await Dispatcher.UIThread.InvokeAsync(() =>
+                        {
+                            if (ct.IsCancellationRequested || _closing) return;
+                            _translating = false;
+                            BtnOpenEditor.IsEnabled = true;
+                            if (segRes.Success && segRes.Translations.Count == semUnits.Count)
+                            {
+                                UsageStatistics.RecordTranslate();
+                                var finalUnits = new List<TranslatedUnit>(semUnits.Count);
+                                for (int k = 0; k < semUnits.Count; k++)
+                                    finalUnits.Add(new TranslatedUnit(semUnits[k].Text, segRes.Translations[k], semUnits[k].ParagraphIndex, semUnits[k].BoxIndices));
+                                var grouped = TranslationResult.GroupUnitsIntoParagraphs(finalUnits);
+                                _targetText = string.Join("\n\n", grouped.Select(g => g.Target));
+                                _detectedSourceLang = sourceLang == TranslationLanguage.Auto ? null : sourceLang;
+                                _result = TranslationResult.Ok(source, _targetText, sourceLang, targetLang, _detectedSourceLang, engine, sw.Elapsed.TotalSeconds);
+                                _result.Units = finalUnits;
+                                if (streaming)
+                                {
+                                    for (int k = 0; k < Math.Min(finalUnits.Count, _streamTargets.Count); k++)
+                                        _streamTargets[k].Text = finalUnits[k].Target;
+                                    _streamCompleted = finalUnits.Count;
+                                }
+                                ShowResult();
+                            }
+                            else
+                            {
+                                _result = TranslationResult.Fail(source, sourceLang, targetLang, engine,
+                                    segRes.ErrorCode ?? "ERROR", segRes.ErrorMessage ?? "翻译失败");
+                                _result.TargetText = _targetText;
+                                ShowError(_result.ErrorCode!, _result.ErrorMessage!);
+                            }
+                        });
+                        return;
+                    }
+                }
+
                 var r = streaming
                     ? await translator.TranslateTextStreamAsync(source, sourceLang, targetLang, async snapshot =>
                     {
