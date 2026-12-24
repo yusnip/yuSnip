@@ -388,9 +388,11 @@ public partial class SettingsWindow : Window
         RadShowStartupNotificationOn.IsChecked = s.ShowStartupNotification;
         RadShowStartupNotificationOff.IsChecked = !s.ShowStartupNotification;
 
-        TxtAboutVersion.Text = "v" + Core.Update.UpdateService.CurrentVersionStr + " · " + AppPaths.EditionDisplayName;
-        RadCheckUpdateOn.IsChecked = s.CheckUpdateOnStartup;
-        RadCheckUpdateOff.IsChecked = !s.CheckUpdateOnStartup;
+        TxtAboutVersion.Text = "v" + Core.Update.UpdateService.CurrentVersionStr + " · " + AppPaths.EditionDisplayName + " · " + ReleaseChannel.DisplayName;
+        string updateMode = AppSettings.NormalizeUpdateMode(s.UpdateMode);
+        RadUpdateModeOff.IsChecked = updateMode == "Off";
+        RadUpdateModeNotify.IsChecked = updateMode == "Notify";
+        RadUpdateModeSilent.IsChecked = updateMode == "Silent";
 
         if (_statsLoaded)
         {
@@ -794,8 +796,9 @@ public partial class SettingsWindow : Window
         RadCopyToClipboardOff.IsCheckedChanged += (_, _) => AutoSaveSettings();
         RadCopyToClipboardOn.IsCheckedChanged += (_, _) => AutoSaveSettings();
 
-        RadCheckUpdateOff.IsCheckedChanged += (_, _) => AutoSaveSettings();
-        RadCheckUpdateOn.IsCheckedChanged += (_, _) => AutoSaveSettings();
+        RadUpdateModeOff.IsCheckedChanged += (_, _) => AutoSaveSettings();
+        RadUpdateModeNotify.IsCheckedChanged += (_, _) => AutoSaveSettings();
+        RadUpdateModeSilent.IsCheckedChanged += (_, _) => AutoSaveSettings();
 
         // 截图历史（分段项必须每个单独订阅，漏一个就"点了不保存"——RadOcrToastSec* 踩过这个坑）
         RadHistoryOff.IsCheckedChanged += (_, _) => OnHistoryModeChanged();
@@ -1030,7 +1033,10 @@ public partial class SettingsWindow : Window
             if (RadShowSaveNotificationOn != null) _settings.ShowSaveNotification = RadShowSaveNotificationOn.IsChecked == true;
             if (RadShowStartupNotificationOn != null) _settings.ShowStartupNotification = RadShowStartupNotificationOn.IsChecked == true;
             if (RadPlaySaveSoundOn != null) _settings.PlaySaveSound = RadPlaySaveSoundOn.IsChecked == true;
-            if (RadCheckUpdateOn != null) _settings.CheckUpdateOnStartup = RadCheckUpdateOn.IsChecked == true;
+            if (RadUpdateModeOff?.IsChecked == true) _settings.UpdateMode = "Off";
+            else if (RadUpdateModeSilent?.IsChecked == true) _settings.UpdateMode = "Silent";
+            else if (RadUpdateModeNotify?.IsChecked == true) _settings.UpdateMode = "Notify";
+            _settings.CheckUpdateOnStartup = AppSettings.NormalizeUpdateMode(_settings.UpdateMode) != "Off";
 
             // 截图历史（开启 / 关闭 + 收集范围 + 上限 + 路径 + 命名模板）
             if (RadHistoryOn?.IsChecked == true) _settings.CaptureHistoryMode = "On";
@@ -7278,10 +7284,10 @@ public partial class SettingsWindow : Window
             Id = "basic.update",
             Page = SettingsPage.Basic,
             Category = "通用与存储",
-            Title = "启动时自动检查更新",
-            Description = "启动应用时自动在后台静默检查是否有最新版本发布。",
-            Keywords = "gengxin update shengji 升级 更新 版本 检查更新",
-            GetTarget = () => RadCheckUpdateOff
+            Title = "自动更新",
+            Description = "可选关闭、弹窗提醒或后台静默更新（空闲时自动下载并无感重启升级）。",
+            Keywords = "gengxin update shengji 升级 更新 版本 检查更新 后台 静默 自动更新",
+            GetTarget = () => RadUpdateModeOff
         });
         _searchIndex.Add(new SettingSearchItem
         {
@@ -8189,8 +8195,8 @@ public partial class SettingsWindow : Window
             };
             _overviewClock.Start();
         }
-        // 尊重已有检查更新开关，每个设置窗口只自动检查一次，不循环请求。
-        if (_settings.CheckUpdateOnStartup && !_overviewUpdateAttempted) _ = CheckOverviewUpdateAsync();
+        // 尊重已有更新策略（关闭时不自动检查），每个设置窗口只自动检查一次，不循环请求。
+        if (AppSettings.NormalizeUpdateMode(_settings.UpdateMode) != "Off" && !_overviewUpdateAttempted) _ = CheckOverviewUpdateAsync();
     }
 
     private void UpdateOverviewMotion()

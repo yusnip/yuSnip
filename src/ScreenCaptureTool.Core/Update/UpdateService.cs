@@ -181,6 +181,81 @@ namespace ScreenCaptureTool.Core.Update
         }
 
         /// <summary>
+        /// 启动完成后静默清理上一次应用内更新遗留在 %TEMP% 的安装包，彻底避免安装器拉起 cmd.exe 闪黑框。
+        /// </summary>
+        public static void CleanupOldTempUpdates()
+        {
+            try
+            {
+                string tmpDir = Path.GetTempPath();
+                if (string.IsNullOrEmpty(tmpDir) || !Directory.Exists(tmpDir)) return;
+                DateTime cutoff = DateTime.UtcNow.AddSeconds(-3);
+                foreach (string file in Directory.EnumerateFiles(tmpDir, "yusnip_update_*.exe"))
+                {
+                    try
+                    {
+                        if (File.GetLastWriteTimeUtc(file) < cutoff)
+                            File.Delete(file);
+                    }
+                    catch { /* 文件仍被占用时跳过，下次启动再清理 */ }
+                }
+            }
+            catch { }
+        }
+
+        /// <summary>
+        /// 下载更新并准备就绪（返回可直接交给 ApplyPreparedUpdate 的路径与包类型）。
+        /// 供更新窗口与后台静默更新共用同一套下载、校验、解压逻辑。
+        /// </summary>
+        public static async Task<(string PreparedPath, UpdatePackageKind Kind)> DownloadAndPrepareAsync(
+            UpdateInfo info, IProgress<(long read, long total)>? progress, CancellationToken ct = default)
+        {
+            var pkg = ResolvePackage(info);
+            string ext = pkg.Kind == UpdatePackageKind.PortableZip ? ".zip" : ".exe";
+            string launcherExe = AppPaths.LauncherExecutablePath;
+            if (string.IsNullOrEmpty(launcherExe))
+                throw new InvalidOperationException("无法定位当前程序路径。");
+
+            string tmpPath = Path.Combine(Path.GetTempPath(), $"yusnip_update_{ReleaseChannel.Name}_{Guid.NewGuid():N}{ext}");
+            bool keepTmpPath = false;
+            try
+            {
+                await DownloadAsync(pkg.Url, pkg.Sha256, tmpPath, progress, ct);
+
+                if (pkg.Kind == UpdatePackageKind.Installer)
+                {
+                    keepTmpPath = true;
+                    return (tmpPath, UpdatePackageKind.Installer);
+                }
+
+                if (pkg.Kind == UpdatePackageKind.PortableZip)
+                {
+                    string stagingDir = Path.Combine(Path.GetTempPath(), $"yusnip_portable_stage_{Guid.NewGuid():N}");
+                    Directory.CreateDirectory(stagingDir);
+                    System.IO.Compression.ZipFile.ExtractToDirectory(tmpPath, stagingDir, overwriteFiles: true);
+                    if (!File.Exists(Path.Combine(stagingDir, "yuSnip.exe"))
+                        || !File.Exists(Path.Combine(stagingDir, "app", "yuSnip.Core.exe")))
+                    {
+                        try { Directory.Delete(stagingDir, recursive: true); } catch { }
+                        throw new InvalidDataException("便携版更新包结构不完整。");
+                    }
+                    return (stagingDir, UpdatePackageKind.PortableZip);
+                }
+
+                string newExe = launcherExe + ".new";
+                File.Copy(tmpPath, newExe, overwrite: true);
+                return (newExe, UpdatePackageKind.LegacySingleExe);
+            }
+            finally
+            {
+                if (!keepTmpPath)
+                {
+                    try { File.Delete(tmpPath); } catch { }
+                }
+            }
+        }
+
+        /// <summary>
         /// 安装版静默原地升级并自动重启（不会弹多余向导）。
         /// </summary>
         public static void LaunchInstallerUpdate(string installerPath, string installDir)

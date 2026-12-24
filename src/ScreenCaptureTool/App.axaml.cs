@@ -359,6 +359,9 @@ public partial class App : Application
         try { Core.Recording.TempSpace.SweepOnStartup(); }
         catch (Exception ex) { AppLogger.Warn("App: 录屏临时区清扫异常: " + ex.Message); }
 
+        // 应用内静默更新临时包清扫（替代安装器拉起 cmd.exe，彻底消除更新黑框闪现）
+        Core.Update.UpdateService.CleanupOldTempUpdates();
+
         // 稿 4 检测时机：应用启动后台静默探测一次 FFmpeg（结果缓存供「开始录制前快检」，不阻塞启动）
         try { Core.Recording.FfmpegLocator.WarmUp(AppSettings.Current.RecFfmpegPath); }
         catch (Exception ex) { AppLogger.Warn("App: FFmpeg 预热探测异常: " + ex.Message); }
@@ -439,8 +442,8 @@ public partial class App : Application
         // 其余无时序要求的启动杂务（含旧版 OCR 残留进程清理）统一延后，不占首帧
         _ = RunDeferredStartupWorkAsync();
 
-        // 延迟静默检查更新：启动 6 秒后台请求 version.json，仅在发现新版本时弹窗提示
-        _ = SilentCheckUpdateAsync();
+        // 自动更新循环：按 UpdateMode 执行（关闭 / 弹窗提醒 / 后台静默空闲时无感重启升级）
+        _ = RunAutoUpdateLoopAsync();
 
         // 截图自动识别文字：历史每落一条新记录就按需排队跑一次 OCR（开关在 CaptureAutoOcrService 内部现读，
         // 关闭时该回调只做一次 bool 判断即返回）
@@ -628,49 +631,204 @@ public partial class App : Application
     }
 
     /// <summary>
-    /// 启动后延迟 1.5 秒静默检查更新（可在设置中关闭）。
-    /// 网络失败完全静默不弹窗；发现新版本时在屏幕中央置顶强提醒弹出 UpdateWindow。
+    /// 统一执行已就绪更新包的安装/替换并安全重启（供 UpdateWindow 与后台静默更新共用）。
     /// </summary>
-    private static async Task SilentCheckUpdateAsync()
+    internal static void ApplyPreparedUpdateAndRestart(string preparedPath, Core.Update.UpdatePackageKind kind)
     {
+        if (string.IsNullOrEmpty(preparedPath)) return;
+        IsShuttingDown = true;
         try
         {
-            if (!AppSettings.Current.CheckUpdateOnStartup)
+            Services.StickerArchiveStore.SaveActiveSession();
+            string launcherExe = AppPaths.LauncherExecutablePath;
+            string installDir = AppPaths.InstallDirectory;
+            if (kind == Core.Update.UpdatePackageKind.Installer)
             {
-                AppLogger.Info("SilentCheckUpdate: 用户已关闭启动自动检查，跳过");
-                return;
+                Core.Update.UpdateService.LaunchInstallerUpdate(preparedPath, installDir);
             }
-
-            await Task.Delay(TimeSpan.FromSeconds(1.5));
-
-            var info = await Core.Update.UpdateService.CheckAsync();
-            if (!Core.Update.UpdateService.HasNewer(info))
+            else if (kind == Core.Update.UpdatePackageKind.PortableZip)
             {
-                AppLogger.Info($"SilentCheckUpdate: 已是最新版本 v{Core.Update.UpdateService.CurrentVersionStr}");
-                return;
+                Core.Update.UpdateService.LaunchPortableReplace(preparedPath, installDir, launcherExe, Environment.ProcessId);
             }
-
-            AppLogger.Info($"SilentCheckUpdate: 发现新版本 v{info.Version} (Build {info.Build})");
-            await Dispatcher.UIThread.InvokeAsync(() =>
+            else if (!string.IsNullOrEmpty(launcherExe))
             {
-                try
-                {
-                    var win = new Windows.UpdateWindow(silentAutoCheck: true, known: info);
-                    win.Topmost = true;
-                    win.Show();
-                    win.Activate();
-                }
-                catch (Exception ex)
-                {
-                    AppLogger.Warn("SilentCheckUpdate: 弹出更新窗口失败: " + ex.Message);
-                }
-            });
+                Core.Update.UpdateService.LaunchSelfReplace(launcherExe);
+            }
         }
         catch (Exception ex)
         {
-            // 更新检查永不打扰用户：任何失败仅记日志
-            AppLogger.Info("SilentCheckUpdate: 检查失败(静默跳过): " + ex.Message);
+            AppLogger.Error("App.ApplyPreparedUpdateAndRestart: 启动自替换失败: " + ex.Message);
         }
+
+        if (Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
+        {
+            desktop.Shutdown();
+        }
+        else
+        {
+            Environment.Exit(0);
+        }
+    }
+
+    private bool CanAutoRestartForUpdate() =>
+        !IsShuttingDown
+        && _settingsWindow == null
+        && _updateWindow == null
+        && !_captureRunning
+        && !RecordFlow.IsBusy
+        && _runningScripts == 0;
+
+    /// <summary>
+    /// 自动更新调度循环（每 4 小时检查一次，切换设置后 1 分钟内响应）：
+    /// - Off：跳过网络请求；
+    /// - Notify：发现新版本时弹窗提醒（同一版本单次运行仅提醒一次）；
+    /// - Silent：启动 15 秒后静默检查并下载校验，待连续空闲 3 秒后无感安装并重启。
+    /// </summary>
+    private async Task RunAutoUpdateLoopAsync()
+    {
+        const int CheckIntervalHours = 4;
+        var notifiedVersions = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        DateTime lastCheckUtc = DateTime.MinValue;
+        string? preparedVersion = null;
+        string? preparedPath = null;
+        Core.Update.UpdatePackageKind preparedKind = default;
+        string? failedVersion = null;
+        int failedCount = 0;
+
+        bool firstRun = true;
+        while (!IsShuttingDown)
+        {
+            try
+            {
+                string mode = AppSettings.NormalizeUpdateMode(AppSettings.Current.UpdateMode);
+                if (firstRun)
+                {
+                    firstRun = false;
+                    await Task.Delay(TimeSpan.FromSeconds(mode == "Silent" ? 15 : 1.5));
+                    mode = AppSettings.NormalizeUpdateMode(AppSettings.Current.UpdateMode);
+                }
+
+                if (mode == "Off")
+                {
+                    await Task.Delay(TimeSpan.FromMinutes(1));
+                    continue;
+                }
+
+                // 若后台已准备好新版包，切到 Silent 模式时无需重下，直接等待空闲应用
+                if (mode == "Silent" && preparedVersion != null && preparedPath != null)
+                {
+                    if (await TryApplySilentUpdateWhenIdleAsync(preparedPath, preparedKind, preparedVersion))
+                        return;
+                    await Task.Delay(TimeSpan.FromSeconds(15));
+                    continue;
+                }
+
+                if (DateTime.UtcNow - lastCheckUtc < TimeSpan.FromHours(CheckIntervalHours))
+                {
+                    await Task.Delay(TimeSpan.FromMinutes(1));
+                    continue;
+                }
+
+                lastCheckUtc = DateTime.UtcNow;
+                var info = await Core.Update.UpdateService.CheckAsync();
+                if (!Core.Update.UpdateService.HasNewer(info))
+                {
+                    AppLogger.Info($"AutoUpdate: 已是最新版本 v{Core.Update.UpdateService.CurrentVersionStr}");
+                    await Task.Delay(TimeSpan.FromMinutes(1));
+                    continue;
+                }
+
+                mode = AppSettings.NormalizeUpdateMode(AppSettings.Current.UpdateMode);
+                if (mode == "Notify")
+                {
+                    if (notifiedVersions.Add(info.Version))
+                    {
+                        AppLogger.Info($"AutoUpdate: 发现新版本 v{info.Version} (Build {info.Build})，弹出提醒");
+                        await Dispatcher.UIThread.InvokeAsync(() =>
+                        {
+                            try
+                            {
+                                if (_updateWindow != null || IsShuttingDown) return;
+                                var win = new Windows.UpdateWindow(silentAutoCheck: true, known: info);
+                                _updateWindow = win;
+                                win.Closed += (_, _) => _updateWindow = null;
+                                win.Topmost = true;
+                                win.Show();
+                                win.Activate();
+                            }
+                            catch (Exception ex)
+                            {
+                                AppLogger.Warn("AutoUpdate: 弹出更新窗口失败: " + ex.Message);
+                            }
+                        });
+                    }
+                }
+                else if (mode == "Silent")
+                {
+                    if (string.Equals(failedVersion, info.Version, StringComparison.OrdinalIgnoreCase) && failedCount >= 3)
+                    {
+                        AppLogger.Info($"AutoUpdate: 版本 v{info.Version} 连续下载失败 {failedCount} 次，本轮跳过");
+                    }
+                    else
+                    {
+                        AppLogger.Info($"AutoUpdate: 后台静默下载新版本 v{info.Version} (Build {info.Build})");
+                        try
+                        {
+                            var prepared = await Core.Update.UpdateService.DownloadAndPrepareAsync(info, progress: null);
+                            preparedVersion = info.Version;
+                            preparedPath = prepared.PreparedPath;
+                            preparedKind = prepared.Kind;
+                            failedVersion = null;
+                            failedCount = 0;
+
+                            if (await TryApplySilentUpdateWhenIdleAsync(preparedPath, preparedKind, preparedVersion))
+                                return;
+                        }
+                        catch (Exception dlEx)
+                        {
+                            if (string.Equals(failedVersion, info.Version, StringComparison.OrdinalIgnoreCase))
+                                failedCount++;
+                            else
+                            {
+                                failedVersion = info.Version;
+                                failedCount = 1;
+                            }
+                            AppLogger.Warn($"AutoUpdate: 后台静默下载 v{info.Version} 失败({failedCount}/3): " + dlEx.Message);
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                // 自动更新永不打扰用户：任何失败仅记日志
+                AppLogger.Info("AutoUpdate: 检查失败(静默跳过): " + ex.Message);
+            }
+
+            await Task.Delay(TimeSpan.FromMinutes(1));
+        }
+    }
+
+    private async Task<bool> TryApplySilentUpdateWhenIdleAsync(
+        string preparedPath, Core.Update.UpdatePackageKind kind, string targetVersion)
+    {
+        // 等待连续空闲 3 秒，确保不会打断用户正在进行的截图/录屏/设置操作
+        for (int i = 0; i < 3; i++)
+        {
+            if (IsShuttingDown) return false;
+            if (AppSettings.NormalizeUpdateMode(AppSettings.Current.UpdateMode) != "Silent") return false;
+            bool idle = await Dispatcher.UIThread.InvokeAsync(CanAutoRestartForUpdate);
+            if (!idle) return false;
+            if (i < 2) await Task.Delay(TimeSpan.FromSeconds(1));
+        }
+
+        return await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            if (AppSettings.NormalizeUpdateMode(AppSettings.Current.UpdateMode) != "Silent") return false;
+            if (!CanAutoRestartForUpdate()) return false;
+            AppLogger.Info($"AutoUpdate: 空闲就绪，无感安装并重启至 v{targetVersion}");
+            ApplyPreparedUpdateAndRestart(preparedPath, kind);
+            return true;
+        });
     }
 
     private void TryStartHorizontalVerificationFromEnvironment()

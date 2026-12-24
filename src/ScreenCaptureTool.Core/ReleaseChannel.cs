@@ -20,6 +20,8 @@ public static class ReleaseChannel
 #endif
     public static bool IsGitHub => Name == "github";
 
+    public static string DisplayName => IsGitHub ? "GitHub 版" : "官网版";
+
     public const string VersionManifest = ManifestBase + "version.json";
 
     internal static string DependencyDownload(string id, string fileName, string url) =>

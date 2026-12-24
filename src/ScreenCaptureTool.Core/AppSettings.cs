@@ -113,8 +113,10 @@ namespace ScreenCaptureTool.Core
         /// <summary>管理员模式：开启后软件始终以管理员权限运行（含开机自启，自启改走计划任务免 UAC 提权）。</summary>
         public bool RunAsAdmin = false;
         public bool ShowStartupNotification = true;
-        /// <summary>启动时是否静默检查更新（有新版本才弹窗提示，默认开）。</summary>
+        /// <summary>启动时是否静默检查更新（旧配置兼容镜像，真源见 <see cref="UpdateMode"/>）。</summary>
         public bool CheckUpdateOnStartup = true;
+        /// <summary>更新模式：Off 关闭 / Notify 弹窗提醒（默认）/ Silent 后台静默自动下载并在空闲时无感重启升级。</summary>
+        public string UpdateMode = "Notify";
 
         // 热键
         public uint HotKeyModifiers = 0x0002 | 0x0001; // Ctrl + Alt
@@ -1174,6 +1176,9 @@ namespace ScreenCaptureTool.Core
             lines.Add("RunOnStartup=" + RunOnStartup.ToString());
             lines.Add("RunAsAdmin=" + RunAsAdmin.ToString());
             lines.Add("ShowStartupNotification=" + ShowStartupNotification.ToString());
+            string normalizedUpdateMode = NormalizeUpdateMode(UpdateMode);
+            lines.Add("CheckUpdateOnStartup=" + (normalizedUpdateMode != "Off").ToString());
+            lines.Add("UpdateMode=" + normalizedUpdateMode);
                 lines.Add("HotKeyModifiers=" + HotKeyModifiers.ToString());
                 lines.Add("HotKeyVirtualKey=" + HotKeyVirtualKey.ToString());
                 lines.Add("StickerHotKeyModifiers=" + StickerHotKeyModifiers.ToString());
@@ -1467,6 +1472,8 @@ namespace ScreenCaptureTool.Core
             RunOnStartup = other.RunOnStartup;
             RunAsAdmin = other.RunAsAdmin;
             ShowStartupNotification = other.ShowStartupNotification;
+            UpdateMode = NormalizeUpdateMode(other.UpdateMode);
+            CheckUpdateOnStartup = UpdateMode != "Off";
             HotKeyModifiers = other.HotKeyModifiers;
             HotKeyVirtualKey = other.HotKeyVirtualKey;
             StickerHotKeyModifiers = other.StickerHotKeyModifiers;
@@ -1813,6 +1820,20 @@ namespace ScreenCaptureTool.Core
             {
                 bool v;
                 if (bool.TryParse(value, out v)) ShowStartupNotification = v;
+            }
+            else if (string.Equals(key, "CheckUpdateOnStartup", StringComparison.OrdinalIgnoreCase))
+            {
+                bool v;
+                if (bool.TryParse(value, out v))
+                {
+                    CheckUpdateOnStartup = v;
+                    UpdateMode = v ? "Notify" : "Off";
+                }
+            }
+            else if (string.Equals(key, "UpdateMode", StringComparison.OrdinalIgnoreCase))
+            {
+                UpdateMode = NormalizeUpdateMode(value);
+                CheckUpdateOnStartup = UpdateMode != "Off";
             }
             else if (string.Equals(key, "HotKeyModifiers", StringComparison.OrdinalIgnoreCase))
             {
@@ -2783,6 +2804,18 @@ namespace ScreenCaptureTool.Core
                 || string.Equals(v, "True", StringComparison.OrdinalIgnoreCase)) return "On";
             if (string.Equals(v, "Auto", StringComparison.OrdinalIgnoreCase) || v == "自动") return "Auto";
             return "Auto";
+        }
+
+        /// <summary>规范化更新模式（<c>Off</c> 关闭 / <c>Notify</c> 弹窗提醒 / <c>Silent</c> 后台静默，缺省 <c>Notify</c>）。</summary>
+        public static string NormalizeUpdateMode(string value)
+        {
+            if (string.IsNullOrWhiteSpace(value)) return "Notify";
+            string v = value.Trim();
+            if (string.Equals(v, "Off", StringComparison.OrdinalIgnoreCase) || v == "关闭" || v == "关"
+                || string.Equals(v, "False", StringComparison.OrdinalIgnoreCase)) return "Off";
+            if (string.Equals(v, "Silent", StringComparison.OrdinalIgnoreCase) || v == "后台静默" || v == "静默" || v == "自动更新")
+                return "Silent";
+            return "Notify";
         }
 
         /// <summary>规范化「恢复上次关闭的贴图」排序模式（ClosedAt 按关闭时间 / Created 按创建时间）。</summary>

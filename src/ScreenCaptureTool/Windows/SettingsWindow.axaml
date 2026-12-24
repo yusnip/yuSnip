@@ -3598,12 +3598,18 @@
                                             </ScrollViewer>
                                         </controls:ContinuousBorder>
                                         <controls:ContinuousBorder Classes="softDivider" />
-                                        <Grid ColumnDefinitions="*,Auto">
-                                            <TextBlock Text="启动时自动检查更新" Classes="fieldLabel" VerticalAlignment="Center" />
+                                        <Grid Classes="fieldRow" ColumnDefinitions="*,Auto">
+                                            <StackPanel Classes="fieldInfo" Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
+                                                <TextBlock Text="自动更新" Classes="fieldLabel" />
+                                                <TextBlock Text="弹窗提醒会在发现新版时提示；后台静默将在空闲时自动下载并无感重启升级。" Classes="fieldHint" TextWrapping="Wrap" />
+                                            </StackPanel>
                                             <controls:ContinuousBorder Grid.Column="1" Classes="segmentedGroup">
                                                 <StackPanel Orientation="Horizontal">
-                                                    <RadioButton x:Name="RadCheckUpdateOff" GroupName="GrpCheckUpdate" Classes="segmented" Content="关闭" />
-                                                    <RadioButton x:Name="RadCheckUpdateOn" GroupName="GrpCheckUpdate" Classes="segmented" Content="开启" />
+                                                    <RadioButton x:Name="RadUpdateModeOff" GroupName="GrpUpdateMode" Classes="segmented" Content="关闭" />
+                                                    <Rectangle Classes="segmentedDivider" />
+                                                    <RadioButton x:Name="RadUpdateModeNotify" GroupName="GrpUpdateMode" Classes="segmented" Content="弹窗提醒" />
+                                                    <Rectangle Classes="segmentedDivider" />
+                                                    <RadioButton x:Name="RadUpdateModeSilent" GroupName="GrpUpdateMode" Classes="segmented" Content="后台静默" />
                                                 </StackPanel>
                                             </controls:ContinuousBorder>
                                         </Grid>

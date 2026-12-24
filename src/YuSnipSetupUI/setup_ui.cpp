@@ -691,13 +691,15 @@ static int RunSilentPassthrough(const std::wstring& selfPath, const std::wstring
         Sleep(100);
     }
 
-    // Clean up temporary in-app update installer after successful silent upgrade
+    // Clean up temporary in-app update installer without spawning cmd.exe (avoids console flash).
+    // Note: yuSnip.Core.exe automatically sweeps %TEMP%\yusnip_update_*.exe on startup;
+    // MoveFileExW reboot deletion is only a silent fallback if the app is never relaunched.
     if (exitCode == 0) {
         std::wstring tmpDir = TempDir();
         std::wstring selfDir = GetDirectoryName(selfPath);
         std::wstring selfName = GetFileNamePart(selfPath);
         if (PathsEqualInsensitive(selfDir, tmpDir) && StartsWithInsensitive(selfName, L"yusnip_update_")) {
-            ScheduleDeleteSelf(selfPath);
+            MoveFileExW(selfPath.c_str(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT);
         }
     }
     return static_cast<int>(exitCode);
@@ -751,6 +753,8 @@ static void UpdateStartupRunKeyIfLegacy(const std::wstring& origSelfPath, const 
 }
 
 static void ScheduleDeleteSelf(const std::wstring& oldSelfPath) {
+    // Do NOT combine DETACHED_PROCESS with CREATE_NO_WINDOW: on Windows, DETACHED_PROCESS
+    // overrides CREATE_NO_WINDOW and causes cmd.exe to flash a visible console window.
     std::wstring cmd = L"cmd.exe /d /c ping -n 2 127.0.0.1 >nul & del /f /q \"" + oldSelfPath + L"\"";
     std::vector<wchar_t> mutableCmd(cmd.begin(), cmd.end());
     mutableCmd.push_back(L'\0');
@@ -761,7 +765,7 @@ static void ScheduleDeleteSelf(const std::wstring& oldSelfPath) {
     si.wShowWindow = SW_HIDE;
     PROCESS_INFORMATION pi{};
     if (CreateProcessW(nullptr, mutableCmd.data(), nullptr, nullptr, FALSE,
-            CREATE_NO_WINDOW | DETACHED_PROCESS, nullptr, nullptr, &si, &pi)) {
+            CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
         CloseHandle(pi.hThread);
         CloseHandle(pi.hProcess);
     }
