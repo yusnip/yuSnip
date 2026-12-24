@@ -1140,6 +1140,7 @@ public sealed class CaptureSession
         void ApplyCaptureEffectPreview()
         {
             window.Layer.EffectRadiusPx = CaptureCornerRadiusPx;
+            window.Annotation.SpotlightBoundsCornerRadiusPx = CaptureCornerRadiusPx;
             window.Layer.EffectStrokePx = CaptureStrokePx;
             window.Layer.EffectStrokeArgb = CaptureStrokeArgb;
             window.Layer.EffectShadow = UseCaptureShadow;
@@ -6213,7 +6214,12 @@ public sealed class CaptureSession
             pathPointerCaptured = false;
             IPointer? pointer = pathPointer; pathPointer = null; pointer?.Capture(null);
         }
-        void RefreshPathPreview() => window.Layer.SetPathGeometry(pathEditor.Geometry(), pathEditor.Geometry(true, window.Bounds.Size));
+        void RefreshPathPreview()
+        {
+            var outline = pathEditor.Geometry();
+            window.Layer.SetPathGeometry(outline, pathEditor.Geometry(true, window.Bounds.Size));
+            window.Annotation.SpotlightBoundsPathGeometry = outline;
+        }
         pathEditor.PreviewChanged += RefreshPathPreview;
         // Button 可能消费后续指针事件，进入浮栏时先撤掉上一帧放大镜。
         window.ModeToolbar.PointerEntered += (_, _) => HideMagnifier(window);
@@ -6238,7 +6244,9 @@ public sealed class CaptureSession
             _selectionPath = pathEditor.Path;
             if (pathEditor.Mode == CaptureSelectionMode.Rectangle)
             {
-                window.Layer.SetPathGeometry(null, null); return;
+                window.Layer.SetPathGeometry(null, null);
+                window.Annotation.SpotlightBoundsPathGeometry = null;
+                return;
             }
             StopAutoHoverAnimation(); currentHighlight = pressedHighlight = null;
             autoDetect.IsPaused = true; hasManualSelection = pathEditor.IsClosed;

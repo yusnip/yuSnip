@@ -2194,12 +2194,7 @@ public partial class SettingsWindow : Window
                 ? "图片到图片：本机 OCR + LaMa 无痕背景修复与重排；文字翻译由所选引擎完成。"
                 : "图片到文本：OCR 识别后翻译为纯文本；图片到图片：由服务商接口将译文覆盖回原图对应位置。";
 
-        bool showLocalPipelineCard = localActive || bingActive;
-        if (LocalMtCard != null) LocalMtCard.IsVisible = showLocalPipelineCard;
-        if (RowLocalMtTier != null) RowLocalMtTier.IsVisible = localActive;
-        if (DividerLocalMtTier != null) DividerLocalMtTier.IsVisible = localActive;
-        if (DividerLocalMtIdle != null) DividerLocalMtIdle.IsVisible = localActive;
-        if (RowLocalMtIdle != null) RowLocalMtIdle.IsVisible = localActive;
+        if (LocalMtCard != null) LocalMtCard.IsVisible = localActive;
 
         if (BaiduKeyCard != null) BaiduKeyCard.IsVisible = baiduActive;
         if (YoudaoKeyCard != null) YoudaoKeyCard.IsVisible = youdaoActive;
@@ -2279,8 +2274,18 @@ public partial class SettingsWindow : Window
     /// </summary>
     private void UpdateTranslateTextOnlyRows()
     {
+        bool isTextMode = RadTranslateImageToText?.IsChecked == true;
+        bool isImageMode = RadTranslateImageToImage?.IsChecked == true;
         if (PnlTranslateTextOnly != null)
-            PnlTranslateTextOnly.IsVisible = RadTranslateImageToText?.IsChecked == true;
+            PnlTranslateTextOnly.IsVisible = isTextMode;
+
+        if (PnlTranslateImageOnly != null)
+        {
+            bool enabled = RadTranslateOn?.IsChecked == true;
+            string activeTag = (CmbTranslateProvider?.SelectedItem as ComboBoxItem)?.Tag as string ?? "Bing";
+            bool usesLocalInpaint = enabled && (activeTag == "Bing" || activeTag == "Local");
+            PnlTranslateImageOnly.IsVisible = isImageMode && usesLocalInpaint;
+        }
     }
 
     private void PopulateTranslateLanguages(string? currentCode)
@@ -7730,6 +7735,13 @@ public partial class SettingsWindow : Window
             Description = "选择仅提取文本翻译还是在原图上涂抹替换译文（图片到文本 / 图片到图片）。",
             Keywords = "tupianfanyi image translate 翻译模式 图片翻译模式 图片到文本 图片到图片 原位替换 涂抹翻译",
             GetTarget = () => RadTranslateImageToText
+        });
+        _searchIndex.Add(new SettingSearchItem
+        {
+            Id = "translate.inpaint", Page = SettingsPage.Translate, Category = "OCR与翻译",
+            Title = "背景修复精度", Description = "图片到图片模式下控制本机 LaMa 文字擦除后的背景修补精细度（极速 / 标准 / 精修）。",
+            Keywords = "inpaint lama xiufu beijing 背景修复 修复精度 极速 标准 精修 图片到图片",
+            GetTarget = () => RadTranslateInpaintStandard
         });
         _searchIndex.Add(new SettingSearchItem
         {

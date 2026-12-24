@@ -189,6 +189,37 @@ public sealed class AnnotationLayer : Control
         }
     }
 
+    private int _spotlightBoundsCornerRadiusPx;
+    private Geometry? _spotlightBoundsPathGeometry;
+    private Rect _cachedSpotlightOverlayRect;
+    private double _cachedSpotlightOverlayRadiusDip = -1.0;
+    private Geometry? _cachedSpotlightOverlayGeometry;
+
+    /// <summary>聚光灯暗幕外轮廓的物理圆角半径（px），与选区超椭圆圆角口径一致，避免圆角外侧四角叠加暗块。</summary>
+    public int SpotlightBoundsCornerRadiusPx
+    {
+        get => _spotlightBoundsCornerRadiusPx;
+        set
+        {
+            int clamped = Math.Max(0, value);
+            if (_spotlightBoundsCornerRadiusPx == clamped) return;
+            _spotlightBoundsCornerRadiusPx = clamped;
+            InvalidateVisual();
+        }
+    }
+
+    /// <summary>路径选区（自由套索/椭圆）的 DIP 闭合轮廓；设置后聚光灯暗幕将按该轮廓裁切而非外接矩形。</summary>
+    public Geometry? SpotlightBoundsPathGeometry
+    {
+        get => _spotlightBoundsPathGeometry;
+        set
+        {
+            if (ReferenceEquals(_spotlightBoundsPathGeometry, value)) return;
+            _spotlightBoundsPathGeometry = value;
+            InvalidateVisual();
+        }
+    }
+
     private Guid? _selectedShapeId;
 
     public Guid? SelectedShapeId
@@ -1261,6 +1292,29 @@ public sealed class AnnotationLayer : Control
         context.DrawRectangle(fill, pen, rect);
     }
 
+    private Geometry GetSpotlightBoundsOverlayGeometry(Rect boundsDip)
+    {
+        if (_spotlightBoundsPathGeometry != null) return _spotlightBoundsPathGeometry;
+
+        double radiusDip = _spotlightBoundsCornerRadiusPx > 0
+            ? Math.Min(_spotlightBoundsCornerRadiusPx * ScreenToDipScale, Math.Min(boundsDip.Width, boundsDip.Height) / 2.0)
+            : 0.0;
+        if (radiusDip <= 0.5) return new RectangleGeometry(boundsDip);
+
+        if (_cachedSpotlightOverlayGeometry != null
+            && _cachedSpotlightOverlayRect == boundsDip
+            && Math.Abs(_cachedSpotlightOverlayRadiusDip - radiusDip) < 1e-4)
+        {
+            return _cachedSpotlightOverlayGeometry;
+        }
+
+        Geometry rounded = Services.SelectionVisuals.BuildRoundedOutline(boundsDip, radiusDip);
+        _cachedSpotlightOverlayRect = boundsDip;
+        _cachedSpotlightOverlayRadiusDip = radiusDip;
+        _cachedSpotlightOverlayGeometry = rounded;
+        return rounded;
+    }
+
     private void DrawSpotlightMask(DrawingContext context, IReadOnlyList<SpotlightShape> spotlights)
     {
         if (spotlights.Count == 0) return;
@@ -1274,7 +1328,7 @@ public sealed class AnnotationLayer : Control
         Geometry? unionHoles = CreateSpotlightUnionGeometry(spotlights);
         if (unionHoles == null) return;
 
-        var overlay = new RectangleGeometry(ToDip(boundsScreen));
+        Geometry overlay = GetSpotlightBoundsOverlayGeometry(ToDip(boundsScreen));
         var mask = new CombinedGeometry(GeometryCombineMode.Exclude, overlay, unionHoles);
         var fill = new SolidColorBrush(Color.FromArgb(alpha, 0, 0, 0));
         context.DrawGeometry(fill, null, mask);

@@ -668,6 +668,9 @@ public partial class StickerWindow : Window, ScreenCaptureTool.Services.IAnnotat
             StickerAnnotationLayer.SourceScreenRect = new System.Drawing.Rectangle(0, 0, clean.Width, clean.Height);
             StickerAnnotationLayer.SpotlightBoundsScreenRect =
                 new System.Drawing.RectangleF(0, 0, clean.Width, clean.Height);
+            StickerAnnotationLayer.SpotlightBoundsCornerRadiusPx = _bakedShadowPadPx == 0 && _bakedCardGeometry.ContentRadiusPx > 0
+                ? (int)Math.Round(_bakedCardGeometry.ContentRadiusPx)
+                : 0;
             StickerAnnotationLayer.ScreenOrigin = new Avalonia.PixelPoint(0, 0);
             // 内容物理像素 → 图层本地 DIP 必须与 ApplyScale 的贴合公式（DIP = 源px × _scale / DPI）互逆。
             // 旧写法 1/(_scale*DPI) 只在 _scale=1 时恰好相等，贴图一缩放笔迹就按 _scale² 倍错位浮起。
