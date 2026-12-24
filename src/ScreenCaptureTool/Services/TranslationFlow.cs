@@ -133,7 +133,9 @@ public static class TranslationFlow
             TranslationProvider.Bing =>
                 ocrReady && (candidate.Kind == PendingKind.OcrText || DependencyManager.IsInpaintAvailable()),
             TranslationProvider.Baidu or TranslationProvider.Youdao =>
-                candidate.Kind == PendingKind.StickerImage || ocrReady,
+                config.UseCloudImageTranslation
+                    ? (candidate.Kind == PendingKind.StickerImage || ocrReady)
+                    : (ocrReady && (candidate.Kind == PendingKind.OcrText || DependencyManager.IsInpaintAvailable())),
             _ => false,
         };
         if (!ready) return;
@@ -178,7 +180,7 @@ public static class TranslationFlow
         }
     }
 
-    /// <summary>Microsoft Bing Translator 与本地离线模型在本机生成译文图；付费服务（百度/有道）继续使用各自产商图片接口。</summary>
+    /// <summary>百度/有道可选「本机合成」（默认：OCR + 批量文本翻译 + LaMa 修复重排）或「云端原厂」（产商图片 API）；微软与本地模型固定走本机合成。</summary>
     public static async Task<ImageTranslationResult> TranslateImageAsync(TranslationService translator, byte[] png,
         CancellationToken ct = default)
         => await TranslateImageAsync(translator, png, null, null, ct).ConfigureAwait(false);
@@ -187,7 +189,8 @@ public static class TranslationFlow
     public static async Task<ImageTranslationResult> TranslateImageAsync(TranslationService translator, byte[] png,
         StickerWindow? ownerSticker, Action<string>? onStageStatus, CancellationToken ct = default)
     {
-        if (translator.Config.Provider is TranslationProvider.Baidu or TranslationProvider.Youdao)
+        if (translator.Config.Provider is TranslationProvider.Baidu or TranslationProvider.Youdao
+            && translator.Config.UseCloudImageTranslation)
             return await translator.TranslateImageAsync(png, ct).ConfigureAwait(false);
         ct.ThrowIfCancellationRequested();
 

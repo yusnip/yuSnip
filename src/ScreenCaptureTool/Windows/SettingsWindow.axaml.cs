@@ -580,6 +580,8 @@ public partial class SettingsWindow : Window
         if (RadTranslateInpaintFast != null) RadTranslateInpaintFast.IsChecked = inpaintQ == "Fast";
         if (RadTranslateInpaintStandard != null) RadTranslateInpaintStandard.IsChecked = inpaintQ == "Standard";
         if (RadTranslateInpaintUltra != null) RadTranslateInpaintUltra.IsChecked = inpaintQ == "Ultra";
+        if (RadTranslateImgEngineLocal != null) RadTranslateImgEngineLocal.IsChecked = !s.TranslateUseCloudImageApi;
+        if (RadTranslateImgEngineCloud != null) RadTranslateImgEngineCloud.IsChecked = s.TranslateUseCloudImageApi;
         RadTranslateStreamOn.IsChecked = s.TranslateStreamEnabled;
         RadTranslateStreamOff.IsChecked = !s.TranslateStreamEnabled;
 
@@ -936,6 +938,8 @@ public partial class SettingsWindow : Window
         if (RadTranslateInpaintFast != null) RadTranslateInpaintFast.IsCheckedChanged += (_, _) => AutoSaveSettings();
         if (RadTranslateInpaintStandard != null) RadTranslateInpaintStandard.IsCheckedChanged += (_, _) => AutoSaveSettings();
         if (RadTranslateInpaintUltra != null) RadTranslateInpaintUltra.IsCheckedChanged += (_, _) => AutoSaveSettings();
+        if (RadTranslateImgEngineLocal != null) RadTranslateImgEngineLocal.IsCheckedChanged += (_, _) => { AutoSaveSettings(); UpdateTranslateTextOnlyRows(); };
+        if (RadTranslateImgEngineCloud != null) RadTranslateImgEngineCloud.IsCheckedChanged += (_, _) => { AutoSaveSettings(); UpdateTranslateTextOnlyRows(); };
 
         // AI
         RadAiUseDefaultPromptOn.IsCheckedChanged += (_, _) => AutoSaveSettings();
@@ -1120,6 +1124,7 @@ public partial class SettingsWindow : Window
             if (RadTranslateInpaintFast?.IsChecked == true) _settings.TranslateInpaintQuality = "Fast";
             else if (RadTranslateInpaintUltra?.IsChecked == true) _settings.TranslateInpaintQuality = "Ultra";
             else if (RadTranslateInpaintStandard?.IsChecked == true) _settings.TranslateInpaintQuality = "Standard";
+            _settings.TranslateUseCloudImageApi = RadTranslateImgEngineCloud?.IsChecked == true;
             if (RadTranslateStreamOn != null) _settings.TranslateStreamEnabled = RadTranslateStreamOn.IsChecked == true;
 
             if (RadTranslateMiniPosCenter?.IsChecked == true)
@@ -2202,7 +2207,10 @@ public partial class SettingsWindow : Window
         if (RadTranslateImageToImage != null)
         {
             RadTranslateImageToImage.IsEnabled = true;
-            ToolTip.SetTip(RadTranslateImageToImage, (localActive || bingActive) ? "复用本机 OCR + LaMa 修复 + 所选翻译引擎" : null);
+            bool cloudImg = (baiduActive || youdaoActive) && RadTranslateImgEngineCloud?.IsChecked == true;
+            ToolTip.SetTip(RadTranslateImageToImage, cloudImg
+                ? "直接调用百度/有道原厂图片翻译接口（按次计费，免本地修复组件）"
+                : "复用本机 OCR + LaMa 修复 + 所选翻译引擎（省图片额度）");
         }
 
         if (localActive)
@@ -2283,8 +2291,15 @@ public partial class SettingsWindow : Window
         {
             bool enabled = RadTranslateOn?.IsChecked == true;
             string activeTag = (CmbTranslateProvider?.SelectedItem as ComboBoxItem)?.Tag as string ?? "Bing";
-            bool usesLocalInpaint = enabled && (activeTag == "Bing" || activeTag == "Local");
-            PnlTranslateImageOnly.IsVisible = isImageMode && usesLocalInpaint;
+            bool isCloudProvider = activeTag == "Baidu" || activeTag == "Youdao";
+            bool useCloudApi = isCloudProvider && RadTranslateImgEngineCloud?.IsChecked == true;
+            bool usesLocalInpaint = enabled && (!isCloudProvider || !useCloudApi);
+
+            if (PnlTranslateImageEngine != null)
+                PnlTranslateImageEngine.IsVisible = isImageMode && enabled && isCloudProvider;
+            if (PnlTranslateInpaintQuality != null)
+                PnlTranslateInpaintQuality.IsVisible = isImageMode && usesLocalInpaint;
+            PnlTranslateImageOnly.IsVisible = isImageMode && enabled;
         }
     }
 
@@ -7735,6 +7750,13 @@ public partial class SettingsWindow : Window
             Description = "选择仅提取文本翻译还是在原图上涂抹替换译文（图片到文本 / 图片到图片）。",
             Keywords = "tupianfanyi image translate 翻译模式 图片翻译模式 图片到文本 图片到图片 原位替换 涂抹翻译",
             GetTarget = () => RadTranslateImageToText
+        });
+        _searchIndex.Add(new SettingSearchItem
+        {
+            Id = "translate.imageEngine", Page = SettingsPage.Translate, Category = "OCR与翻译",
+            Title = "图片翻译方式", Description = "百度/有道在图片到图片模式下可选「本机合成」（省图片额度）或「云端原厂」（免本机修复组件）。",
+            Keywords = "图片翻译方式 本机合成 云端原厂 百度 有道 额度",
+            GetTarget = () => RadTranslateImgEngineLocal
         });
         _searchIndex.Add(new SettingSearchItem
         {

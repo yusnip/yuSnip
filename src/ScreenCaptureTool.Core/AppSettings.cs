@@ -260,6 +260,8 @@ namespace ScreenCaptureTool.Core
         public string TranslateMode = "ImageToText";
         /// <summary>本机背景修复精细度：Fast（极速）/ Standard（标准，默认）/ Ultra（精修）。</summary>
         public string TranslateInpaintQuality = "Standard";
+        /// <summary>百度/有道图片翻译是否使用产商原厂云端图片翻译 API（默认 false，优先使用本机合成省额度）。</summary>
+        public bool TranslateUseCloudImageApi = false;
         /// <summary>本地翻译模型档位：Lite（110MB 仅英→中）/ Pro（578MB 混元 102 语种，默认）。</summary>
         public string TranslateLocalTier = "Pro";
         /// <summary>用户是否已显式选择过本地翻译模型档位（设置页切换或首次弹窗确认后置为 true）。</summary>
@@ -1196,6 +1198,7 @@ namespace ScreenCaptureTool.Core
                 lines.Add("TranslateSecondaryTargetLanguage=" + (TranslateSecondaryTargetLanguage ?? "en"));
             lines.Add("TranslateMode=" + NormalizeTranslateMode(TranslateMode));
             lines.Add("TranslateInpaintQuality=" + NormalizeTranslateInpaintQuality(TranslateInpaintQuality));
+            lines.Add("TranslateUseCloudImageApi=" + TranslateUseCloudImageApi.ToString());
             lines.Add("TranslateLocalTier=" + NormalizeTranslateLocalTier(TranslateLocalTier));
             lines.Add("TranslateLocalTierChosen=" + TranslateLocalTierChosen.ToString());
             lines.Add("TranslateLocalIdleMinutes=" + NormalizeTranslateLocalIdleMinutes(TranslateLocalIdleMinutes).ToString(System.Globalization.CultureInfo.InvariantCulture));
@@ -1486,6 +1489,7 @@ namespace ScreenCaptureTool.Core
             TranslateSecondaryTargetLanguage = other.TranslateSecondaryTargetLanguage;
             TranslateMode = NormalizeTranslateMode(other.TranslateMode);
             TranslateInpaintQuality = NormalizeTranslateInpaintQuality(other.TranslateInpaintQuality);
+            TranslateUseCloudImageApi = other.TranslateUseCloudImageApi;
             TranslateLocalTier = NormalizeTranslateLocalTier(other.TranslateLocalTier);
             TranslateLocalTierChosen = other.TranslateLocalTierChosen;
             TranslateLocalIdleMinutes = NormalizeTranslateLocalIdleMinutes(other.TranslateLocalIdleMinutes);
@@ -1893,6 +1897,10 @@ namespace ScreenCaptureTool.Core
             else if (string.Equals(key, "TranslateSecondaryTargetLanguage", StringComparison.OrdinalIgnoreCase)) TranslateSecondaryTargetLanguage = string.IsNullOrWhiteSpace(value) ? "en" : value;
             else if (string.Equals(key, "TranslateMode", StringComparison.OrdinalIgnoreCase)) TranslateMode = NormalizeTranslateMode(value);
             else if (string.Equals(key, "TranslateInpaintQuality", StringComparison.OrdinalIgnoreCase)) TranslateInpaintQuality = NormalizeTranslateInpaintQuality(value);
+            else if (string.Equals(key, "TranslateUseCloudImageApi", StringComparison.OrdinalIgnoreCase))
+            {
+                if (bool.TryParse(value, out bool useCloud)) TranslateUseCloudImageApi = useCloud;
+            }
             else if (string.Equals(key, "TranslateLocalTier", StringComparison.OrdinalIgnoreCase)) TranslateLocalTier = NormalizeTranslateLocalTier(value);
             else if (string.Equals(key, "TranslateLocalTierChosen", StringComparison.OrdinalIgnoreCase))
             {
@@ -2596,6 +2604,7 @@ namespace ScreenCaptureTool.Core
                     ? Translation.TranslationMode.ImageToImage
                     : Translation.TranslationMode.ImageToText,
                 InpaintQuality = ParseTranslateInpaintQuality(TranslateInpaintQuality),
+                UseCloudImageTranslation = TranslateUseCloudImageApi,
                 LocalTier = ParseTranslateLocalTier(TranslateLocalTier),
                 LocalIdleUnloadMinutes = NormalizeTranslateLocalIdleMinutes(TranslateLocalIdleMinutes),
             };

@@ -1,6 +1,7 @@
 #nullable enable
 
 using System;
+using System.Collections.Generic;
 using System.Net.Http;
 using System.Security.Cryptography;
 using System.Text;
@@ -129,6 +130,74 @@ public sealed class YoudaoTranslationProvider : ITranslationProvider
             AppLogger.Error("YoudaoTranslationProvider.TranslateTextAsync 异常", ex);
             return TextTranslationResult.Fail("NETWORK", "网络请求失败: " + ex.Message);
         }
+    }
+
+    /// <summary>批量分段文本翻译（换行拼批，单批上限 30 条 / 2500 字符），供本机合成图片翻译提速使用。</summary>
+    public async Task<TextSegmentsTranslationResult> TranslateSegmentsBatchAsync(
+        IReadOnlyList<string> segments,
+        string sourceLang,
+        string targetLang,
+        CancellationToken ct = default)
+    {
+        if (segments.Count == 0)
+            return new() { Success = true, Translations = new List<string>() };
+
+        var sanitized = new List<string>(segments.Count);
+        for (int i = 0; i < segments.Count; i++)
+        {
+            string s = (segments[i] ?? string.Empty).Replace("\r\n", " ").Replace('\r', ' ').Replace('\n', ' ').Trim();
+            sanitized.Add(s);
+        }
+
+        const int maxItemsPerBatch = 30;
+        const int maxCharsPerBatch = 2500;
+        var allTranslations = new List<string>(segments.Count);
+        int offset = 0;
+
+        while (offset < sanitized.Count)
+        {
+            if (offset > 0)
+                await Task.Delay(1100, ct).ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
+
+            var batch = new List<string>();
+            int batchChars = 0;
+            while (offset + batch.Count < sanitized.Count && batch.Count < maxItemsPerBatch)
+            {
+                string item = sanitized[offset + batch.Count];
+                int addLen = item.Length + (batch.Count > 0 ? 1 : 0);
+                if (batch.Count > 0 && batchChars + addLen > maxCharsPerBatch)
+                    break;
+                batch.Add(item);
+                batchChars += addLen;
+            }
+
+            string joined = string.Join('\n', batch);
+            var res = await TranslateTextAsync(joined, sourceLang, targetLang, ct).ConfigureAwait(false);
+            if (!res.Success)
+                return TextSegmentsTranslationResult.Fail(res.ErrorCode ?? "UNKNOWN", res.ErrorMessage ?? "有道翻译失败");
+
+            var lines = (res.TranslatedText ?? string.Empty)
+                .Split('\n', StringSplitOptions.RemoveEmptyEntries);
+            var trimmed = new List<string>(lines.Length);
+            foreach (string line in lines)
+            {
+                string t = line.Trim();
+                if (!string.IsNullOrEmpty(t))
+                    trimmed.Add(t);
+            }
+
+            if (trimmed.Count != batch.Count)
+            {
+                AppLogger.Warn($"[翻译] 有道批量条目数不一致：期望 {batch.Count}，实得 {trimmed.Count}，将分治重试");
+                return TextSegmentsTranslationResult.Fail("BATCH_MISMATCH", $"有道批量返回条数不一致 ({trimmed.Count}/{batch.Count})");
+            }
+
+            allTranslations.AddRange(trimmed);
+            offset += batch.Count;
+        }
+
+        return new() { Success = true, Translations = allTranslations };
     }
 
     // ── 图片翻译 ──────────────────────────────────────────────

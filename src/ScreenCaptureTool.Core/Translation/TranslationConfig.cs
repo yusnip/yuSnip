@@ -56,6 +56,9 @@ public sealed class TranslationConfig
     /// <summary>图片翻译的结果呈现模式。</summary>
     public TranslationMode Mode { get; set; } = TranslationMode.ImageToText;
 
+    /// <summary>百度/有道图片翻译是否使用产商原厂云端图片翻译 API（false = 本机 OCR + 文本翻译 + LaMa 修复合成，true = 原厂云端按次接口）。</summary>
+    public bool UseCloudImageTranslation { get; set; } = false;
+
     /// <summary>本机背景修复精细度档位（默认标准：短边归一化 1024px + 自适应多尺度拼图）。</summary>
     public InpaintQuality InpaintQuality { get; set; } = InpaintQuality.Standard;
 

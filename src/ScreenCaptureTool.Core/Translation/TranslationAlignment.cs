@@ -72,7 +72,15 @@ public sealed partial class TranslationService
         }
         else if (_provider is BaiduTranslationProvider baidu)
         {
-            return await TranslateBaiduDivideAndConquerAsync(baidu, segments, sourceLang, targetLang, ct).ConfigureAwait(false);
+            return await TranslateBatchDivideAndConquerAsync(
+                (batch, s, t, token) => baidu.TranslateSegmentsBatchAsync(batch, s, t, token),
+                segments, sourceLang, targetLang, ct).ConfigureAwait(false);
+        }
+        else if (_provider is YoudaoTranslationProvider youdao)
+        {
+            return await TranslateBatchDivideAndConquerAsync(
+                (batch, s, t, token) => youdao.TranslateSegmentsBatchAsync(batch, s, t, token),
+                segments, sourceLang, targetLang, ct).ConfigureAwait(false);
         }
         else
         {
@@ -98,9 +106,10 @@ public sealed partial class TranslationService
     public Task<TextTranslationResult> TranslateTextAlignedAsync(string source, string sourceLang,
         string targetLang, CancellationToken ct = default) => TranslateDocumentAsync(source, sourceLang, targetLang, null, ct);
 
-    /// <summary>百度分治批量重试：若某批出现条数不一致，则对半拆分重试而非逐条退回 1.1s 串行。</summary>
-    private async Task<TextSegmentsTranslationResult> TranslateBaiduDivideAndConquerAsync(
-        BaiduTranslationProvider baidu, IReadOnlyList<string> segments, string sourceLang, string targetLang, CancellationToken ct)
+    /// <summary>通用分治批量重试（百度/有道共用）：若某批出现条数不一致，则对半拆分重试而非逐条退回串行。</summary>
+    private async Task<TextSegmentsTranslationResult> TranslateBatchDivideAndConquerAsync(
+        Func<IReadOnlyList<string>, string, string, CancellationToken, Task<TextSegmentsTranslationResult>> batchCall,
+        IReadOnlyList<string> segments, string sourceLang, string targetLang, CancellationToken ct)
     {
         if (segments.Count == 0)
             return new() { Success = true, Translations = new List<string>() };
@@ -109,7 +118,7 @@ public sealed partial class TranslationService
         {
             ct.ThrowIfCancellationRequested();
             var single = await TranslateTextAsync(segments[0], sourceLang, targetLang, ct).ConfigureAwait(false);
-            if (!single.Success && single.ErrorCode is "411" or "54003" or "59004" or "RATE_LIMITED")
+            if (!single.Success && single.ErrorCode is "411" or "1411" or "5411" or "54003" or "59004" or "RATE_LIMITED")
             {
                 await Task.Delay(1200, ct).ConfigureAwait(false);
                 single = await TranslateTextAsync(segments[0], sourceLang, targetLang, ct).ConfigureAwait(false);
@@ -120,11 +129,11 @@ public sealed partial class TranslationService
             return new() { Success = true, Translations = new List<string> { single.TranslatedText } };
         }
 
-        var batchRes = await baidu.TranslateSegmentsBatchAsync(segments, sourceLang, targetLang, ct).ConfigureAwait(false);
-        if (!batchRes.Success && batchRes.ErrorCode is "54003" or "59004" or "RATE_LIMITED")
+        var batchRes = await batchCall(segments, sourceLang, targetLang, ct).ConfigureAwait(false);
+        if (!batchRes.Success && batchRes.ErrorCode is "411" or "1411" or "5411" or "54003" or "59004" or "RATE_LIMITED")
         {
             await Task.Delay(1200, ct).ConfigureAwait(false);
-            batchRes = await baidu.TranslateSegmentsBatchAsync(segments, sourceLang, targetLang, ct).ConfigureAwait(false);
+            batchRes = await batchCall(segments, sourceLang, targetLang, ct).ConfigureAwait(false);
         }
         if (batchRes.Success || batchRes.ErrorCode != "BATCH_MISMATCH")
             return batchRes;
@@ -135,10 +144,10 @@ public sealed partial class TranslationService
         var right = new List<string>(segments.Count - mid);
         for (int i = mid; i < segments.Count; i++) right.Add(segments[i]);
 
-        var leftRes = await TranslateBaiduDivideAndConquerAsync(baidu, left, sourceLang, targetLang, ct).ConfigureAwait(false);
+        var leftRes = await TranslateBatchDivideAndConquerAsync(batchCall, left, sourceLang, targetLang, ct).ConfigureAwait(false);
         if (!leftRes.Success) return leftRes;
         await Task.Delay(1100, ct).ConfigureAwait(false);
-        var rightRes = await TranslateBaiduDivideAndConquerAsync(baidu, right, sourceLang, targetLang, ct).ConfigureAwait(false);
+        var rightRes = await TranslateBatchDivideAndConquerAsync(batchCall, right, sourceLang, targetLang, ct).ConfigureAwait(false);
         if (!rightRes.Success) return rightRes;
 
         var merged = new List<string>(segments.Count);

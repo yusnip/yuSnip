@@ -2573,27 +2573,47 @@
                                                 </controls:ContinuousBorder>
                                             </Grid>
                                         </StackPanel>
-                                        <!-- 只有「图片到图片」且使用本机 LaMa 修复的引擎（微软翻译 / 本地离线模型）才显示 -->
+                                        <!-- 仅「图片到图片」模式下显示：百度/有道可选「本机合成 / 云端原厂」；使用本机 LaMa 修复时显示「背景修复精度」 -->
                                         <StackPanel x:Name="PnlTranslateImageOnly" Spacing="12" IsVisible="False">
-                                            <controls:ContinuousBorder Classes="softDivider" />
-                                            <Grid x:Name="RowTranslateInpaint" Classes="fieldRow" ColumnDefinitions="*,Auto">
-                                                <StackPanel Classes="fieldInfo" Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
-                                                    <TextBlock Text="背景修复精度" Classes="fieldLabel" />
-                                                    <TextBlock Text="影响文字擦除后的背景修补速度与细节，推荐「标准」。" Classes="fieldHint" TextWrapping="Wrap" />
-                                                </StackPanel>
-                                                <controls:ContinuousBorder Grid.Column="1" Classes="segmentedGroup" VerticalAlignment="Center">
-                                                    <StackPanel Orientation="Horizontal">
-                                                        <RadioButton x:Name="RadTranslateInpaintFast" GroupName="GrpTranslateInpaintQuality" Classes="segmented" Content="极速"
-                                                                     ToolTip.Tip="单次全局修复，速度最快" />
-                                                        <Rectangle Classes="segmentedDivider" />
-                                                        <RadioButton x:Name="RadTranslateInpaintStandard" GroupName="GrpTranslateInpaintQuality" Classes="segmented" Content="标准"
-                                                                     ToolTip.Tip="短边 1024px 均衡修补，兼顾速度与质感（推荐）" />
-                                                        <Rectangle Classes="segmentedDivider" />
-                                                        <RadioButton x:Name="RadTranslateInpaintUltra" GroupName="GrpTranslateInpaintQuality" Classes="segmented" Content="精修"
-                                                                     ToolTip.Tip="1536px 高清修补并还原纹理颗粒，耗时较长" />
+                                            <StackPanel x:Name="PnlTranslateImageEngine" Spacing="12" IsVisible="False">
+                                                <controls:ContinuousBorder Classes="softDivider" />
+                                                <Grid x:Name="RowTranslateImageEngine" Classes="fieldRow" ColumnDefinitions="*,Auto">
+                                                    <StackPanel Classes="fieldInfo" Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
+                                                        <TextBlock Text="图片翻译方式" Classes="fieldLabel" />
+                                                        <TextBlock Text="本机合成省图片额度且原图不上传；云端原厂免下载修复组件。" Classes="fieldHint" TextWrapping="Wrap" />
                                                     </StackPanel>
-                                                </controls:ContinuousBorder>
-                                            </Grid>
+                                                    <controls:ContinuousBorder Grid.Column="1" Classes="segmentedGroup" VerticalAlignment="Center">
+                                                        <StackPanel Orientation="Horizontal">
+                                                            <RadioButton x:Name="RadTranslateImgEngineLocal" GroupName="GrpTranslateImageEngine" Classes="segmented" Content="本机合成"
+                                                                         ToolTip.Tip="本地 OCR + 文本翻译 + 本机背景修复重排（仅消耗文本额度，推荐）" />
+                                                            <Rectangle Classes="segmentedDivider" />
+                                                            <RadioButton x:Name="RadTranslateImgEngineCloud" GroupName="GrpTranslateImageEngine" Classes="segmented" Content="云端原厂"
+                                                                         ToolTip.Tip="直接调用百度/有道原厂图片翻译接口（按次消耗图片额度，免本机修复组件）" />
+                                                        </StackPanel>
+                                                    </controls:ContinuousBorder>
+                                                </Grid>
+                                            </StackPanel>
+                                            <StackPanel x:Name="PnlTranslateInpaintQuality" Spacing="12" IsVisible="False">
+                                                <controls:ContinuousBorder Classes="softDivider" />
+                                                <Grid x:Name="RowTranslateInpaint" Classes="fieldRow" ColumnDefinitions="*,Auto">
+                                                    <StackPanel Classes="fieldInfo" Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
+                                                        <TextBlock Text="背景修复精度" Classes="fieldLabel" />
+                                                        <TextBlock Text="影响文字擦除后的背景修补速度与细节，推荐「标准」。" Classes="fieldHint" TextWrapping="Wrap" />
+                                                    </StackPanel>
+                                                    <controls:ContinuousBorder Grid.Column="1" Classes="segmentedGroup" VerticalAlignment="Center">
+                                                        <StackPanel Orientation="Horizontal">
+                                                            <RadioButton x:Name="RadTranslateInpaintFast" GroupName="GrpTranslateInpaintQuality" Classes="segmented" Content="极速"
+                                                                         ToolTip.Tip="单次全局修复，速度最快" />
+                                                            <Rectangle Classes="segmentedDivider" />
+                                                            <RadioButton x:Name="RadTranslateInpaintStandard" GroupName="GrpTranslateInpaintQuality" Classes="segmented" Content="标准"
+                                                                         ToolTip.Tip="短边 1024px 均衡修补，兼顾速度与质感（推荐）" />
+                                                            <Rectangle Classes="segmentedDivider" />
+                                                            <RadioButton x:Name="RadTranslateInpaintUltra" GroupName="GrpTranslateInpaintQuality" Classes="segmented" Content="精修"
+                                                                         ToolTip.Tip="1536px 高清修补并还原纹理颗粒，耗时较长" />
+                                                        </StackPanel>
+                                                    </controls:ContinuousBorder>
+                                                </Grid>
+                                            </StackPanel>
                                         </StackPanel>
                                     </StackPanel>
                                 </controls:ContinuousBorder>
