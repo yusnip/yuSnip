@@ -47,6 +47,8 @@ public partial class TranslateMiniWindow : Window
     private string _effectiveTargetLang = TranslationLanguage.ChineseSimplified;
     private string? _detectedSourceLang;
     private TranslationResult? _result;
+    private List<TranslatedUnit>? _inFlightUnits;
+    private readonly object _inFlightLock = new();
     private byte[]? _sourceImagePng;
     private IReadOnlyList<ScreenCaptureTool.Core.Capture.OcrLineRegion>? _ocrLines;
 
@@ -141,6 +143,7 @@ public partial class TranslateMiniWindow : Window
         _sourceText = sourceText ?? string.Empty;
         _targetText = string.Empty;
         _result = null;
+        lock (_inFlightLock) _inFlightUnits = null;
         _sourceImagePng = sourceImagePng;
         _ocrLines = ocrLines;
         _retryCount = 0;
@@ -370,6 +373,7 @@ public partial class TranslateMiniWindow : Window
         _translating = true;
         _targetText = string.Empty;
         _result = null;
+        lock (_inFlightLock) _inFlightUnits = null;
         _streamCompleted = 0;
         PrepareStreamRows(_streamSpans.Select(span => source.Substring(span.Start, span.Length)).ToArray());
         SetLoading();
@@ -425,6 +429,12 @@ public partial class TranslateMiniWindow : Window
                     {
                         var unitSources = semUnits.Select(u => u.Text).ToArray();
                         var unitTargets = new string[semUnits.Count];
+                        lock (_inFlightLock)
+                        {
+                            _inFlightUnits = semUnits
+                                .Select(u => new TranslatedUnit(u.Text, string.Empty, u.ParagraphIndex, u.BoxIndices))
+                                .ToList();
+                        }
                         int doneCount = 0;
                         int uiQueued = 0;
                         bool firstShown = false;
@@ -442,6 +452,11 @@ public partial class TranslateMiniWindow : Window
                         {
                             if (idx < 0 || idx >= unitTargets.Length) return;
                             unitTargets[idx] = text;
+                            lock (_inFlightLock)
+                            {
+                                if (_inFlightUnits != null && idx < _inFlightUnits.Count)
+                                    _inFlightUnits[idx] = _inFlightUnits[idx] with { Target = text };
+                            }
                             int done = Interlocked.Increment(ref doneCount);
 
                             if (Interlocked.Exchange(ref uiQueued, 1) == 0)
@@ -515,6 +530,7 @@ public partial class TranslateMiniWindow : Window
                             }
                             else
                             {
+                                lock (_inFlightLock) _inFlightUnits = null;
                                 _result = TranslationResult.Fail(source, sourceLang, targetLang, engine,
                                     segRes.ErrorCode ?? "ERROR", segRes.ErrorMessage ?? "翻译失败");
                                 _result.TargetText = _targetText;
@@ -635,7 +651,7 @@ public partial class TranslateMiniWindow : Window
         SkeletonPanel.IsVisible = !_streaming;
         StreamScroll.IsVisible = _streaming;
         TxtSource.IsVisible = SourceDivider.IsVisible = !_streaming;
-        BtnOpenEditor.IsEnabled = !_streaming;
+        BtnOpenEditor.IsEnabled = true;
         TxtTarget.IsVisible = false;
         ErrorPanel.IsVisible = false;
         _copied = false;
@@ -844,10 +860,10 @@ public partial class TranslateMiniWindow : Window
         OpenEditor();
     }
 
-    /// <summary>升级到编辑主窗口：携带同一份结果，浮窗随即关闭。图标按钮与双击空白处共用。</summary>
+    /// <summary>升级到编辑主窗口：携带同一份结果（含中途已译进度），浮窗随即关闭。图标按钮与双击空白处共用。</summary>
     private void OpenEditor()
     {
-        if (_closing || (_streaming && _translating)) return;
+        if (_closing) return;
 
         var result = _result ?? new TranslationResult
         {
@@ -858,6 +874,14 @@ public partial class TranslateMiniWindow : Window
             DetectedSourceLanguage = _detectedSourceLang,
             Engine = _engineName
         };
+        if (result.Units.Count == 0)
+        {
+            lock (_inFlightLock)
+            {
+                if (_inFlightUnits is { Count: > 0 })
+                    result.Units = _inFlightUnits.ToList();
+            }
+        }
         result.SourceImagePng = _sourceImagePng;
         result.OcrLines = _ocrLines;
 

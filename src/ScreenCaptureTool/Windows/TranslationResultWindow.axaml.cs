@@ -213,10 +213,22 @@ public partial class TranslationResultWindow : Window
             win.ApplyAdaptiveLayoutAndSize();
             win.RebuildViews();
             win.UpdateEmptyState();
-            win._skipAutoPreGenOnOpen = false;
-            win.SetStatus(result.ElapsedSeconds > 0
-                ? $"翻译完成 · {result.ElapsedSeconds:F1}s"
-                : "翻译完成");
+
+            bool hasPending = win._units.Any(u => string.IsNullOrWhiteSpace(u.Target));
+            if (hasPending)
+            {
+                win._skipAutoPreGenOnOpen = true;
+                int doneInit = win._units.Count(u => !string.IsNullOrWhiteSpace(u.Target));
+                win.SetStatus($"正在续翻剩余 {win._units.Count - doneInit}/{win._units.Count} 句…");
+                _ = win.DoTranslateAsync();
+            }
+            else
+            {
+                win._skipAutoPreGenOnOpen = false;
+                win.SetStatus(result.ElapsedSeconds > 0
+                    ? $"翻译完成 · {result.ElapsedSeconds:F1}s"
+                    : "翻译完成");
+            }
             return win;
         }
 
@@ -2006,6 +2018,17 @@ public partial class TranslationResultWindow : Window
         string sourceLang = _currentSourceLang;
         string targetLang = _currentTargetLang;
 
+        // 在进入任何 await 之前（仍在 UI 线程）完成单元初始化并拍下不可变快照，杜绝跨线程读写竞态
+        bool isManualEdited = _mergedSourceEdited;
+        List<TranslatedUnit>? requestUnits = null;
+        if (!isManualEdited)
+        {
+            if (_units.Count == 0)
+                RebuildUnitsFromOcrIfAvailable();
+            if (_units.Count >= 1)
+                requestUnits = _units.ToList();
+        }
+
         TxtReTranslateLabel.Text = "重新翻译";
         SetLoading(true);
         var sw = Stopwatch.StartNew();
@@ -2034,124 +2057,148 @@ public partial class TranslationResultWindow : Window
             string effTgt = sourceLang == TranslationLanguage.Auto ? detTgt : targetLang;
 
             // 单次语义单元流式翻译：无论当前在「分行/逐句」还是「合并」，一次翻完、局部 O(1) 就地更新！
-            if (!_mergedSourceEdited)
+            if (!isManualEdited && requestUnits is { Count: >= 1 })
             {
-                if (_units.Count == 0)
-                    RebuildUnitsFromOcrIfAvailable();
-
-                if (_units.Count >= 1)
+                // 单段超长纯文本且为混元 Hy-MT3 → 真 SSE 逐字流式吐字
+                if (requestUnits.Count == 1 && requestUnits[0].Source.Length > 260
+                    && _config.Provider == TranslationProvider.Local
+                    && _config.LocalTier == LocalMtTier.Pro
+                    && LocalMtProWorker.Instance.IsModelAvailable)
                 {
-                    var unitSources = _units.Select(u => u.Source).ToArray();
-                    // 单段超长纯文本且为混元 Hy-MT3 → 真 SSE 逐字流式吐字
-                    if (_units.Count == 1 && unitSources[0].Length > 260
-                        && _config.Provider == TranslationProvider.Local
-                        && _config.LocalTier == LocalMtTier.Pro
-                        && LocalMtProWorker.Instance.IsModelAvailable)
-                    {
-                        await Dispatcher.UIThread.InvokeAsync(() =>
-                        {
-                            if (ct.IsCancellationRequested) return;
-                            SyncViewsFromUnits();
-                            RebuildViews();
-                            _loading = true;
-                            SkeletonPanel.IsVisible = false;
-                            UpdateVisibleTextView();
-                        });
-
-                        var sseBuf = new System.Text.StringBuilder();
-                        int sseQueued = 0;
-                        var sseRes = await LocalMtProWorker.Instance.TranslateTextStreamAsync(
-                            unitSources[0], effSrc, effTgt, _config.LocalIdleUnloadMinutes, delta =>
-                            {
-                                sseBuf.Append(delta);
-                                if (Interlocked.Exchange(ref sseQueued, 1) == 0)
-                                {
-                                    Dispatcher.UIThread.Post(() =>
-                                    {
-                                        Interlocked.Exchange(ref sseQueued, 0);
-                                        if (ct.IsCancellationRequested) return;
-                                        string cur = sseBuf.ToString();
-                                        UpdateUnitTranslationInPlace(0, cur);
-                                        TxtTarget.Text = cur;
-                                        SetStatus($"流式翻译中 · {cur.Length} 字");
-                                    }, DispatcherPriority.Background);
-                                }
-                            }, ct).ConfigureAwait(false);
-                        sw.Stop();
-
-                        await Dispatcher.UIThread.InvokeAsync(() =>
-                        {
-                            if (ct.IsCancellationRequested) return;
-                            if (sseRes.Success)
-                            {
-                                UsageStatistics.RecordTranslate();
-                                _units[0] = _units[0] with { Target = sseRes.TranslatedText ?? string.Empty };
-                                _detectedSourceLang = sseRes.DetectedSourceLanguage ?? effSrc;
-                                SyncViewsFromUnits();
-                                RebuildViews();
-                                SetStatus($"翻译完成 · {sw.Elapsed.TotalSeconds:F1}s");
-                                StartPreGenerateTranslatedImageIfEligible();
-                            }
-                            else
-                            {
-                                SetStatus($"翻译失败：{sseRes.ErrorMessage}", true);
-                            }
-                        });
-                        return;
-                    }
-
-                    // 预建占位卡片，流式到达时 O(1) 就地更新 TextBlock，绝不重建视图
                     await Dispatcher.UIThread.InvokeAsync(() =>
                     {
-                        if (ct.IsCancellationRequested) return;
-                        for (int k = 0; k < _units.Count; k++)
-                            _units[k] = _units[k] with { Target = string.Empty };
+                        if (ct.IsCancellationRequested || _mergedSourceEdited) return;
                         SyncViewsFromUnits();
                         RebuildViews();
-                        SetStatus($"翻译中 · 0/{_units.Count}");
+                        _loading = true;
+                        SkeletonPanel.IsVisible = false;
+                        UpdateVisibleTextView();
                     });
 
-                    int doneCount = 0;
-                    var segRes = await translator.TranslateSegmentsAsync(unitSources, effSrc, effTgt, ct, (uIdx, uText) =>
-                    {
-                        int done = Interlocked.Increment(ref doneCount);
-                        Dispatcher.UIThread.Post(() =>
+                    var sseBuf = new System.Text.StringBuilder();
+                    int sseQueued = 0;
+                    var sseRes = await LocalMtProWorker.Instance.TranslateTextStreamAsync(
+                        requestUnits[0].Source, effSrc, effTgt, _config.LocalIdleUnloadMinutes, delta =>
                         {
-                            if (ct.IsCancellationRequested) return;
-                            if (SkeletonPanel.IsVisible)
+                            sseBuf.Append(delta);
+                            if (Interlocked.Exchange(ref sseQueued, 1) == 0)
                             {
-                                SkeletonPanel.IsVisible = false;
-                                UpdateVisibleTextView();
+                                Dispatcher.UIThread.Post(() =>
+                                {
+                                    Interlocked.Exchange(ref sseQueued, 0);
+                                    if (ct.IsCancellationRequested || _mergedSourceEdited) return;
+                                    string cur = sseBuf.ToString();
+                                    UpdateUnitTranslationInPlace(0, cur);
+                                    TxtTarget.Text = cur;
+                                    SetStatus($"流式翻译中 · {cur.Length} 字");
+                                }, DispatcherPriority.Background);
                             }
-                            UpdateUnitTranslationInPlace(uIdx, uText);
-                            SetStatus($"翻译中 · {done}/{_units.Count}");
-                        }, DispatcherPriority.Background);
-                    }).ConfigureAwait(false);
+                        }, ct).ConfigureAwait(false);
                     sw.Stop();
 
                     await Dispatcher.UIThread.InvokeAsync(() =>
                     {
-                        if (ct.IsCancellationRequested) return;
-                        if (segRes.Success && segRes.Translations.Count == _units.Count)
+                        if (ct.IsCancellationRequested || _mergedSourceEdited) return;
+                        if (sseRes.Success)
                         {
                             UsageStatistics.RecordTranslate();
-                            for (int k = 0; k < _units.Count; k++)
-                                _units[k] = _units[k] with { Target = segRes.Translations[k] };
-                            _detectedSourceLang = effSrc;
+                            if (_units.Count > 0)
+                                _units[0] = _units[0] with { Target = sseRes.TranslatedText ?? string.Empty };
+                            _detectedSourceLang = sseRes.DetectedSourceLanguage ?? effSrc;
                             SyncViewsFromUnits();
-                            TxtTarget.Text = _mergedTargetText;
-                            SyncLanguageCombos();
-                            UpdateLabels();
+                            RebuildViews();
                             SetStatus($"翻译完成 · {sw.Elapsed.TotalSeconds:F1}s");
                             StartPreGenerateTranslatedImageIfEligible();
                         }
                         else
                         {
-                            SetStatus($"翻译失败：{segRes.ErrorMessage ?? "分段翻译条数不匹配"}", true);
+                            AppLogger.Warn($"TranslationResultWindow SSE 失败: code={sseRes.ErrorCode} msg={sseRes.ErrorMessage}");
+                            SetStatus($"翻译失败：{sseRes.ErrorMessage}", true);
                         }
                     });
                     return;
                 }
+
+                // 若部分单元已有译文（如从迷你窗中途升级），只续翻未完成条目；否则全量翻译
+                var pendingIndices = new List<int>(requestUnits.Count);
+                for (int k = 0; k < requestUnits.Count; k++)
+                {
+                    if (string.IsNullOrWhiteSpace(requestUnits[k].Target))
+                        pendingIndices.Add(k);
+                }
+                bool resumePartial = pendingIndices.Count > 0 && pendingIndices.Count < requestUnits.Count;
+                if (!resumePartial)
+                {
+                    pendingIndices.Clear();
+                    for (int k = 0; k < requestUnits.Count; k++)
+                        pendingIndices.Add(k);
+                }
+
+                var pendingSources = pendingIndices.Select(idx => requestUnits[idx].Source).ToArray();
+                int totalUnits = requestUnits.Count;
+                int alreadyDone = totalUnits - pendingIndices.Count;
+
+                // 预建占位卡片（续翻时保留已有译文），流式到达时 O(1) 就地更新 TextBlock，绝不重建视图
+                await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    if (ct.IsCancellationRequested || _mergedSourceEdited) return;
+                    if (!resumePartial)
+                    {
+                        for (int k = 0; k < _units.Count; k++)
+                            _units[k] = _units[k] with { Target = string.Empty };
+                    }
+                    SyncViewsFromUnits();
+                    RebuildViews();
+                    SetStatus($"翻译中 · {alreadyDone}/{totalUnits}");
+                });
+
+                int doneNew = 0;
+                var segRes = await translator.TranslateSegmentsAsync(pendingSources, effSrc, effTgt, ct, (pIdx, uText) =>
+                {
+                    if (pIdx < 0 || pIdx >= pendingIndices.Count) return;
+                    int origIdx = pendingIndices[pIdx];
+                    int done = alreadyDone + Interlocked.Increment(ref doneNew);
+                    Dispatcher.UIThread.Post(() =>
+                    {
+                        if (ct.IsCancellationRequested || _mergedSourceEdited) return;
+                        if (SkeletonPanel.IsVisible)
+                        {
+                            SkeletonPanel.IsVisible = false;
+                            UpdateVisibleTextView();
+                        }
+                        UpdateUnitTranslationInPlace(origIdx, uText);
+                        SetStatus($"翻译中 · {done}/{totalUnits}");
+                    }, DispatcherPriority.Background);
+                }).ConfigureAwait(false);
+                sw.Stop();
+
+                await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    if (ct.IsCancellationRequested || _mergedSourceEdited) return;
+                    if (segRes.Success && segRes.Translations.Count == pendingIndices.Count)
+                    {
+                        UsageStatistics.RecordTranslate();
+                        for (int k = 0; k < pendingIndices.Count; k++)
+                        {
+                            int origIdx = pendingIndices[k];
+                            if (origIdx < _units.Count)
+                                _units[origIdx] = _units[origIdx] with { Target = segRes.Translations[k] };
+                        }
+                        _detectedSourceLang = effSrc;
+                        SyncViewsFromUnits();
+                        TxtTarget.Text = _mergedTargetText;
+                        SyncLanguageCombos();
+                        UpdateLabels();
+                        SetStatus($"翻译完成 · {sw.Elapsed.TotalSeconds:F1}s");
+                        StartPreGenerateTranslatedImageIfEligible();
+                    }
+                    else
+                    {
+                        AppLogger.Warn($"TranslationResultWindow 分段翻译未完成: success={segRes.Success} errCode={segRes.ErrorCode ?? "-"} got={segRes.Translations?.Count ?? 0} expected={pendingIndices.Count} totalUnits={totalUnits} liveUnits={_units.Count} msg={segRes.ErrorMessage ?? "-"}");
+                        SetStatus($"翻译失败：{segRes.ErrorMessage ?? "分段翻译条数不匹配"}", true);
+                    }
+                });
+                return;
             }
 
             // 手动编辑原文后的自由翻译路径
@@ -2241,7 +2288,12 @@ public partial class TranslationResultWindow : Window
     private void OnSourceTextChanged(object? sender, TextChangedEventArgs e)
     {
         if (_suppressSourceChanged) return;
-        _mergedSourceText = TxtSource.Text ?? string.Empty;
+        string newText = TxtSource.Text ?? string.Empty;
+        // Avalonia 11 的 TextBox.TextChanged 存在异步派发：拦截程序赋值后下一帧补发的等价事件，避免误清空 _units 与关闭联动
+        if (string.Equals(newText, _mergedSourceText, StringComparison.Ordinal)) return;
+
+        _cts?.Cancel();
+        _mergedSourceText = newText;
         _mergedSourceParas = SplitParagraphs(_mergedSourceText).ToList();
         _mergedSourceEdited = true;
         _units.Clear();
