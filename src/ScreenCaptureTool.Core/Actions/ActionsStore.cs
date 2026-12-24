@@ -47,6 +47,7 @@ namespace ScreenCaptureTool.Core.Actions
             ("builtin.translateSilent",     "截图翻译（静默剪贴板）",  "yuSnip.translate('Silent');"),
             ("builtin.translateDefault",    "截图翻译（默认）",        "yuSnip.translate();"),
             ("builtin.translateClipboard",  "翻译剪贴板（文本窗口）",  "yuSnip.translate('Clipboard');"),
+            ("builtin.translateSelectionSilent", "选择文本翻译（静默剪贴板）", "yuSnip.translate('SelectionSilent');"),
             ("builtin.translateSticker",    "翻译贴图（焦点）",        "yuSnip.translate('Sticker');"),
             ("builtin.record",              "开始 / 取消录制",         "yuSnip.screenRecord();"),
             ("builtin.recordQuick",         "快速录制（框选即录）",    "yuSnip.screenRecord('Quick');"),
@@ -97,6 +98,7 @@ namespace ScreenCaptureTool.Core.Actions
                 ("builtin.translateText",       "截图翻译（文本窗口）",    "yuSnip.translate('ImageToText');"),
                 ("builtin.translateSilent",     "截图翻译（静默剪贴板）",  "yuSnip.translate('Silent');"),
                 ("builtin.translateClipboard",  "翻译剪贴板（文本窗口）",  "yuSnip.translate('Clipboard');"),
+                ("builtin.translateSelectionSilent", "选择文本翻译（静默剪贴板）", "yuSnip.translate('SelectionSilent');"),
                 ("builtin.translateSticker",    "翻译贴图（焦点）",        "yuSnip.translate('Sticker');"),
             }),
         };

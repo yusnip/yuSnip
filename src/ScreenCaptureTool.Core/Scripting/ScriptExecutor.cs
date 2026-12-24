@@ -40,13 +40,13 @@ namespace ScreenCaptureTool.Core.Scripting
         public int WaitMilliseconds => IsWait && Arguments.Length == 1
             && ScriptExecutor.TryReadWaitMilliseconds(Arguments[0], out int duration) ? duration : 0;
         // 每个模块独立产出命名结果，旧无名称写法仍默认读取最近一次处理结果。
-        public bool UsesWorkflow => Method is "captureimage" or "capturescreen" or "captureregion" or "readclipboard" or "readsticker"
+        public bool UsesWorkflow => Method is "captureimage" or "capturescreen" or "captureregion" or "readclipboard" or "readselection" or "readsticker"
             or "recognizeresult" or "translateresult" or "mattingresult"
             or "copyresult" or "pinresult" or "saveresult" or "showresult" or "visionresult";
         public bool IsOutput => Method is "copyresult" or "pinresult" or "saveresult" or "showresult" or "visionresult";
-        public bool ProducesResult => Method is "captureimage" or "capturescreen" or "captureregion" or "readclipboard" or "readsticker"
+        public bool ProducesResult => Method is "captureimage" or "capturescreen" or "captureregion" or "readclipboard" or "readselection" or "readsticker"
             or "recognizeresult" or "translateresult" or "mattingresult";
-        public bool NeedsInput => UsesWorkflow && Method is not ("captureimage" or "capturescreen" or "captureregion" or "readclipboard" or "readsticker");
+        public bool NeedsInput => UsesWorkflow && Method is not ("captureimage" or "capturescreen" or "captureregion" or "readclipboard" or "readselection" or "readsticker");
         public string? InputName => !NeedsInput ? null : Method switch
         {
             "translateresult" or "mattingresult" or "visionresult" => Arguments.Length >= 2 ? Arguments[1] : null,
@@ -54,7 +54,7 @@ namespace ScreenCaptureTool.Core.Scripting
         };
         public string? ResultName => !ProducesResult ? null : Method switch
         {
-            "captureimage" or "capturescreen" or "readsticker" => Arguments.Length >= 1 ? Arguments[0] : null,
+            "captureimage" or "capturescreen" or "readselection" or "readsticker" => Arguments.Length >= 1 ? Arguments[0] : null,
             "captureregion" => Arguments.Length >= 5 ? Arguments[4] : null,
             "readclipboard" => Arguments.Length >= 2 ? Arguments[1] : null,
             "recognizeresult" => Arguments.Length >= 2 ? Arguments[1] : null,
@@ -133,7 +133,7 @@ namespace ScreenCaptureTool.Core.Scripting
                 };
                 if (quick && args.Length == 0) args = ["Quick"];
                 // 仅归一化传统动作参数，命名引用保持原字符串与大小写。
-                if (method is not ("wait" or "captureimage" or "capturescreen" or "captureregion" or "readclipboard" or "readsticker"
+                if (method is not ("wait" or "captureimage" or "capturescreen" or "captureregion" or "readclipboard" or "readselection" or "readsticker"
                     or "recognizeresult" or "translateresult" or "mattingresult"
                     or "copyresult" or "pinresult" or "saveresult" or "showresult" or "visionresult"))
                     for (int i = 0; i < args.Length; i++) args[i] = ParseActionArg(args[i]);
@@ -152,6 +152,7 @@ namespace ScreenCaptureTool.Core.Scripting
                 {
                     "captureimage" or "wait" => true,
                     "capturescreen" => ValidateCaptureScreen(args),
+                    "readselection" => args.Length <= 1,
                     "readsticker" => args.Length <= 1,
                     "captureregion" => args.Length >= 4
                         && int.TryParse(args[0], out _) && int.TryParse(args[1], out _)
@@ -171,7 +172,7 @@ namespace ScreenCaptureTool.Core.Scripting
                         : args.Length <= 1 && arg is "" or "copy" or "pin" or "sticker" or "save" or "ocr" or "ocrtoast"
                             or "vision" or "visionprompt" or "matting" or "mattinggeneral" or "mattingportrait" or "translate",
                     "translate" => args.Length <= 1 && arg is "" or "screen" or "capture" or "imagetoimage" or "image" or "imagetotext"
-                        or "silent" or "clipboardsilent" or "clipboard" or "text" or "sticker" or "pin",
+                        or "silent" or "clipboardsilent" or "clipboard" or "text" or "selection" or "selectionsilent" or "sticker" or "pin",
                     "matting" => args.Length <= 1 && arg is "" or "general" or "portrait" or "mattinggeneral" or "mattingportrait" or "sticker" or "pin",
                     "screenrecord" => args.Length <= 1 && arg is "" or "quick" or "fast" or "recordquick" or "quickrecord",
                     "longscroll" => args.Length == 0 || (args.Length == 1 && arg is "vertical" or "horizontal"),
@@ -191,7 +192,7 @@ namespace ScreenCaptureTool.Core.Scripting
                 if (method == "translate")
                 {
                     if (args.Length == 0) args = ["Screen"];
-                    else args[0] = arg switch { "" or "capture" => "Screen", "image" => "ImageToImage", "clipboardsilent" => "Silent", "text" => "Clipboard", "pin" => "Sticker", _ => args[0] };
+                    else args[0] = arg switch { "" or "capture" => "Screen", "image" => "ImageToImage", "clipboardsilent" => "Silent", "text" => "Clipboard", "selection" or "selectionsilent" => "SelectionSilent", "pin" => "Sticker", _ => args[0] };
                 }
                 var command = new ScriptCommand(method, args);
                 if (command.UsesWorkflow && ((command.InputName is { Length: > 0 } && !IsResultName(command.InputName))
@@ -218,6 +219,7 @@ namespace ScreenCaptureTool.Core.Scripting
         {
             "captureimage" or "capturescreen" or "captureregion" or "readsticker" => ActionContentKind.Image,
             "readclipboard" => call.Arguments[0].Equals("Image", StringComparison.OrdinalIgnoreCase) ? ActionContentKind.Image : ActionContentKind.Text,
+            "readselection" => ActionContentKind.Text,
             "recognizeresult" => ActionContentKind.Text,
             "translateresult" => call.Arguments[0].Equals("Image", StringComparison.OrdinalIgnoreCase) ? ActionContentKind.Image : ActionContentKind.Text,
             _ => current
@@ -537,6 +539,10 @@ namespace ScreenCaptureTool.Core.Scripting
                 if (k.Equals("to", StringComparison.OrdinalIgnoreCase))
                 {
                     if (v.ToLowerInvariant() is not ("auto" or "zh" or "en" or "ja" or "ko")) return false;
+                }
+                else if (k.Equals("provider", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (v.ToLowerInvariant() is not ("default" or "bing" or "local" or "baidu" or "youdao")) return false;
                 }
                 else return false;
             }

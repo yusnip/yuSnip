@@ -2501,7 +2501,7 @@ public partial class App : Application
                     if (!config.IsValid)
                     {
                         _mouseGesture?.Cancel();
-                        StickerToastWindow.ShowAtTop("请先在设置中配置翻译服务 API 密钥");
+                        StickerToastWindow.ShowAtTop("请先在设置中开启翻译服务，或配置对应引擎密钥");
                         return false;
                     }
 
@@ -2528,6 +2528,46 @@ public partial class App : Application
                              string.Equals(action, "ClipboardSilent", StringComparison.OrdinalIgnoreCase))
                     {
                         return await ((App)Application.Current!).RunCaptureAsync("TranslateSilent", _mouseGesture);
+                    }
+                    // 选择文本翻译（静默剪贴板）：抓取活动窗口选区文本 → 翻译 → 写入剪贴板
+                    else if (string.Equals(action, "SelectionSilent", StringComparison.OrdinalIgnoreCase) ||
+                             string.Equals(action, "Selection", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var grab = await Task.Run(Platform.SelectedTextGrabber.Grab);
+                        if (grab.Status == Platform.SelectedTextGrabStatus.BlockedElevation)
+                        {
+                            StickerToastWindow.ShowAtTop(grab.UserHint ?? "目标窗口以管理员权限运行，请开启管理员模式后再试");
+                            return false;
+                        }
+                        if (grab.Status == Platform.SelectedTextGrabStatus.BlockedForeground)
+                        {
+                            StickerToastWindow.ShowAtTop("请先在其他应用中选中要翻译的文本");
+                            return false;
+                        }
+                        if (grab.Status != Platform.SelectedTextGrabStatus.GrabbedText || string.IsNullOrWhiteSpace(grab.Text))
+                        {
+                            StickerToastWindow.ShowAtTop("未检测到选中的文本");
+                            return false;
+                        }
+                        if (config.Provider == Core.Translation.TranslationProvider.Local)
+                        {
+                            if (!await DependencyGate.EnsureLocalMtAsync(settings)) return false;
+                            config = AppSettings.Current.ToTranslationConfig();
+                        }
+                        var translator = new Core.Translation.TranslationService(config);
+                        var tr = await translator.TranslateTextAsync(grab.Text);
+                        if (!tr.Success || string.IsNullOrWhiteSpace(tr.TranslatedText))
+                        {
+                            StickerToastWindow.ShowAtTop("翻译失败: " + (tr.ErrorMessage ?? "未得到译文"));
+                            return false;
+                        }
+                        UsageStatistics.RecordTranslate();
+                        Dispatcher.UIThread.Post(() =>
+                        {
+                            ClipboardService.SetText(tr.TranslatedText);
+                            StickerToastWindow.ShowAtTop("译文已复制到剪贴板");
+                        });
+                        return true;
                     }
                     // 从剪贴板翻译文本
                     else if (string.Equals(action, "Clipboard", StringComparison.OrdinalIgnoreCase) ||

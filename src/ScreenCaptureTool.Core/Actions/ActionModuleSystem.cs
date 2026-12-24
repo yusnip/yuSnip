@@ -154,6 +154,7 @@ public sealed class ActionModuleDescriptor
                     "toolbar" => label,
                     "shadow" => $"阴影:{label}",
                     "detect" => $"检测:{label}",
+                    "provider" => $"引擎:{label}",
                     "to" => $"译至:{label}",
                     "opacity" => $"透明:{label}",
                     "lock" => "初始锁定",
@@ -419,6 +420,21 @@ public static class ActionModuleRegistry
         },
         new ActionModuleDescriptor
         {
+            Id = "input.selection.text",
+            Category = ActionModuleCategory.Input,
+            Name = "选中文本",
+            ShortDescription = "读取当前活动窗口中选中的文本（自动还原原剪贴板），适合划词翻译与快捷处理。",
+            Keywords = "选中 划词 文本 文字 复制 selection text",
+            IconKey = "text",
+            DefaultResultLabel = "选中文本",
+            ProducesResult = true,
+            AcceptedInputs = _ => (false, false),
+            OutputKind = _ => ActionContentKind.Text,
+            ToScript = step => $"yuSnip.readSelection({QuoteArg(step.ResultName ?? "选中文本")});",
+            Describe = _ => "读取选中文本"
+        },
+        new ActionModuleDescriptor
+        {
             Id = "input.sticker",
             Category = ActionModuleCategory.Input,
             Name = "焦点贴图",
@@ -473,8 +489,8 @@ public static class ActionModuleRegistry
             Id = "process.translate",
             Category = ActionModuleCategory.Process,
             Name = "内容翻译",
-            ShortDescription = "将图片或文字翻译为译文文字或覆盖译文图片，可单次覆盖目标语言。",
-            Keywords = "翻译 译文 外语 英文 日文 韩文 语言 translate",
+            ShortDescription = "将图片或文字翻译为译文文字或覆盖译文图片，可单次覆盖翻译引擎与目标语言。",
+            Keywords = "翻译 译文 外语 英文 日文 韩文 语言 微软 百度 有道 本地 离线 translate",
             IconKey = "translate",
             DefaultResultLabel = "译文",
             NeedsInput = true,
@@ -485,6 +501,18 @@ public static class ActionModuleRegistry
                     "mode", "输出形式", ActionParamKind.Choice, "Text",
                     Choices: [new("Text", "译文文字"), new("Image", "译文图片")],
                     Tooltip: "译文文字支持图片或文字输入；译文图片需图片输入并依赖图片翻译服务。"),
+                new ActionModuleParamSpec(
+                    "provider", "翻译引擎", ActionParamKind.Choice, "default",
+                    Choices:
+                    [
+                        new("default", "跟随设置"),
+                        new("bing", "微软翻译"),
+                        new("local", "本地离线模型"),
+                        new("baidu", "百度翻译 API"),
+                        new("youdao", "有道智云 API")
+                    ],
+                    IsAdvanced: true,
+                    Tooltip: "单次覆盖翻译引擎，不影响全局设置；选用百度或有道需先在设置中配置对应密钥。"),
                 new ActionModuleParamSpec(
                     "to", "目标语言", ActionParamKind.Choice, "auto",
                     Choices: [new("auto", "跟随设置"), new("zh", "中文"), new("en", "英文"), new("ja", "日文"), new("ko", "韩文")],
@@ -499,17 +527,26 @@ public static class ActionModuleRegistry
             {
                 string mode = step.GetParam("mode", "Text").Equals("Image", StringComparison.OrdinalIgnoreCase) ? "Image" : "Text";
                 string fallback = mode == "Image" ? "译文图片" : "译文";
+                var extra = new List<string>();
+                string provider = step.GetParam("provider", "default").ToLowerInvariant();
+                if (provider is "bing" or "local" or "baidu" or "youdao") extra.Add($"'provider={provider}'");
                 string to = step.GetParam("to", "auto").ToLowerInvariant();
-                string tail = to is "zh" or "en" or "ja" or "ko" ? $", 'to={to}'" : "";
+                if (to is "zh" or "en" or "ja" or "ko") extra.Add($"'to={to}'");
+                string tail = extra.Count > 0 ? ", " + string.Join(", ", extra) : "";
                 return $"yuSnip.translateResult('{mode}', {QuoteArg(step.InputName ?? "")}, {QuoteArg(step.ResultName ?? fallback)}{tail});";
             },
             Describe = step =>
             {
                 string baseDesc = step.GetParam("mode", "Text").Equals("Image", StringComparison.OrdinalIgnoreCase)
                     ? "内容翻译 · 译文图片" : "内容翻译 · 译文文字";
+                var tags = new List<string>();
+                string provider = step.GetParam("provider", "default").ToLowerInvariant();
+                string provName = provider switch { "bing" => "微软", "local" => "本地", "baidu" => "百度", "youdao" => "有道", _ => "" };
+                if (!string.IsNullOrEmpty(provName)) tags.Add(provName);
                 string to = step.GetParam("to", "auto").ToLowerInvariant();
-                string lang = to switch { "zh" => "中文", "en" => "英文", "ja" => "日文", "ko" => "韩文", _ => "" };
-                return string.IsNullOrEmpty(lang) ? baseDesc : $"{baseDesc}（→{lang}）";
+                string lang = to switch { "zh" => "→中文", "en" => "→英文", "ja" => "→日文", "ko" => "→韩文", _ => "" };
+                if (!string.IsNullOrEmpty(lang)) tags.Add(lang);
+                return tags.Count == 0 ? baseDesc : $"{baseDesc}（{string.Join("·", tags)}）";
             }
         },
         new ActionModuleDescriptor
@@ -843,6 +880,8 @@ public static class ActionModuleRegistry
             "yuSnip.captureImage('表格图', 'radius=0', 'stroke=0', 'shadow=off');\nyuSnip.visionResult('Custom', '表格图', 'prompt=请将图中的表格完整提取为标准的 Markdown 表格，不要遗漏数据。');"),
         new("ocr-clean-copy", "OCR 识别并整理段落复制", "框选文字识别后自动合并换行并复制到剪贴板。",
             "yuSnip.captureImage('原图', 'radius=0', 'stroke=0', 'shadow=off');\nyuSnip.recognizeResult('原图', '识别文字', 'cleanup=merge');\nyuSnip.copyResult('识别文字');"),
+        new("translate-selection-copy", "划词翻译并写入剪贴板", "读取当前选中文本，翻译后直接写入剪贴板（可在翻译步骤中自由指定引擎）。",
+            "yuSnip.readSelection('选中文本');\nyuSnip.translateResult('Text', '选中文本', '译文');\nyuSnip.copyResult('译文');"),
         new("translate-en", "截图翻译为英文并复制", "单次覆盖目标语言为英文并静默写入剪贴板。",
             "yuSnip.captureImage('原图');\nyuSnip.translateResult('Text', '原图', '英文译文', 'to=en');\nyuSnip.copyResult('英文译文');"),
         new("sticker-matting", "抠图焦点贴图并重新贴出", "对当前焦点贴图离线去背景并贴回桌面。",
@@ -1090,6 +1129,7 @@ public static class ActionModuleRegistry
                     call.Arguments[0].Equals("Image", StringComparison.OrdinalIgnoreCase) ? "input.clipboard.image" : "input.clipboard.text",
                     call.Arguments[0].Equals("Image", StringComparison.OrdinalIgnoreCase) ? "剪贴板图片" : "剪贴板文字",
                     call.ResultName, steps, reserved),
+                "readselection" => MakeProducer("input.selection.text", "选中文本", call.ResultName, steps, reserved),
                 "readsticker" => MakeProducer("input.sticker", "焦点贴图", call.ResultName, steps, reserved),
                 "recognizeresult" => MakeRecognize(call, current, steps, reserved),
                 "translateresult" => MakeTranslate(call, current, steps, reserved),
@@ -1179,10 +1219,12 @@ public static class ActionModuleRegistry
         string mode = isImage ? "Image" : "Text";
         string name = call.ResultName ?? UniqueResultName(isImage ? "译文图片" : "译文", steps, reserved);
         ActionCaptureOptions.TryParseKeyValues(call.Arguments, 3, out var kv);
+        string provider = kv.TryGetValue("provider", out var prov) ? prov.ToLowerInvariant() : "default";
+        if (provider is not ("default" or "bing" or "local" or "baidu" or "youdao")) provider = "default";
         string to = kv.TryGetValue("to", out var lang) ? lang.ToLowerInvariant() : "auto";
         if (to is not ("auto" or "zh" or "en" or "ja" or "ko")) to = "auto";
         return new ActionStepNode("process.translate", InputName: call.InputName ?? current, ResultName: name,
-            Params: new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["mode"] = mode, ["to"] = to });
+            Params: new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["mode"] = mode, ["provider"] = provider, ["to"] = to });
     }
 
     private static ActionStepNode MakeMatting(ScriptCommand call, string? current, List<ActionStepNode> steps, HashSet<string> reserved)
@@ -1290,6 +1332,11 @@ public static class ActionModuleRegistry
                     Add("translateresult", "Text");
                     Add("showresult");
                     break;
+                case "translate" when arg == "selectionsilent":
+                    if (!hasContent) { Add("readselection"); hasContent = true; }
+                    Add("translateresult", "Text");
+                    Add("copyresult");
+                    break;
                 case "translate" when arg == "sticker":
                     if (!hasContent) { Add("readsticker"); hasContent = true; }
                     bool stickerImg = AppSettings.Current.TranslateMode.Equals("ImageToImage", StringComparison.OrdinalIgnoreCase);
@@ -1358,6 +1405,7 @@ public static class ActionModuleRegistry
         "builtin.translateText" => "框选区域识别并翻译文字，在双栏对照窗口中查看与复制。",
         "builtin.translateSilent" => "框选区域静默翻译，译文直接复制到剪贴板，不弹窗打扰。",
         "builtin.translateClipboard" => "翻译当前剪贴板中的文字并打开双栏结果窗口。",
+        "builtin.translateSelectionSilent" => "读取当前活动窗口中选中的文本，使用全局翻译引擎静默翻译并写入剪贴板，不弹窗打扰。",
         "builtin.translateSticker" => "翻译当前获得焦点的贴图内容，支持在原图与译文间切换。",
         "builtin.record" => "框选录制区域，先展示录屏参数条确认画质与声音后再开始录制。",
         "builtin.recordQuick" => "框选录制区域后跳过确认条，按当前设置立即开始录屏。",

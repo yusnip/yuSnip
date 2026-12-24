@@ -148,6 +148,19 @@ internal sealed class ActionWorkflowContext : IDisposable
                 }
                 return true;
 
+            case "readselection":
+                var grab = await Task.Run(SelectedTextGrabber.Grab);
+                if (grab.Status == SelectedTextGrabStatus.GrabbedText && !string.IsNullOrWhiteSpace(grab.Text))
+                {
+                    AddResult(output, new(Text: grab.Text));
+                    return true;
+                }
+                if (grab.Status == SelectedTextGrabStatus.BlockedElevation)
+                    throw new InvalidOperationException(grab.UserHint ?? "目标窗口以管理员权限运行，请开启管理员模式后再试。");
+                if (grab.Status == SelectedTextGrabStatus.BlockedForeground)
+                    throw new InvalidOperationException("请先在其他应用中选中要翻译的文本。");
+                throw new InvalidOperationException("未检测到选中的文本。");
+
             case "recognizeresult":
                 if (!await DependencyGate.EnsureAsync(DepIds.Ocr)) return false;
                 ActionCaptureOptions.TryParseKeyValues(args, 2, out var ocrKv);
@@ -164,9 +177,12 @@ internal sealed class ActionWorkflowContext : IDisposable
 
             case "translateresult":
                 ActionCaptureOptions.TryParseKeyValues(args, 3, out var trKv);
+                string? providerOverride = trKv.TryGetValue("provider", out var pv)
+                    && pv.ToLowerInvariant() is "bing" or "local" or "baidu" or "youdao"
+                    ? pv.ToLowerInvariant() : null;
                 string? targetLang = trKv.TryGetValue("to", out var tl) && tl.ToLowerInvariant() is "zh" or "en" or "ja" or "ko"
                     ? tl.ToLowerInvariant() : null;
-                return await TranslateAsync(args[0], input!, output, targetLang);
+                return await TranslateAsync(args[0], input!, output, providerOverride, targetLang);
 
             case "mattingresult":
                 if (!await DependencyGate.EnsureAsync(DepIds.Matting)) return false;
@@ -386,16 +402,53 @@ internal sealed class ActionWorkflowContext : IDisposable
         return CanContinue();
     }
 
-    private async Task<bool> TranslateAsync(string format, WorkflowResult input, string outputName, string? targetLangOverride)
+    private static TranslationConfig BuildTranslationConfig(AppSettings settings, string? providerOverride, string? targetLangOverride)
     {
-        var settings = AppSettings.Current;
         var config = settings.ToTranslationConfig();
+        if (!string.IsNullOrEmpty(providerOverride))
+        {
+            config.Provider = providerOverride switch
+            {
+                "bing" => TranslationProvider.Bing,
+                "local" => TranslationProvider.Local,
+                "baidu" => TranslationProvider.Baidu,
+                "youdao" => TranslationProvider.Youdao,
+                _ => config.Provider,
+            };
+            if (config.Provider == TranslationProvider.Baidu)
+            {
+                config.AppId = settings.BaiduAppId ?? "";
+                config.SecretKey = settings.BaiduSecretKey ?? "";
+                if (!config.IsValid)
+                    throw new InvalidOperationException("所选的百度翻译尚未配置 API 密钥，请先在设置中填写。");
+            }
+            else if (config.Provider == TranslationProvider.Youdao)
+            {
+                config.AppId = settings.YoudaoAppId ?? "";
+                config.SecretKey = settings.YoudaoSecretKey ?? "";
+                if (!config.IsValid)
+                    throw new InvalidOperationException("所选的有道智云尚未配置 API 密钥，请先在设置中填写。");
+            }
+            else
+            {
+                config.AppId = "";
+                config.SecretKey = "";
+            }
+        }
         if (!string.IsNullOrEmpty(targetLangOverride))
         {
             config.TargetLanguage = targetLangOverride;
         }
+        return config;
+    }
+
+    private async Task<bool> TranslateAsync(string format, WorkflowResult input, string outputName,
+        string? providerOverride, string? targetLangOverride)
+    {
+        var settings = AppSettings.Current;
+        var config = BuildTranslationConfig(settings, providerOverride, targetLangOverride);
         var translator = new TranslationService(config);
-        if (!translator.IsAvailable) throw new InvalidOperationException("请先在设置中配置翻译服务。");
+        if (!translator.IsAvailable) throw new InvalidOperationException("请先在设置中开启翻译服务，或在翻译步骤中指定引擎。");
         if (format.Equals("Image", StringComparison.OrdinalIgnoreCase))
         {
             using var pending = new PendingNotice("正在翻译本次图片...");
@@ -413,8 +466,7 @@ internal sealed class ActionWorkflowContext : IDisposable
             if (config.Provider == TranslationProvider.Local)
             {
                 if (!await DependencyGate.EnsureLocalMtAsync(settings)) return false;
-                config = settings.ToTranslationConfig();
-                if (!string.IsNullOrEmpty(targetLangOverride)) config.TargetLanguage = targetLangOverride;
+                config = BuildTranslationConfig(AppSettings.Current, providerOverride, targetLangOverride);
                 translator = new TranslationService(config);
             }
             using var pending = new PendingNotice("正在翻译本次内容...");

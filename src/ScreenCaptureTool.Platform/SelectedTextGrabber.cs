@@ -217,6 +217,8 @@ namespace ScreenCaptureTool.Platform
         /// </summary>
         private static string? TrySendCtrlC()
         {
+            WaitForConflictingModifiersReleased();
+
             uint ctrl = NativeMethods.VK_CONTROL;
             uint c = NativeMethods.VK_C;
 
@@ -235,6 +237,25 @@ namespace ScreenCaptureTool.Platform
             if (SendKey(c, scanC, keyUp: true) == 0) return "SendInput(C↑) 返回 0" + sizeTag;
             if (SendKey(ctrl, scanCtrl, keyUp: true) == 0) return "SendInput(Ctrl↑) 返回 0" + sizeTag;
             return null;
+        }
+
+        private static void WaitForConflictingModifiersReleased()
+        {
+            int[] conflictingVks = { 0x12 /* VK_MENU */, 0x10 /* VK_SHIFT */, 0x5B /* VK_LWIN */, 0x5C /* VK_RWIN */ };
+            for (int waited = 0; waited < 220; waited += 15)
+            {
+                bool anyPressed = false;
+                for (int i = 0; i < conflictingVks.Length; i++)
+                {
+                    if ((NativeMethods.GetAsyncKeyState(conflictingVks[i]) & 0x8000) != 0)
+                    {
+                        anyPressed = true;
+                        break;
+                    }
+                }
+                if (!anyPressed) return;
+                Thread.Sleep(15);
+            }
         }
 
         private static uint SendKey(uint vk, ushort scan, bool keyUp)

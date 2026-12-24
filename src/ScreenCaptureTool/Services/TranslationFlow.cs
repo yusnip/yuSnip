@@ -232,8 +232,13 @@ public static class TranslationFlow
             }
             onStageStatus?.Invoke("翻译中…");
             ct.ThrowIfCancellationRequested();
-            // 用户刚选完模型包或自动切换后，按最新档位重建服务实例
-            activeTranslator = new TranslationService(AppSettings.Current.ToTranslationConfig());
+            // 用户刚选完模型包或自动切换后，保留原请求的引擎与语种覆盖，仅刷新最新档位与凭据
+            var refreshed = AppSettings.Current.ToTranslationConfig();
+            refreshed.Provider = translator.Config.Provider;
+            refreshed.SourceLanguage = translator.Config.SourceLanguage;
+            refreshed.TargetLanguage = translator.Config.TargetLanguage;
+            refreshed.SecondaryTargetLanguage = translator.Config.SecondaryTargetLanguage;
+            activeTranslator = new TranslationService(refreshed);
         }
         else
         {
