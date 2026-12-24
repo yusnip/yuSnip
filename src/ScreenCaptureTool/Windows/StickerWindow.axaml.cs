@@ -107,12 +107,13 @@ public partial class StickerWindow : Window, ScreenCaptureTool.Services.IAnnotat
         if (_annotationCleanSource == null || _annotationSession == null || StickerAnnotationLayer == null) return;
         var toolbar = _annotationPalette?.ToolbarControl;
         var quality = toolbar?.EraseQuality ?? Core.Translation.InpaintQuality.Standard;
+        int softness = toolbar?.EraseEdgeSoftness ?? 35;
         var sourceBounds = new System.Drawing.Rectangle(0, 0, _annotationCleanSource.Width, _annotationCleanSource.Height);
         // UI 线程同步裁剪并烘焙局部 ROI，后台线程仅独占处理该小图
         System.Drawing.Bitmap roiBmp = CaptureSession.CompositeRegionForInpaint(
             _annotationCleanSource, sourceBounds, _annotationSession.Document, maskRes.RoiInSource);
 
-        StickerAnnotationLayer.SetErasePendingOverlay(previewPoints, brushDiam, loopPoly, previewRect);
+        StickerAnnotationLayer.SetErasePendingOverlay(previewPoints, brushDiam, loopPoly, previewRect, softness);
         var cts = new System.Threading.CancellationTokenSource();
         _stickerEraseInpaintCts = cts;
         var task = System.Threading.Tasks.Task.Run(() =>
@@ -120,7 +121,7 @@ public partial class StickerWindow : Window, ScreenCaptureTool.Services.IAnnotat
             using (roiBmp)
             {
                 return Core.Translation.NeuralInpaintingService.Instance.InpaintLocalRoi(
-                    roiBmp, maskRes.RoiInSource, maskRes.RoiMask, maskRes.MaskRectInRoi, quality, cts.Token);
+                    roiBmp, maskRes.RoiInSource, maskRes.RoiMask, maskRes.MaskRectInRoi, quality, cts.Token, softness);
             }
         }, cts.Token);
         _stickerEraseInpaintTask = task;
@@ -3671,14 +3672,14 @@ _sourcePixelHeight = _bitmap.Height;
                 if (_annotationPalette.ToolbarControl.EraseGestureMode == Annotations.InpaintGestureMode.Rectangle)
                 {
                     _stickerEraseRectStart = _stickerEraseRectEnd = pt;
-                    StickerAnnotationLayer?.SetEraseRectPreview(new System.Drawing.RectangleF(pt.X, pt.Y, 0, 0));
+                    StickerAnnotationLayer?.SetEraseRectPreview(new System.Drawing.RectangleF(pt.X, pt.Y, 0, 0), _annotationPalette.ToolbarControl.EraseEdgeSoftness);
                 }
                 else
                 {
                     _stickerEraseBrushPoints.Clear();
                     _stickerEraseClosedLoop = null;
                     _stickerEraseBrushPoints.Add(pt);
-                    StickerAnnotationLayer?.SetEraseBrushPreview(_stickerEraseBrushPoints.ToArray(), _annotationPalette.ToolbarControl.EraseBrushSize, null);
+                    StickerAnnotationLayer?.SetEraseBrushPreview(_stickerEraseBrushPoints.ToArray(), _annotationPalette.ToolbarControl.EraseBrushSize, null, _annotationPalette.ToolbarControl.EraseEdgeSoftness);
                 }
                 e.Handled = true;
                 return;
@@ -3981,7 +3982,7 @@ _sourcePixelHeight = _bitmap.Height;
                 {
                     _stickerEraseRectEnd = pt;
                     var rect = CreateStickerEraseRect(_stickerEraseRectStart, _stickerEraseRectEnd, e.KeyModifiers.HasFlag(Avalonia.Input.KeyModifiers.Shift));
-                    StickerAnnotationLayer?.SetEraseRectPreview(rect);
+                    StickerAnnotationLayer?.SetEraseRectPreview(rect, tb?.EraseEdgeSoftness ?? 35);
                 }
                 else
                 {
@@ -3994,7 +3995,7 @@ _sourcePixelHeight = _bitmap.Height;
                         if (dx * dx + dy * dy >= 4f) _stickerEraseBrushPoints.Add(pt);
                     }
                     Annotations.InpaintMaskBuilder.TryDetectClosedLoopPolygon(_stickerEraseBrushPoints, diam, out _stickerEraseClosedLoop);
-                    StickerAnnotationLayer?.SetEraseBrushPreview(_stickerEraseBrushPoints.ToArray(), diam, _stickerEraseClosedLoop);
+                    StickerAnnotationLayer?.SetEraseBrushPreview(_stickerEraseBrushPoints.ToArray(), diam, _stickerEraseClosedLoop, tb?.EraseEdgeSoftness ?? 35);
                 }
             }
             e.Handled = true;

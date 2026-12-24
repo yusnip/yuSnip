@@ -484,6 +484,8 @@ namespace ScreenCaptureTool.Core
         public string EraseGestureMode = "Brush";
         /// <summary>「消除」工具画笔粗细 8-120（默认 28）。</summary>
         public int EraseBrushSize = 28;
+        /// <summary>「消除」工具边缘柔化 0-100（0=硬边，100=极柔，默认 35）。</summary>
+        public int EraseEdgeSoftness = 35;
         /// <summary>「消除」工具独立背景修复精度：Fast / Standard / Ultra（与 TranslateInpaintQuality 完全独立）。</summary>
         public string EraseInpaintQuality = "Standard";
         /// <summary>马赛克栏上次选中的子模式是否为「消除」（true=消除，false=由 BlurMode 决定模糊/马赛克）。</summary>
@@ -1288,6 +1290,7 @@ namespace ScreenCaptureTool.Core
             lines.Add("BlurUiLevel=" + BlurUiLevel.ToString(System.Globalization.CultureInfo.InvariantCulture));
             lines.Add("EraseGestureMode=" + NormalizeEraseGestureMode(EraseGestureMode));
             lines.Add("EraseBrushSize=" + Math.Clamp(EraseBrushSize, 8, 120).ToString(System.Globalization.CultureInfo.InvariantCulture));
+            lines.Add("EraseEdgeSoftness=" + Math.Clamp(EraseEdgeSoftness, 0, 100).ToString(System.Globalization.CultureInfo.InvariantCulture));
             lines.Add("EraseInpaintQuality=" + NormalizeEraseInpaintQuality(EraseInpaintQuality));
             lines.Add("MosaicUseErase=" + MosaicUseErase.ToString());
             lines.Add("SpotlightKind=" + (string.Equals(SpotlightKind, "Ellipse", StringComparison.OrdinalIgnoreCase) ? "Ellipse" : "Rectangle"));
@@ -1551,6 +1554,7 @@ namespace ScreenCaptureTool.Core
             BlurUiLevel = other.BlurUiLevel;
             EraseGestureMode = NormalizeEraseGestureMode(other.EraseGestureMode);
             EraseBrushSize = Math.Clamp(other.EraseBrushSize, 8, 120);
+            EraseEdgeSoftness = Math.Clamp(other.EraseEdgeSoftness, 0, 100);
             EraseInpaintQuality = NormalizeEraseInpaintQuality(other.EraseInpaintQuality);
             MosaicUseErase = other.MosaicUseErase;
             SpotlightKind = string.Equals(other.SpotlightKind, "Ellipse", StringComparison.OrdinalIgnoreCase) ? "Ellipse" : "Rectangle";
@@ -2120,6 +2124,10 @@ namespace ScreenCaptureTool.Core
             else if (string.Equals(key, "EraseBrushSize", StringComparison.OrdinalIgnoreCase))
             {
                 int v; if (int.TryParse(value, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out v)) EraseBrushSize = Math.Clamp(v, 8, 120);
+            }
+            else if (string.Equals(key, "EraseEdgeSoftness", StringComparison.OrdinalIgnoreCase))
+            {
+                int v; if (int.TryParse(value, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out v)) EraseEdgeSoftness = Math.Clamp(v, 0, 100);
             }
             else if (string.Equals(key, "EraseInpaintQuality", StringComparison.OrdinalIgnoreCase)) EraseInpaintQuality = NormalizeEraseInpaintQuality(value);
             else if (string.Equals(key, "MosaicUseErase", StringComparison.OrdinalIgnoreCase))

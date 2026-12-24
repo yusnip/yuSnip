@@ -299,6 +299,7 @@ public partial class AnnotationToolbar : UserControl
     public bool IsEraseMode => BlurOptions.IsEraseMode;
     public InpaintGestureMode EraseGestureMode => BlurOptions.EraseGestureMode;
     public int EraseBrushSize => BlurOptions.EraseBrushSize;
+    public int EraseEdgeSoftness => BlurOptions.EraseEdgeSoftness;
     public Core.Translation.InpaintQuality EraseQuality => BlurOptions.EraseQuality;
     public Slider EraseBrushSizeSlider => BlurOptions.EraseBrushSizeSlider;
     public void SetAllowEraseMode(bool allow) => BlurOptions.AllowEraseMode = allow;
@@ -465,7 +466,8 @@ public partial class AnnotationToolbar : UserControl
         BlurOptions.SyncEraseSettings(
             Core.AppSettings.ParseEraseGestureMode(s.EraseGestureMode),
             s.EraseBrushSize,
-            Core.AppSettings.ParseEraseInpaintQuality(s.EraseInpaintQuality));
+            Core.AppSettings.ParseEraseInpaintQuality(s.EraseInpaintQuality),
+            s.EraseEdgeSoftness);
         BlurOptions.SyncEraseMode(s.MosaicUseErase && Core.Deps.DependencyManager.IsReady(Core.Deps.DepIds.Inpaint));
         SpotlightOptions.SyncKind(ParseEnum(s.SpotlightKind, SpotlightShapeKind.Rectangle));
         SpotlightOptions.Darkness.Value = Clamp(s.SpotlightDarkness, SpotlightOptions.Darkness.Minimum, SpotlightOptions.Darkness.Maximum);

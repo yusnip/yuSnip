@@ -2303,10 +2303,11 @@ public sealed class CaptureSession
         {
             if (frame == null) return;
             var quality = window.SelectedEraseInpaintQuality;
+            int softness = window.SelectedEraseEdgeSoftness;
             // 在 UI 线程同步裁剪局部 ROI（400×300 小图 < 1ms），避免后台线程访问 frame.FullScreen 引发跨线程释放竞态
             Bitmap roiBmp = CompositeRegionForInpaint(frame.FullScreen, frame.VirtualScreenRect, annotations, maskRes.RoiInSource);
 
-            window.Annotation.SetErasePendingOverlay(previewPoints, brushDiam, loopPoly, previewRect);
+            window.Annotation.SetErasePendingOverlay(previewPoints, brushDiam, loopPoly, previewRect, softness);
             var cts = new CancellationTokenSource();
             eraseInpaintCts = cts;
             var task = Task.Run(() =>
@@ -2314,7 +2315,7 @@ public sealed class CaptureSession
                 using (roiBmp)
                 {
                     return ScreenCaptureTool.Core.Translation.NeuralInpaintingService.Instance.InpaintLocalRoi(
-                        roiBmp, maskRes.RoiInSource, maskRes.RoiMask, maskRes.MaskRectInRoi, quality, cts.Token);
+                        roiBmp, maskRes.RoiInSource, maskRes.RoiMask, maskRes.MaskRectInRoi, quality, cts.Token, softness);
                 }
             }, cts.Token);
             eraseInpaintTask = task;
@@ -4535,7 +4536,7 @@ public sealed class CaptureSession
                 {
                     eraseRectEnd = pt;
                     RectangleF rect = CreateDrawRect(eraseRectStart, eraseRectEnd, e.KeyModifiers.HasFlag(KeyModifiers.Shift));
-                    window.Annotation.SetEraseRectPreview(rect);
+                    window.Annotation.SetEraseRectPreview(rect, window.SelectedEraseEdgeSoftness);
                 }
                 else
                 {
@@ -4550,7 +4551,7 @@ public sealed class CaptureSession
                         if (dx * dx + dy * dy >= 4f) eraseBrushPoints.Add(pt);
                     }
                     InpaintMaskBuilder.TryDetectClosedLoopPolygon(eraseBrushPoints, window.SelectedEraseBrushSize, out eraseClosedLoopPolygon);
-                    window.Annotation.SetEraseBrushPreview(eraseBrushPoints.ToArray(), window.SelectedEraseBrushSize, eraseClosedLoopPolygon);
+                    window.Annotation.SetEraseBrushPreview(eraseBrushPoints.ToArray(), window.SelectedEraseBrushSize, eraseClosedLoopPolygon, window.SelectedEraseEdgeSoftness);
                 }
                 e.Handled = true;
                 return;
@@ -5120,14 +5121,14 @@ public sealed class CaptureSession
                             if (window.SelectedEraseGestureMode == InpaintGestureMode.Rectangle)
                             {
                                 eraseRectStart = eraseRectEnd = pt;
-                                window.Annotation.SetEraseRectPreview(new RectangleF(pt.X, pt.Y, 0, 0));
+                                window.Annotation.SetEraseRectPreview(new RectangleF(pt.X, pt.Y, 0, 0), window.SelectedEraseEdgeSoftness);
                             }
                             else
                             {
                                 eraseBrushPoints.Clear();
                                 eraseClosedLoopPolygon = null;
                                 eraseBrushPoints.Add(pt);
-                                window.Annotation.SetEraseBrushPreview(eraseBrushPoints.ToArray(), window.SelectedEraseBrushSize, null);
+                                window.Annotation.SetEraseBrushPreview(eraseBrushPoints.ToArray(), window.SelectedEraseBrushSize, null, window.SelectedEraseEdgeSoftness);
                             }
                             return;
                         }

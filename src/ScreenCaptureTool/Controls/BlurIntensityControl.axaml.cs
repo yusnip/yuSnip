@@ -1,7 +1,10 @@
 using System;
 using System.Threading.Tasks;
+using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Input;
 using Avalonia.Interactivity;
+using Avalonia.Media;
 using ScreenCaptureTool.Core.Capture.Annotations;
 using ScreenCaptureTool.Core.Translation;
 
@@ -22,6 +25,7 @@ public partial class BlurIntensityControl : UserControl
     public bool IsEraseMode => _allowEraseMode && _isEraseMode;
     public InpaintGestureMode EraseGestureMode { get; private set; } = InpaintGestureMode.Brush;
     public int EraseBrushSize => Math.Clamp((int)Math.Round(EraseSizeSlider.Value), 8, 120);
+    public int EraseEdgeSoftness { get; private set; } = 35;
     public InpaintQuality EraseQuality { get; private set; } = InpaintQuality.Standard;
 
     public bool AllowEraseMode
@@ -65,16 +69,18 @@ public partial class BlurIntensityControl : UserControl
         LayoutChanged?.Invoke(this, EventArgs.Empty);
     }
 
-    public void SyncEraseSettings(InpaintGestureMode gestureMode, int brushSize, InpaintQuality quality)
+    public void SyncEraseSettings(InpaintGestureMode gestureMode, int brushSize, InpaintQuality quality, int edgeSoftness = 35)
     {
         _suppressEvents = true;
         try
         {
             EraseGestureMode = gestureMode;
             EraseQuality = quality;
+            EraseEdgeSoftness = Math.Clamp(edgeSoftness, 0, 100);
             EraseSizeSlider.Value = Math.Clamp(brushSize, 8, 120);
             EraseSizeText.Text = EraseBrushSize.ToString();
             UpdateVisuals();
+            UpdateSoftnessDotVisual();
         }
         finally
         {
@@ -169,6 +175,70 @@ public partial class BlurIntensityControl : UserControl
     private void OnEraseQualityStandardClick(object? sender, RoutedEventArgs e) => SelectEraseQuality(InpaintQuality.Standard, e);
     private void OnEraseQualityUltraClick(object? sender, RoutedEventArgs e) => SelectEraseQuality(InpaintQuality.Ultra, e);
 
+    private void OnEraseSoftnessClick(object? sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        int next = EraseEdgeSoftness < 20 ? 35
+            : EraseEdgeSoftness < 55 ? 70
+            : EraseEdgeSoftness < 85 ? 100
+            : 0;
+        SetEraseEdgeSoftness(next);
+    }
+
+    private void OnEraseSoftnessWheel(object? sender, PointerWheelEventArgs e)
+    {
+        e.Handled = true;
+        int step = e.Delta.Y > 0 ? 10 : -10;
+        SetEraseEdgeSoftness(EraseEdgeSoftness + step);
+    }
+
+    private void SetEraseEdgeSoftness(int value)
+    {
+        int clamped = Math.Clamp(value, 0, 100);
+        if (EraseEdgeSoftness == clamped)
+        {
+            UpdateSoftnessDotVisual();
+            return;
+        }
+        EraseEdgeSoftness = clamped;
+        UpdateSoftnessDotVisual();
+        if (!_suppressEvents)
+            EraseSettingsChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    private void UpdateSoftnessDotVisual()
+    {
+        Color color = Color.FromRgb(42, 42, 48);
+        if (this.TryFindResource("SctIconBrush", ActualThemeVariant, out object? res) && res is ISolidColorBrush sb)
+            color = sb.Color;
+
+        double t = EraseEdgeSoftness / 100.0;
+        double coreStop = 0.62 - 0.44 * t;
+        double outerStop = 0.65 + 0.35 * t;
+        Color transparent = Color.FromArgb(0, color.R, color.G, color.B);
+
+        EraseSoftnessDot.Fill = new RadialGradientBrush
+        {
+            Center = new RelativePoint(0.5, 0.5, RelativeUnit.Relative),
+            GradientOrigin = new RelativePoint(0.5, 0.5, RelativeUnit.Relative),
+            RadiusX = new RelativeScalar(0.5, RelativeUnit.Relative),
+            RadiusY = new RelativeScalar(0.5, RelativeUnit.Relative),
+            GradientStops = new GradientStops
+            {
+                new GradientStop(color, 0.0),
+                new GradientStop(color, coreStop),
+                new GradientStop(transparent, outerStop),
+                new GradientStop(transparent, 1.0),
+            }
+        };
+
+        string tier = EraseEdgeSoftness < 20 ? "硬边"
+            : EraseEdgeSoftness < 55 ? "微柔"
+            : EraseEdgeSoftness < 85 ? "柔边"
+            : "极柔";
+        ToolTip.SetTip(EraseSoftnessButton, $"边缘柔化：{EraseEdgeSoftness}%（{tier}）· 滚轮调节 / 点击切换");
+    }
+
     private void SelectEraseQuality(InpaintQuality quality, RoutedEventArgs e)
     {
         e.Handled = true;
@@ -182,6 +252,10 @@ public partial class BlurIntensityControl : UserControl
     {
         InitializeComponent();
         UpdateVisuals();
+        UpdateSoftnessDotVisual();
+        AttachedToVisualTree += (_, _) => UpdateSoftnessDotVisual();
+        ActualThemeVariantChanged += (_, _) => UpdateSoftnessDotVisual();
+        EraseSoftnessButton.PointerWheelChanged += OnEraseSoftnessWheel;
         IntensitySlider.ValueChanged += (_, _) =>
             IntensityText.Text = Math.Round(IntensitySlider.Value).ToString();
         EraseSizeSlider.ValueChanged += (_, _) =>

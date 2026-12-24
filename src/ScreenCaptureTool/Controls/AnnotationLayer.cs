@@ -152,6 +152,7 @@ public sealed class AnnotationLayer : Control
     // 「消除」实时涂抹 / 闭环填充 / 后台计算脉冲遮罩状态
     private IReadOnlyList<DrawingPointF>? _eraseBrushPoints;
     private float _eraseBrushDiameter = 28f;
+    private int _eraseEdgeSoftness;
     private DrawingPointF[]? _eraseClosedLoopPolygon;
     private DrawingRectangleF? _eraseRectPreview;
     private bool _erasePending;
@@ -379,7 +380,7 @@ public sealed class AnnotationLayer : Control
         _pointerVisual.InvalidateVisual();
     }
 
-    public void SetEraseBrushPreview(IReadOnlyList<DrawingPointF>? points, float diameter, DrawingPointF[]? closedLoopPolygon)
+    public void SetEraseBrushPreview(IReadOnlyList<DrawingPointF>? points, float diameter, DrawingPointF[]? closedLoopPolygon, int edgeSoftness = 0)
     {
         _erasePending = false;
         StopErasePulseTimer();
@@ -387,16 +388,18 @@ public sealed class AnnotationLayer : Control
         _eraseBrushDiameter = Math.Max(2f, diameter);
         _eraseClosedLoopPolygon = closedLoopPolygon;
         _eraseRectPreview = null;
+        _eraseEdgeSoftness = Math.Clamp(edgeSoftness, 0, 100);
         InvalidateVisual();
     }
 
-    public void SetEraseRectPreview(DrawingRectangleF? rect)
+    public void SetEraseRectPreview(DrawingRectangleF? rect, int edgeSoftness = 0)
     {
         _erasePending = false;
         StopErasePulseTimer();
         _eraseBrushPoints = null;
         _eraseClosedLoopPolygon = null;
         _eraseRectPreview = rect;
+        _eraseEdgeSoftness = Math.Clamp(edgeSoftness, 0, 100);
         InvalidateVisual();
     }
 
@@ -404,12 +407,14 @@ public sealed class AnnotationLayer : Control
         IReadOnlyList<DrawingPointF>? brushPoints,
         float diameter,
         DrawingPointF[]? closedLoopPolygon,
-        DrawingRectangleF? rect)
+        DrawingRectangleF? rect,
+        int edgeSoftness = 0)
     {
         _eraseBrushPoints = brushPoints;
         _eraseBrushDiameter = Math.Max(2f, diameter);
         _eraseClosedLoopPolygon = closedLoopPolygon;
         _eraseRectPreview = rect;
+        _eraseEdgeSoftness = Math.Clamp(edgeSoftness, 0, 100);
         _erasePending = true;
         _erasePulsePhase = 0.0;
         if (_erasePulseTimer == null)
@@ -616,6 +621,9 @@ public sealed class AnnotationLayer : Control
             if (y + pad > maxY) maxY = y + pad;
         }
 
+        float blurSigma = (_eraseEdgeSoftness / 100f) * 6.5f;
+        double blurPad = Math.Ceiling(blurSigma * 3.0) + 4.0;
+
         Point[]? loopDip = null;
         if (_eraseClosedLoopPolygon is { Length: >= 3 } loop)
         {
@@ -624,7 +632,7 @@ public sealed class AnnotationLayer : Control
             {
                 Point p = ToDip(loop[i]);
                 loopDip[i] = p;
-                Expand(p.X, p.Y, 4.0);
+                Expand(p.X, p.Y, blurPad);
             }
         }
 
@@ -632,7 +640,7 @@ public sealed class AnnotationLayer : Control
         float dipDiam = Math.Max(2f, (float)(_eraseBrushDiameter * ScreenToDipScale));
         if (_eraseBrushPoints is { Count: > 0 } pts)
         {
-            double pad = dipDiam * 0.5 + 4.0;
+            double pad = dipDiam * 0.5 + blurPad;
             brushDip = new Point[pts.Count];
             for (int i = 0; i < pts.Count; i++)
             {
@@ -647,18 +655,18 @@ public sealed class AnnotationLayer : Control
         {
             Rect rd = ToDip(r);
             rectDip = rd;
-            Expand(rd.Left, rd.Top, 4.0);
-            Expand(rd.Right, rd.Bottom, 4.0);
+            Expand(rd.Left, rd.Top, blurPad);
+            Expand(rd.Right, rd.Bottom, blurPad);
         }
 
         if (double.IsInfinity(minX) || double.IsInfinity(minY) || maxX <= minX || maxY <= minY) return;
         var bounds = new Rect(minX, minY, maxX - minX, maxY - minY);
-        context.Custom(new EraseOverlayDrawOp(bounds, brushDip, dipDiam, loopDip, rectDip, layerAlpha));
+        context.Custom(new EraseOverlayDrawOp(bounds, brushDip, dipDiam, loopDip, rectDip, layerAlpha, blurSigma));
     }
 
     /// <summary>
     /// 在 Skia 离屏 SaveLayer 内以 100% 不透明纯色合并绘制闭环填充、画笔大涂抹与矩形，
-    /// 再按统一 alpha 一次合成回画布，彻底避免 Avalonia PushOpacity 逐图元乘透明导致的重叠发深。
+    /// 再按统一 alpha（及可选柔边模糊）一次合成回画布，彻底避免 Avalonia PushOpacity 逐图元乘透明导致的重叠发深。
     /// </summary>
     private sealed class EraseOverlayDrawOp : ICustomDrawOperation
     {
@@ -667,6 +675,7 @@ public sealed class AnnotationLayer : Control
         private readonly Point[]? _closedLoop;
         private readonly Rect? _rect;
         private readonly byte _layerAlpha;
+        private readonly float _blurSigma;
 
         public EraseOverlayDrawOp(
             Rect bounds,
@@ -674,7 +683,8 @@ public sealed class AnnotationLayer : Control
             float dipDiameter,
             Point[]? closedLoop,
             Rect? rect,
-            byte layerAlpha)
+            byte layerAlpha,
+            float blurSigma)
         {
             Bounds = bounds;
             _brushPoints = brushPoints;
@@ -682,6 +692,7 @@ public sealed class AnnotationLayer : Control
             _closedLoop = closedLoop;
             _rect = rect;
             _layerAlpha = layerAlpha;
+            _blurSigma = blurSigma;
         }
 
         public Rect Bounds { get; }
@@ -696,12 +707,18 @@ public sealed class AnnotationLayer : Control
             using var api = lease.Lease();
             SKCanvas c = api.SkCanvas;
 
+            float blurMargin = _blurSigma * 3f + 4f;
             var layerBounds = new SKRect(
-                (float)Bounds.Left - 4f,
-                (float)Bounds.Top - 4f,
-                (float)Bounds.Right + 4f,
-                (float)Bounds.Bottom + 4f);
-            using var layerPaint = new SKPaint { Color = new SKColor(255, 255, 255, _layerAlpha) };
+                (float)Bounds.Left - blurMargin,
+                (float)Bounds.Top - blurMargin,
+                (float)Bounds.Right + blurMargin,
+                (float)Bounds.Bottom + blurMargin);
+            using var blurFilter = _blurSigma > 0.1f ? SKImageFilter.CreateBlur(_blurSigma, _blurSigma) : null;
+            using var layerPaint = new SKPaint
+            {
+                Color = new SKColor(255, 255, 255, _layerAlpha),
+                ImageFilter = blurFilter,
+            };
             c.SaveLayer(layerBounds, layerPaint);
             try
             {

@@ -371,7 +371,8 @@ public sealed class NeuralInpaintingService : IDisposable
         byte[] roiMask,
         Rectangle maskRectInRoi,
         InpaintQuality quality = InpaintQuality.Standard,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        int edgeSoftness = 35)
     {
         if (compositedRoi == null) throw new ArgumentNullException(nameof(compositedRoi));
         int roiW = compositedRoi.Width;
@@ -384,15 +385,39 @@ public sealed class NeuralInpaintingService : IDisposable
         if (clippedMaskBox.Width <= 0 || clippedMaskBox.Height <= 0)
             throw new ArgumentException("ROI 掩膜区域为空。", nameof(maskRectInRoi));
 
-        using SKBitmap repaired = InpaintToSkBitmap(compositedRoi, roiMask, new[] { clippedMaskBox }, quality, ct);
+        float s = Math.Clamp(edgeSoftness, 0, 100) / 100f;
+        int expandR = (int)MathF.Round(s * 12f);
+
+        byte[] inpaintMask;
+        Rectangle expandedMaskBox;
+        if (expandR > 0)
+        {
+            using var rawMat = new Mat(roiH, roiW, MatType.CV_8UC1);
+            Marshal.Copy(roiMask, 0, rawMat.Data, roiMask.Length);
+            int kSize = 2 * expandR + 1;
+            using var kDil = Cv2.GetStructuringElement(MorphShapes.Ellipse, new OpenCvSharp.Size(kSize, kSize));
+            using var dilMat = new Mat();
+            Cv2.Dilate(rawMat, dilMat, kDil);
+            inpaintMask = new byte[roiW * roiH];
+            if (dilMat.IsContinuous())
+                Marshal.Copy(dilMat.Data, inpaintMask, 0, inpaintMask.Length);
+            else
+            {
+                using var cont = dilMat.Clone();
+                Marshal.Copy(cont.Data, inpaintMask, 0, inpaintMask.Length);
+            }
+            expandedMaskBox = Rectangle.Intersect(Rectangle.Inflate(clippedMaskBox, expandR, expandR), roiBounds);
+        }
+        else
+        {
+            inpaintMask = roiMask;
+            expandedMaskBox = clippedMaskBox;
+        }
+
+        using SKBitmap repaired = InpaintToSkBitmap(compositedRoi, inpaintMask, new[] { expandedMaskBox }, quality, ct);
         ct.ThrowIfCancellationRequested();
 
-        int pad = quality switch
-        {
-            InpaintQuality.Fast => 4,
-            InpaintQuality.Ultra => 8,
-            _ => 6,
-        };
+        int pad = 4 + expandR;
         var patchInRoi = Rectangle.Intersect(Rectangle.Inflate(clippedMaskBox, pad, pad), roiBounds);
         int pw = patchInRoi.Width;
         int ph = patchInRoi.Height;
@@ -406,45 +431,38 @@ public sealed class NeuralInpaintingService : IDisposable
             int srcRow = sy * roiW + patchInRoi.X;
             byte* dstRow = subPtr + (long)y * subStep;
             for (int x = 0; x < pw; x++)
-                dstRow[x] = roiMask[srcRow + x];
+                dstRow[x] = inpaintMask[srcRow + x];
         }
 
-        int fthK = quality switch
-        {
-            InpaintQuality.Fast => 3,
-            InpaintQuality.Ultra => 7,
-            _ => 5,
-        };
-        double fthSigma = quality switch
-        {
-            InpaintQuality.Fast => 1.0,
-            InpaintQuality.Ultra => 2.0,
-            _ => 1.4,
-        };
-        using var dilateKernel = Cv2.GetStructuringElement(MorphShapes.Ellipse, new OpenCvSharp.Size(3, 3));
-        using var dilated = new Mat();
-        Cv2.Dilate(subMask, dilated, dilateKernel);
-        using var feather = new Mat();
-        Cv2.GaussianBlur(dilated, feather, new OpenCvSharp.Size(fthK, fthK), fthSigma);
+        // 复制边界后做距离变换，确保贴近屏幕边缘的涂抹依然保持 100% 不透明，不会在图边淡出
+        const int borderPad = 24;
+        using var paddedMask = new Mat();
+        Cv2.CopyMakeBorder(subMask, paddedMask, borderPad, borderPad, borderPad, borderPad, BorderTypes.Replicate);
+        using var distFull = new Mat();
+        Cv2.DistanceTransform(paddedMask, distFull, DistanceTypes.L2, DistanceTransformMasks.Mask5);
+        using var distMat = new Mat(distFull, new Rect(borderPad, borderPad, pw, ph));
+
+        float transW = s <= 0.001f ? 1.8f : (2.0f + s * 18.0f);
 
         byte[] patchBgra = new byte[pw * ph * 4];
         byte* skBase = (byte*)repaired.GetPixels();
         int skStride = repaired.RowBytes;
-        byte* rawPtr = (byte*)subMask.DataPointer;
-        int rawStep = (int)subMask.Step();
-        byte* fthPtr = (byte*)feather.DataPointer;
-        int fthStep = (int)feather.Step();
+        float* distPtr = (float*)distMat.DataPointer;
+        int distStep = (int)(distMat.Step() / sizeof(float));
 
         for (int y = 0; y < ph; y++)
         {
             byte* skRow = skBase + (long)(patchInRoi.Y + y) * skStride;
-            byte* rmRow = rawPtr + (long)y * rawStep;
-            byte* fRow = fthPtr + (long)y * fthStep;
+            float* dRow = distPtr + (long)y * distStep;
             int dstRow = y * pw * 4;
             for (int x = 0; x < pw; x++)
             {
-                byte rawA = rmRow[x];
-                byte a = rawA > 127 ? (byte)255 : fRow[x];
+                float d = dRow[x];
+                if (d <= 0f) continue;
+
+                float t = Math.Clamp(d / transW, 0f, 1f);
+                float smooth = t * t * (3f - 2f * t);
+                byte a = (byte)Math.Clamp((int)MathF.Round(smooth * 255f), 0, 255);
                 if (a == 0) continue;
 
                 int skPx = (patchInRoi.X + x) * 4;

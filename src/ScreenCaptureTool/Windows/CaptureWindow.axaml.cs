@@ -1472,6 +1472,8 @@ public partial class CaptureWindow : Window
 
     public int SelectedEraseBrushSize => BlurIntensityOptions?.EraseBrushSize ?? 28;
 
+    public int SelectedEraseEdgeSoftness => BlurIntensityOptions?.EraseEdgeSoftness ?? 35;
+
     public Core.Translation.InpaintQuality SelectedEraseInpaintQuality => BlurIntensityOptions?.EraseQuality ?? Core.Translation.InpaintQuality.Standard;
 
     internal Controls.BlurIntensityControl BlurControl => BlurIntensityOptions;
@@ -3821,7 +3823,8 @@ public partial class CaptureWindow : Window
         BlurIntensityOptions?.SyncEraseSettings(
             AppSettings.ParseEraseGestureMode(s.EraseGestureMode),
             s.EraseBrushSize,
-            AppSettings.ParseEraseInpaintQuality(s.EraseInpaintQuality));
+            AppSettings.ParseEraseInpaintQuality(s.EraseInpaintQuality),
+            s.EraseEdgeSoftness);
         BlurIntensityOptions?.SyncEraseMode(s.MosaicUseErase && Core.Deps.DependencyManager.IsReady(Core.Deps.DepIds.Inpaint));
 
         // 聚光灯
@@ -3883,6 +3886,7 @@ public partial class CaptureWindow : Window
         s.BlurUiLevel = SelectedBlurUiLevel;
         s.EraseGestureMode = SelectedEraseGestureMode.ToString();
         s.EraseBrushSize = SelectedEraseBrushSize;
+        s.EraseEdgeSoftness = SelectedEraseEdgeSoftness;
         s.EraseInpaintQuality = SelectedEraseInpaintQuality.ToString();
         s.MosaicUseErase = IsEraseMode;
         s.SpotlightKind = _selectedSpotlightKind.ToString();

@@ -41,6 +41,11 @@
                 <TextBlock x:Name="EraseSizeText" Text="28" Width="26" Height="28" LineHeight="28"
                            TextAlignment="Center" VerticalAlignment="Center" FontWeight="SemiBold" />
             </StackPanel>
+            <Button x:Name="EraseSoftnessButton" Classes="toolIcon" Click="OnEraseSoftnessClick"
+                    ToolTip.Tip="边缘柔化：35%（微柔）· 滚轮调节 / 点击切换">
+                <Ellipse x:Name="EraseSoftnessDot" Width="20" Height="20"
+                         HorizontalAlignment="Center" VerticalAlignment="Center" />
+            </Button>
             <Border Width="1" Height="16" Background="{DynamicResource SctSeparatorBrush}" Margin="4,0" />
             <Button x:Name="EraseQualityFastButton" Classes="tool" MinWidth="36" Padding="6,0"
                     ToolTip.Tip="极速：单次全局修复，速度最快" Click="OnEraseQualityFastClick">
