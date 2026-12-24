@@ -2576,7 +2576,9 @@ public sealed class CaptureSession
             {
                 SelectSpotlightShape(null);
             }
-            window.Cursor = null;
+            window.Cursor = activeAnnotationTool == AnnotationTool.Eraser
+                && window.SelectedEraserMode == EraserGestureMode.Rectangle
+                ? rectangleEraserCursor : null;
             window.SetActiveTool(ToToolKey(activeAnnotationTool));
             // 通知窗口文本工具是否激活
             window.IsTextToolActive = (activeAnnotationTool == AnnotationTool.Text);
@@ -2603,7 +2605,9 @@ public sealed class CaptureSession
                 SelectBlurShape(null);
                 window.Annotation.HoverAutoMosaicHighlight = null;
             }
-            window.Cursor = null;
+            window.Cursor = activeAnnotationTool == AnnotationTool.Eraser
+                && window.SelectedEraserMode == EraserGestureMode.Rectangle
+                ? rectangleEraserCursor : null;
             window.SetActiveTool(ToToolKey(activeAnnotationTool));
             window.IsTextToolActive = (activeAnnotationTool == AnnotationTool.Text);
             if (AppLogger.DetailedLoggingEnabled) AppLogger.Debug("CaptureSession.ForceAnnotationTool: 当前工具=" + activeAnnotationTool);
@@ -3957,6 +3961,8 @@ public sealed class CaptureSession
         window.EraseSettingsChanged += (_, _) => UpdateBrushPointerFootprint();
         window.EraseModeChanged += (_, _) =>
         {
+            _settings.MosaicUseErase = window.IsEraseMode;
+            _settings.BlurMode = window.SelectedBlurMode.ToString();
             autoMosaicHighlights.Clear();
             window.Annotation.ClearAutoMosaicHighlights();
             UpdateBrushPointerFootprint();
@@ -3968,6 +3974,7 @@ public sealed class CaptureSession
         };
         window.EraserModeChanged += (_, _) =>
         {
+            _settings.EraserMode = window.SelectedEraserMode.ToString();
             UpdateBrushPointerFootprint();
             if (activeAnnotationTool == AnnotationTool.Eraser)
                 window.Cursor = window.SelectedEraserMode == EraserGestureMode.Brush
@@ -6163,7 +6170,11 @@ public sealed class CaptureSession
             ReplaceSelectedBlurShape(new BlurShape(selected.Rect, window.SelectedBlurMode, window.SelectedBlurUiLevel, selected.Id));
         };
         window.SpotlightRequested += (_, _) => SetAnnotationTool(AnnotationTool.Spotlight);
-        window.SpotlightSettingsChanged += (_, _) => ApplySpotlightStyleToSelection();
+        window.SpotlightSettingsChanged += (_, _) =>
+        {
+            _settings.SpotlightKind = window.SelectedSpotlightKind.ToString();
+            ApplySpotlightStyleToSelection();
+        };
         // ── 参数条各档 → 只把被点那一档落到当前选中的图元上（2026-09-20 全线补齐）──────────────
         // 一支事件对应一档，粒度不许合并：一次动作灌整把样式，就会把用户没碰的档静默换成工具栏记忆值。
         // 原先颜色与粗细共用一条 AnnotationCommonSettingsChanged，正是这条合并让"改个颜色"顺手改了粗细。

@@ -486,6 +486,14 @@ namespace ScreenCaptureTool.Core
         public int EraseBrushSize = 28;
         /// <summary>「消除」工具独立背景修复精度：Fast / Standard / Ultra（与 TranslateInpaintQuality 完全独立）。</summary>
         public string EraseInpaintQuality = "Standard";
+        /// <summary>马赛克栏上次选中的子模式是否为「消除」（true=消除，false=由 BlurMode 决定模糊/马赛克）。</summary>
+        public bool MosaicUseErase = false;
+        /// <summary>聚光灯子模式：Rectangle / Ellipse（默认 Rectangle）。</summary>
+        public string SpotlightKind = "Rectangle";
+        /// <summary>橡皮擦子模式：Rectangle / Brush（默认 Rectangle）。</summary>
+        public string EraserMode = "Rectangle";
+        /// <summary>橡皮擦画笔粗细 6-120（默认 28）。</summary>
+        public double EraserSize = 28;
         /// <summary>聚光灯暗幕透明度百分比 0-100（默认 55）。</summary>
         public double SpotlightDarkness = 55;
         /// <summary>聚光灯描边粗细（默认 3）。</summary>
@@ -1281,6 +1289,10 @@ namespace ScreenCaptureTool.Core
             lines.Add("EraseGestureMode=" + NormalizeEraseGestureMode(EraseGestureMode));
             lines.Add("EraseBrushSize=" + Math.Clamp(EraseBrushSize, 8, 120).ToString(System.Globalization.CultureInfo.InvariantCulture));
             lines.Add("EraseInpaintQuality=" + NormalizeEraseInpaintQuality(EraseInpaintQuality));
+            lines.Add("MosaicUseErase=" + MosaicUseErase.ToString());
+            lines.Add("SpotlightKind=" + (string.Equals(SpotlightKind, "Ellipse", StringComparison.OrdinalIgnoreCase) ? "Ellipse" : "Rectangle"));
+            lines.Add("EraserMode=" + (string.Equals(EraserMode, "Brush", StringComparison.OrdinalIgnoreCase) ? "Brush" : "Rectangle"));
+            lines.Add("EraserSize=" + Math.Clamp(EraserSize, 6.0, 120.0).ToString(System.Globalization.CultureInfo.InvariantCulture));
             lines.Add("SpotlightDarkness=" + SpotlightDarkness.ToString(System.Globalization.CultureInfo.InvariantCulture));
             lines.Add("SpotlightStrokeThickness=" + SpotlightStrokeThickness.ToString(System.Globalization.CultureInfo.InvariantCulture));
             lines.Add("SpotlightCornerRadius=" + SpotlightCornerRadius.ToString(System.Globalization.CultureInfo.InvariantCulture));
@@ -1540,6 +1552,10 @@ namespace ScreenCaptureTool.Core
             EraseGestureMode = NormalizeEraseGestureMode(other.EraseGestureMode);
             EraseBrushSize = Math.Clamp(other.EraseBrushSize, 8, 120);
             EraseInpaintQuality = NormalizeEraseInpaintQuality(other.EraseInpaintQuality);
+            MosaicUseErase = other.MosaicUseErase;
+            SpotlightKind = string.Equals(other.SpotlightKind, "Ellipse", StringComparison.OrdinalIgnoreCase) ? "Ellipse" : "Rectangle";
+            EraserMode = string.Equals(other.EraserMode, "Brush", StringComparison.OrdinalIgnoreCase) ? "Brush" : "Rectangle";
+            EraserSize = Math.Clamp(other.EraserSize, 6.0, 120.0);
             SpotlightDarkness = other.SpotlightDarkness;
             SpotlightStrokeThickness = other.SpotlightStrokeThickness;
             // 聚光灯圆角必须一起复制。加一个设置键有**三处各自独立**的落点：字段声明 / Save 写出口 /
@@ -2106,6 +2122,19 @@ namespace ScreenCaptureTool.Core
                 int v; if (int.TryParse(value, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out v)) EraseBrushSize = Math.Clamp(v, 8, 120);
             }
             else if (string.Equals(key, "EraseInpaintQuality", StringComparison.OrdinalIgnoreCase)) EraseInpaintQuality = NormalizeEraseInpaintQuality(value);
+            else if (string.Equals(key, "MosaicUseErase", StringComparison.OrdinalIgnoreCase))
+            {
+                if (bool.TryParse(value, out bool v)) MosaicUseErase = v;
+            }
+            else if (string.Equals(key, "SpotlightKind", StringComparison.OrdinalIgnoreCase))
+                SpotlightKind = string.Equals(value?.Trim(), "Ellipse", StringComparison.OrdinalIgnoreCase) ? "Ellipse" : "Rectangle";
+            else if (string.Equals(key, "EraserMode", StringComparison.OrdinalIgnoreCase))
+                EraserMode = string.Equals(value?.Trim(), "Brush", StringComparison.OrdinalIgnoreCase) ? "Brush" : "Rectangle";
+            else if (string.Equals(key, "EraserSize", StringComparison.OrdinalIgnoreCase))
+            {
+                if (double.TryParse(value, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double v))
+                    EraserSize = Math.Clamp(v, 6.0, 120.0);
+            }
             else if (string.Equals(key, "SpotlightDarkness", StringComparison.OrdinalIgnoreCase))
             {
                 double v; if (double.TryParse(value, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out v)) SpotlightDarkness = v;

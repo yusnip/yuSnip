@@ -595,56 +595,57 @@ public sealed class AnnotationLayer : Control
         context.DrawImage(bmp, dest);
     }
 
+    private static readonly IBrush EraseSolidBrush =
+        new Avalonia.Media.Immutable.ImmutableSolidColorBrush(Color.FromRgb(121, 126, 254));
+
     private void DrawEraseOverlay(DrawingContext context)
     {
         if (_eraseBrushPoints == null && _eraseRectPreview == null && _eraseClosedLoopPolygon == null) return;
 
         double pulse = _erasePending ? (0.55 + 0.45 * Math.Sin(_erasePulsePhase)) : 1.0;
-        byte strokeAlpha = (byte)Math.Clamp((int)Math.Round(150 * pulse), 48, 195);
-        byte fillAlpha = (byte)Math.Clamp((int)Math.Round((_erasePending ? 105 : 74) * pulse), 28, 145);
-        byte borderAlpha = (byte)Math.Clamp((int)Math.Round(215 * pulse), 90, 235);
+        double layerOpacity = Math.Clamp((_erasePending ? 0.44 : 0.48) * pulse, 0.16, 0.56);
 
-        var accent = Color.FromArgb(strokeAlpha, 121, 126, 254);
-        var fill = new SolidColorBrush(Color.FromArgb(fillAlpha, 121, 126, 254));
-        var borderPen = new Pen(new SolidColorBrush(Color.FromArgb(borderAlpha, 142, 147, 255)), 1.5);
-
-        if (_eraseClosedLoopPolygon is { Length: >= 3 } loop)
+        // 整层 PushOpacity + 同色无描边绘制：画笔大涂抹与闭环填充自然融为一片，零硬边线、零重叠发深
+        using (context.PushOpacity(layerOpacity))
         {
-            var loopGeo = new StreamGeometry();
-            using (var ctx = loopGeo.Open())
+            if (_eraseClosedLoopPolygon is { Length: >= 3 } loop)
             {
-                ctx.BeginFigure(ToDip(loop[0]), true);
-                for (int i = 1; i < loop.Length; i++) ctx.LineTo(ToDip(loop[i]));
-                ctx.EndFigure(true);
-            }
-            context.DrawGeometry(fill, borderPen, loopGeo);
-        }
-
-        if (_eraseBrushPoints is { Count: > 0 } pts)
-        {
-            double dipDiam = Math.Max(2.0, _eraseBrushDiameter * ScreenToDipScale);
-            if (pts.Count == 1)
-            {
-                Point p = ToDip(pts[0]);
-                context.DrawEllipse(new SolidColorBrush(accent), null, p, dipDiam * 0.5, dipDiam * 0.5);
-            }
-            else
-            {
-                var geo = new StreamGeometry();
-                using (var ctx = geo.Open())
+                var loopGeo = new StreamGeometry();
+                using (var ctx = loopGeo.Open())
                 {
-                    ctx.BeginFigure(ToDip(pts[0]), false);
-                    for (int i = 1; i < pts.Count; i++) ctx.LineTo(ToDip(pts[i]));
-                    ctx.EndFigure(false);
+                    ctx.BeginFigure(ToDip(loop[0]), true);
+                    for (int i = 1; i < loop.Length; i++) ctx.LineTo(ToDip(loop[i]));
+                    ctx.EndFigure(true);
                 }
-                var brushPen = new Pen(new SolidColorBrush(accent), dipDiam, null, PenLineCap.Round, PenLineJoin.Round);
-                context.DrawGeometry(null, brushPen, geo);
+                context.DrawGeometry(EraseSolidBrush, null, loopGeo);
             }
-        }
 
-        if (_eraseRectPreview is DrawingRectangleF r && r.Width > 0 && r.Height > 0)
-        {
-            context.DrawRectangle(fill, borderPen, ToDip(r));
+            if (_eraseBrushPoints is { Count: > 0 } pts)
+            {
+                double dipDiam = Math.Max(2.0, _eraseBrushDiameter * ScreenToDipScale);
+                if (pts.Count == 1)
+                {
+                    Point p = ToDip(pts[0]);
+                    context.DrawEllipse(EraseSolidBrush, null, p, dipDiam * 0.5, dipDiam * 0.5);
+                }
+                else
+                {
+                    var geo = new StreamGeometry();
+                    using (var ctx = geo.Open())
+                    {
+                        ctx.BeginFigure(ToDip(pts[0]), false);
+                        for (int i = 1; i < pts.Count; i++) ctx.LineTo(ToDip(pts[i]));
+                        ctx.EndFigure(false);
+                    }
+                    var brushPen = new Pen(EraseSolidBrush, dipDiam, null, PenLineCap.Round, PenLineJoin.Round);
+                    context.DrawGeometry(null, brushPen, geo);
+                }
+            }
+
+            if (_eraseRectPreview is DrawingRectangleF r && r.Width > 0 && r.Height > 0)
+            {
+                context.DrawRectangle(EraseSolidBrush, null, ToDip(r));
+            }
         }
     }
 

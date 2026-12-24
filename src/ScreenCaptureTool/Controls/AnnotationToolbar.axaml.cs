@@ -466,8 +466,15 @@ public partial class AnnotationToolbar : UserControl
             Core.AppSettings.ParseEraseGestureMode(s.EraseGestureMode),
             s.EraseBrushSize,
             Core.AppSettings.ParseEraseInpaintQuality(s.EraseInpaintQuality));
+        BlurOptions.SyncEraseMode(s.MosaicUseErase && Core.Deps.DependencyManager.IsReady(Core.Deps.DepIds.Inpaint));
+        SpotlightOptions.SyncKind(ParseEnum(s.SpotlightKind, SpotlightShapeKind.Rectangle));
         SpotlightOptions.Darkness.Value = Clamp(s.SpotlightDarkness, SpotlightOptions.Darkness.Minimum, SpotlightOptions.Darkness.Maximum);
         SpotlightOptions.Stroke.Value = Clamp(s.SpotlightStrokeThickness, SpotlightOptions.Stroke.Minimum, SpotlightOptions.Stroke.Maximum);
+        EraserMode = ParseEnum(s.EraserMode, EraserGestureMode.Rectangle);
+        BtnEraserRectangle.Classes.Set("active", EraserMode == EraserGestureMode.Rectangle);
+        BtnEraserBrush.Classes.Set("active", EraserMode == EraserGestureMode.Brush);
+        EraserBrushSizePanel.IsVisible = EraserMode == EraserGestureMode.Brush;
+        SliderEraserSize.Value = Clamp(s.EraserSize, SliderEraserSize.Minimum, SliderEraserSize.Maximum);
         SyncSpotlightCornerRadius(s.SpotlightCornerRadius);
         SyncShapeCornerRadius(s.ShapeCornerRadius);
         ShapeFillOptions.SetState(s.ShapeFill, s.ShapeFillOpacity);

@@ -2863,12 +2863,17 @@ public partial class CaptureWindow : Window
     private void SetEraserMode(EraserGestureMode mode)
     {
         if (SelectedEraserMode == mode) return;
-        SelectedEraserMode = mode;
-        BtnEraserRectangle.Classes.Set("active", mode == EraserGestureMode.Rectangle);
-        BtnEraserBrush.Classes.Set("active", mode == EraserGestureMode.Brush);
-        EraserBrushSizePanel.IsVisible = mode == EraserGestureMode.Brush;
+        SyncEraserMode(mode);
         LayoutOverlayStack();
         EraserModeChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    private void SyncEraserMode(EraserGestureMode mode)
+    {
+        SelectedEraserMode = mode;
+        if (BtnEraserRectangle != null) BtnEraserRectangle.Classes.Set("active", mode == EraserGestureMode.Rectangle);
+        if (BtnEraserBrush != null) BtnEraserBrush.Classes.Set("active", mode == EraserGestureMode.Brush);
+        if (EraserBrushSizePanel != null) EraserBrushSizePanel.IsVisible = mode == EraserGestureMode.Brush;
     }
 
     private void OnLongScrollClick(object? sender, RoutedEventArgs e)
@@ -3817,14 +3822,23 @@ public partial class CaptureWindow : Window
             AppSettings.ParseEraseGestureMode(s.EraseGestureMode),
             s.EraseBrushSize,
             AppSettings.ParseEraseInpaintQuality(s.EraseInpaintQuality));
+        BlurIntensityOptions?.SyncEraseMode(s.MosaicUseErase && Core.Deps.DependencyManager.IsReady(Core.Deps.DepIds.Inpaint));
 
         // 聚光灯
+        if (Enum.TryParse<SpotlightShapeKind>(s.SpotlightKind, true, out var spk))
+            _selectedSpotlightKind = spk;
         if (SliderSpotlightDarkness != null)
             SliderSpotlightDarkness.Value = Math.Clamp(s.SpotlightDarkness, SliderSpotlightDarkness.Minimum, SliderSpotlightDarkness.Maximum);
         if (SliderSpotlightStrokeThickness != null)
             SliderSpotlightStrokeThickness.Value = Math.Clamp(s.SpotlightStrokeThickness, SliderSpotlightStrokeThickness.Minimum, SliderSpotlightStrokeThickness.Maximum);
         // 聚光灯圆角记忆：恢复字段值（滑块已拆除，字段即记忆本体）
         _spotlightCornerRadius = ClampCornerRadius(s.SpotlightCornerRadius);
+
+        // 橡皮擦子模式与笔刷大小记忆
+        if (Enum.TryParse<EraserGestureMode>(s.EraserMode, true, out var em))
+            SyncEraserMode(em);
+        if (SliderEraserSize != null)
+            SliderEraserSize.Value = Math.Clamp(s.EraserSize, SliderEraserSize.Minimum, SliderEraserSize.Maximum);
 
         // 矩形圆角记忆：恢复字段值，成为下一笔矩形的默认圆角
         SyncShapeCornerRadius(s.ShapeCornerRadius);
@@ -3842,6 +3856,8 @@ public partial class CaptureWindow : Window
 
         // 刷新 UI
         RebuildBrushProfile();
+        UpdateMosaicModeVisuals();
+        UpdateSpotlightKindVisuals();
         UpdateToolOptionLabels();
         Text.UpdateTextPanelUi();
     }
@@ -3868,6 +3884,10 @@ public partial class CaptureWindow : Window
         s.EraseGestureMode = SelectedEraseGestureMode.ToString();
         s.EraseBrushSize = SelectedEraseBrushSize;
         s.EraseInpaintQuality = SelectedEraseInpaintQuality.ToString();
+        s.MosaicUseErase = IsEraseMode;
+        s.SpotlightKind = _selectedSpotlightKind.ToString();
+        s.EraserMode = SelectedEraserMode.ToString();
+        s.EraserSize = SelectedEraserDiameter;
         s.SpotlightDarkness = SliderSpotlightDarkness?.Value ?? 55;
         s.SpotlightStrokeThickness = SliderSpotlightStrokeThickness?.Value ?? 3;
         s.SpotlightCornerRadius = SelectedSpotlightCornerRadius;
