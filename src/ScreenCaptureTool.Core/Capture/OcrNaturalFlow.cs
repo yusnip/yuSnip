@@ -4,6 +4,7 @@ using System.Drawing;
 using System.Linq;
 using System.Text;
 using System.Text.RegularExpressions;
+using ScreenCaptureTool.Core.Translation;
 
 namespace ScreenCaptureTool.Core.Capture;
 
@@ -67,7 +68,8 @@ public static class OcrNaturalFlow
         }
 
         float medH = CalculateMedianHeight(validBoxes);
-        float medGap = CalculateMedianGap(validBoxes);
+        ReorderTiltedRuns(validBoxes, origIndices, medH);
+        float medGap = CalculateMedianGap(validBoxes, medH);
         var paragraphs = GroupBoxesIntoParagraphs(validBoxes, medH, medGap);
 
         int cursor = 0;
@@ -273,7 +275,8 @@ public static class OcrNaturalFlow
         }
 
         float medH = CalculateMedianHeight(validBoxes);
-        float medGap = CalculateMedianGap(validBoxes);
+        ReorderTiltedRuns(validBoxes, origIndices, medH);
+        float medGap = CalculateMedianGap(validBoxes, medH);
         var paragraphs = GroupBoxesIntoParagraphs(validBoxes, medH, medGap);
 
         int cursor = 0;
@@ -320,20 +323,40 @@ public static class OcrNaturalFlow
         if (ClosePunctHeadRegex.IsMatch(currText)) return false;
         if (HasListMarker(currText)) return true;
 
-        float gapY = curr.Bounds.Top - prev.Bounds.Bottom;
+        float aPrev = OrientedGeometry.EstimateRawAngleDeg(prev.Polygon, false);
+        float aCurr = OrientedGeometry.EstimateRawAngleDeg(curr.Polygon, false);
+        if (MathF.Abs(aPrev - aCurr) > 6f) return true;
+
+        float avgAng = (aPrev + aCurr) * 0.5f;
+        float gapY, prevLeft, prevRight, currLeft, currRight, prevW, currW;
+        if (MathF.Abs(avgAng) >= OrientedGeometry.MinTiltAngleDeg)
+        {
+            float ox = prev.Bounds.Left + prev.Bounds.Width * 0.5f;
+            float oy = prev.Bounds.Top + prev.Bounds.Height * 0.5f;
+            var pL = OrientedGeometry.ProjectToLocal(prev.Polygon, prev.Bounds, ox, oy, avgAng);
+            var cL = OrientedGeometry.ProjectToLocal(curr.Polygon, curr.Bounds, ox, oy, avgAng);
+            gapY = cL.MinV - pL.MaxV;
+            prevLeft = pL.MinU; prevRight = pL.MaxU; prevW = pL.Width;
+            currLeft = cL.MinU; currRight = cL.MaxU; currW = cL.Width;
+        }
+        else
+        {
+            gapY = curr.Bounds.Top - prev.Bounds.Bottom;
+            prevLeft = prev.Bounds.Left; prevRight = prev.Bounds.Right; prevW = prev.Bounds.Width;
+            currLeft = curr.Bounds.Left; currRight = curr.Bounds.Right; currW = curr.Bounds.Width;
+        }
+
         float maxAllowedGap = Math.Max(medH * 1.35f, Math.Max(medGap * 2.2f, 18f));
         if (gapY > maxAllowedGap) return true;
 
-        float prevLeft = prev.Bounds.Left, prevRight = prev.Bounds.Right;
-        float currLeft = curr.Bounds.Left, currRight = curr.Bounds.Right;
         float overlapX = Math.Max(0f, Math.Min(prevRight, currRight) - Math.Max(prevLeft, currLeft));
-        float minW = Math.Min(prev.Bounds.Width, curr.Bounds.Width);
+        float minW = Math.Min(prevW, currW);
         if (minW > 20f && overlapX / minW < 0.12f && gapY < medH * 0.5f) return true;
 
         if (IsLikelyHeading(prev, curr, prevText, currText, medH)) return true;
         if (IsSentenceEnd(prevText))
         {
-            if (gapY > Math.Max(medGap * 1.15f, 6f) || curr.Bounds.Left > prev.Bounds.Left + medH * 0.8f) return true;
+            if (gapY > Math.Max(medGap * 1.15f, 6f) || currLeft > prevLeft + medH * 0.8f) return true;
             char nextFirst = currText[0];
             if (IsCjk(nextFirst) || char.IsUpper(nextFirst)) return true;
         }
@@ -374,7 +397,8 @@ public static class OcrNaturalFlow
         if (prevText.Length > 16) return false;
         char last = prevText[^1];
         if (last == '，' || last == '、' || last == ',' || last == '-' || last == '—' || last == '：' || last == ':') return false;
-        if (prev.Bounds.Height >= medH * 1.22f) return true;
+        float prevH = OrientedGeometry.MeasurePolygonSize(prev.Polygon, prev.Bounds, isVertical: false).Height;
+        if (prevH >= medH * 1.22f) return true;
         bool hasPunct = prevText.Any(c => char.IsPunctuation(c) || char.IsSymbol(c));
         if (!hasPunct && prevText.Length <= 10 && currText.Length >= 15) return true;
         return false;
@@ -427,19 +451,96 @@ public static class OcrNaturalFlow
     }
 
     private static float CalculateMedianHeight(List<OcrResultBox> boxes)
-    { 
-        var heights = boxes.Select(b => b.Bounds.Height).Where(h => h > 2f).OrderBy(h => h).ToList();
+    {
+        var heights = boxes
+            .Select(b => OrientedGeometry.MeasurePolygonSize(b.Polygon, b.Bounds, isVertical: false).Height)
+            .Where(h => h > 2f)
+            .OrderBy(h => h)
+            .ToList();
         if (heights.Count == 0) return 20f;
         return heights[heights.Count / 2];
     }
 
-    private static float CalculateMedianGap(List<OcrResultBox> boxes)
+    private static void ReorderTiltedRuns(List<OcrResultBox> boxes, List<int> origIndices, float medH)
+    {
+        int i = 0;
+        float rowBucket = Math.Max(8f, medH * 0.65f);
+        while (i < boxes.Count)
+        {
+            float baseAng = OrientedGeometry.EstimateRawAngleDeg(boxes[i].Polygon, false);
+            if (MathF.Abs(baseAng) < OrientedGeometry.MinTiltAngleDeg) { i++; continue; }
+
+            int j = i + 1;
+            while (j < boxes.Count)
+            {
+                float a = OrientedGeometry.EstimateRawAngleDeg(boxes[j].Polygon, false);
+                if (MathF.Abs(a - baseAng) > 6f) break;
+                j++;
+            }
+
+            if (j - i >= 2)
+            {
+                double wSum = 0, angSum = 0;
+                for (int k = i; k < j; k++)
+                {
+                    float w = Math.Max(1f, OrientedGeometry.MeasurePolygonSize(boxes[k].Polygon, boxes[k].Bounds, false).Width);
+                    wSum += w;
+                    angSum += OrientedGeometry.EstimateRawAngleDeg(boxes[k].Polygon, false) * w;
+                }
+                float avgAng = (float)(angSum / Math.Max(1.0, wSum));
+                float ox = boxes[i].Bounds.Left + boxes[i].Bounds.Width * 0.5f;
+                float oy = boxes[i].Bounds.Top + boxes[i].Bounds.Height * 0.5f;
+
+                var items = new List<(OcrResultBox Box, int OrigIdx, float CenterV, float MinU)>(j - i);
+                for (int k = i; k < j; k++)
+                {
+                    var span = OrientedGeometry.ProjectToLocal(boxes[k].Polygon, boxes[k].Bounds, ox, oy, avgAng);
+                    items.Add((boxes[k], origIndices[k], span.CenterV, span.MinU));
+                }
+                // 按旋转局部行带（允许同行被荧光笔/标点拆开的左右半段按 U 排序）重排阅读顺序
+                items.Sort((a, b) =>
+                {
+                    if (MathF.Abs(a.CenterV - b.CenterV) <= rowBucket)
+                        return a.MinU.CompareTo(b.MinU);
+                    return a.CenterV.CompareTo(b.CenterV);
+                });
+                for (int k = 0; k < items.Count; k++)
+                {
+                    boxes[i + k] = items[k].Box;
+                    origIndices[i + k] = items[k].OrigIdx;
+                }
+            }
+            i = j;
+        }
+    }
+
+    private static float CalculateMedianGap(List<OcrResultBox> boxes, float medH)
     {
         var gaps = new List<float>();
+        float cap = Math.Max(24f, medH * 1.2f);
         for (int i = 1; i < boxes.Count; i++)
         {
-            float diff = boxes[i].Bounds.Top - boxes[i - 1].Bounds.Bottom;
-            if (diff >= 0f && diff < 100f) gaps.Add(diff);
+            var prev = boxes[i - 1];
+            var curr = boxes[i];
+            float aPrev = OrientedGeometry.EstimateRawAngleDeg(prev.Polygon, false);
+            float aCurr = OrientedGeometry.EstimateRawAngleDeg(curr.Polygon, false);
+            if (MathF.Abs(aPrev - aCurr) > 6f) continue;
+
+            float avgAng = (aPrev + aCurr) * 0.5f;
+            float diff;
+            if (MathF.Abs(avgAng) >= OrientedGeometry.MinTiltAngleDeg)
+            {
+                float ox = prev.Bounds.Left + prev.Bounds.Width * 0.5f;
+                float oy = prev.Bounds.Top + prev.Bounds.Height * 0.5f;
+                var pL = OrientedGeometry.ProjectToLocal(prev.Polygon, prev.Bounds, ox, oy, avgAng);
+                var cL = OrientedGeometry.ProjectToLocal(curr.Polygon, curr.Bounds, ox, oy, avgAng);
+                diff = cL.MinV - pL.MaxV;
+            }
+            else
+            {
+                diff = curr.Bounds.Top - prev.Bounds.Bottom;
+            }
+            if (diff >= 0f && diff <= cap) gaps.Add(diff);
         }
         if (gaps.Count == 0) return 6f;
         gaps.Sort();

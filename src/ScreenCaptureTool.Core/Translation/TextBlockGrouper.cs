@@ -52,6 +52,7 @@ public static class TextBlockGrouper
         public required Rectangle MaskRect { get; init; }
         public required bool IsVertical { get; init; }
         public required float AngleDeg { get; init; }
+        public required float RawAngleDeg { get; init; }
         public required float LineThickness { get; init; }
         public required TextBlockStyle Style { get; init; }
     }
@@ -71,9 +72,10 @@ public static class TextBlockGrouper
             if (b.Width < 3f || b.Height < 3f) continue;
 
             bool isVertical = b.Height > b.Width * 1.8f && trimmedText.Length >= 2;
-            float angleDeg = EstimateAngleDeg(line.Polygon, isVertical);
+            float rawAngleDeg = OrientedGeometry.EstimateRawAngleDeg(line.Polygon, isVertical);
+            float angleDeg = MathF.Abs(rawAngleDeg) < OrientedGeometry.MinTiltAngleDeg ? 0f : rawAngleDeg;
             // 使用真实多边形边长（旋转后 AABB 高度会严重虚高，导致字号暴涨与重叠）
-            var (polyW, polyH, polyCx, polyCy) = MeasurePolygonDimensions(line.Polygon, b, isVertical);
+            var (polyW, polyH, polyCx, polyCy) = OrientedGeometry.MeasurePolygonDimensions(line.Polygon, b, isVertical);
             float lineThickness = isVertical ? polyW : polyH;
             var layoutRect = new RectangleF(polyCx - polyW * 0.5f, polyCy - polyH * 0.5f, polyW, polyH);
 
@@ -95,6 +97,7 @@ public static class TextBlockGrouper
                 MaskRect = maskRect,
                 IsVertical = isVertical,
                 AngleDeg = angleDeg,
+                RawAngleDeg = rawAngleDeg,
                 LineThickness = lineThickness,
                 Style = style,
             });
@@ -134,29 +137,42 @@ public static class TextBlockGrouper
         foreach (var list in groups.Values)
         {
             bool isVert = list.Count(l => l.IsVertical) > list.Count / 2;
-            var ordered = isVert
-                ? list.OrderByDescending(l => l.Bounds.Left + l.Bounds.Width * 0.5f).ThenBy(l => l.Bounds.Top).ToList()
-                : list.OrderBy(l => l.Bounds.Top + l.Bounds.Height * 0.5f).ThenBy(l => l.Bounds.Left).ToList();
+            float wSum = list.Sum(o => MathF.Max(1f, o.LayoutRect.Width));
+            float avgAngle = list.Sum(o => o.RawAngleDeg * MathF.Max(1f, o.LayoutRect.Width)) / wSum;
+            if (MathF.Abs(avgAngle) < OrientedGeometry.MinTiltAngleDeg) avgAngle = 0f;
 
-            RectangleF union = ordered[0].LayoutRect;
-            for (int k = 1; k < ordered.Count; k++)
-                union = RectangleF.Union(union, ordered[k].LayoutRect);
+            List<LineAnalysis> ordered;
+            if (isVert)
+            {
+                ordered = list.OrderByDescending(l => l.Bounds.Left + l.Bounds.Width * 0.5f).ThenBy(l => l.Bounds.Top).ToList();
+            }
+            else if (MathF.Abs(avgAngle) >= OrientedGeometry.MinTiltAngleDeg)
+            {
+                float ox = list[0].LayoutRect.Left + list[0].LayoutRect.Width * 0.5f;
+                float oy = list[0].LayoutRect.Top + list[0].LayoutRect.Height * 0.5f;
+                ordered = list
+                    .Select(l => (Item: l, Span: OrientedGeometry.ProjectToLocal(l.Region.Polygon, l.Bounds, ox, oy, avgAngle)))
+                    .OrderBy(x => x.Span.CenterV)
+                    .ThenBy(x => x.Span.MinU)
+                    .Select(x => x.Item)
+                    .ToList();
+            }
+            else
+            {
+                ordered = list.OrderBy(l => l.Bounds.Top + l.Bounds.Height * 0.5f).ThenBy(l => l.Bounds.Left).ToList();
+            }
 
-            // 若整块带明显倾角，用每行未旋转尺寸估算真实排版框，避免 AABB 虚高
-            float avgAngle = ordered.Average(o => o.AngleDeg);
-            if (MathF.Abs(avgAngle) < 3.5f) avgAngle = 0f;
-            if (MathF.Abs(avgAngle) >= 3.5f && ordered.Count == 1)
+            RectangleF union;
+            if (MathF.Abs(avgAngle) >= OrientedGeometry.MinTiltAngleDeg)
+            {
+                // 将组内全部多边形顶点投到 -avgAngle 局部坐标系取精确 [minU..maxU, minV..maxV]，消除末行短句导致的质心偏左
+                union = OrientedGeometry.ComputeOrientedBounds(ordered.Select(o => o.Region).ToList(), avgAngle);
+            }
+            else
             {
                 union = ordered[0].LayoutRect;
-            }
-            else if (MathF.Abs(avgAngle) >= 3.5f)
-            {
-                // 多行倾斜块：宽取最大行宽，高按未旋转行高总和加行距估算，居中于整组质心
-                float maxW = ordered.Max(o => o.LayoutRect.Width);
-                float totalH = ordered.Sum(o => o.LayoutRect.Height) * 1.18f;
-                float cx = ordered.Average(o => o.LayoutRect.Left + o.LayoutRect.Width * 0.5f);
-                float cy = ordered.Average(o => o.LayoutRect.Top + o.LayoutRect.Height * 0.5f);
-                union = new RectangleF(cx - maxW * 0.5f, cy - totalH * 0.5f, maxW, totalH);
+                for (int k = 1; k < ordered.Count; k++)
+                    union = RectangleF.Union(union, ordered[k].LayoutRect);
             }
 
             string combined = CleanOcrText(JoinTexts(ordered.Select(o => o.Region.Text.Trim()), isVert));
@@ -165,7 +181,7 @@ public static class TextBlockGrouper
             var sortedH = ordered.Select(o => o.LineThickness).OrderBy(v => v).ToArray();
             float medianH = sortedH[sortedH.Length / 2];
 
-            var alignment = DetectAlignment(ordered, union, isVert);
+            var alignment = DetectAlignment(ordered, union, isVert, avgAngle);
             var dominantStyle = PickDominantStyle(ordered);
 
             blocks.Add(new GroupedTextBlock(
@@ -181,56 +197,6 @@ public static class TextBlockGrouper
 
         blocks = blocks.OrderBy(b => b.Bounds.Top).ThenBy(b => b.Bounds.Left).ToList();
         return new TextGroupingResult(blocks, fullMask, maskBoxes);
-    }
-
-    private static (float Width, float Height, float CenterX, float CenterY) MeasurePolygonDimensions(
-        PointF[]? poly, RectangleF fallback, bool isVertical)
-    {
-        if (poly == null || poly.Length < 4)
-            return (fallback.Width, fallback.Height, fallback.Left + fallback.Width * 0.5f, fallback.Top + fallback.Height * 0.5f);
-
-        static float EdgeLen(PointF a, PointF b)
-        {
-            float dx = b.X - a.X, dy = b.Y - a.Y;
-            return MathF.Sqrt(dx * dx + dy * dy);
-        }
-
-        float w = (EdgeLen(poly[0], poly[1]) + EdgeLen(poly[3], poly[2])) * 0.5f;
-        float h = (EdgeLen(poly[0], poly[3]) + EdgeLen(poly[1], poly[2])) * 0.5f;
-        float cx = (poly[0].X + poly[1].X + poly[2].X + poly[3].X) * 0.25f;
-        float cy = (poly[0].Y + poly[1].Y + poly[2].Y + poly[3].Y) * 0.25f;
-        if (w < 3f || h < 3f)
-            return (fallback.Width, fallback.Height, fallback.Left + fallback.Width * 0.5f, fallback.Top + fallback.Height * 0.5f);
-
-        if (isVertical && w > h) return (h, w, cx, cy);
-        return (w, h, cx, cy);
-    }
-
-    private static float EstimateAngleDeg(PointF[]? poly, bool isVertical)
-    {
-        if (poly == null || poly.Length < 4) return 0f;
-        float dx, dy;
-        if (isVertical)
-        {
-            // 竖排取右侧/左侧长边
-            dx = poly[3].X - poly[0].X;
-            dy = poly[3].Y - poly[0].Y;
-            float deg = MathF.Atan2(dy, dx) * (180f / MathF.PI) - 90f;
-            deg = NormalizeAngle(deg);
-            return MathF.Abs(deg) < 3.5f ? 0f : Math.Clamp(deg, -45f, 45f);
-        }
-        dx = poly[1].X - poly[0].X;
-        dy = poly[1].Y - poly[0].Y;
-        if (dx * dx + dy * dy < 16f) return 0f;
-        float angle = NormalizeAngle(MathF.Atan2(dy, dx) * (180f / MathF.PI));
-        return MathF.Abs(angle) < 3.5f ? 0f : Math.Clamp(angle, -45f, 45f);
-    }
-
-    private static float NormalizeAngle(float deg)
-    {
-        while (deg > 90f) deg -= 180f;
-        while (deg < -90f) deg += 180f;
-        return deg;
     }
 
     private static unsafe (TextBlockStyle Style, Rectangle MaskRect) ExtractStrokeMaskAndStyle(
@@ -554,17 +520,41 @@ public static class TextBlockGrouper
             }
         }
 
+        // 荧光笔高亮条等「双峰背景混入墨迹」检测：
+        // 外环采到白底时，黄色荧光笔与白底色距 > 阈值，会导致荧光带连同黑字一起进入 inkMask/coreSamples；
+        // 常规描边字在腐蚀后的芯部只有单一填充色（分位差小），而荧光笔+文字在芯部同时存在亮底与深字（分位差极大）。
+        float inkRatio = polyArea > 0 ? (float)inkCount / polyArea : 0f;
+        bool floodedHighlight = false;
+        if (coreSamples.Count >= 48)
+        {
+            coreSamples.Sort((a, b) => a.dist.CompareTo(b.dist));
+            float cp35 = coreSamples[(int)(coreSamples.Count * 0.35f)].dist;
+            float cp93 = coreSamples[Math.Min(coreSamples.Count - 1, (int)(coreSamples.Count * 0.93f))].dist;
+            if (cp93 - cp35 >= 110f)
+                floodedHighlight = true;
+        }
+        if (!floodedHighlight && inkRatio > 0.45f && allSamples.Count >= 64)
+        {
+            allSamples.Sort((a, b) => a.dist.CompareTo(b.dist));
+            float p40 = allSamples[(int)(allSamples.Count * 0.40f)].dist;
+            float p93 = allSamples[Math.Min(allSamples.Count - 1, (int)(allSamples.Count * 0.93f))].dist;
+            if (p93 - p40 >= 110f)
+                floodedHighlight = true;
+        }
+
         // 细体小字与抗锯齿边缘会导致全量中位色严重偏向背景色（如白字发蓝、黑字发棕）；
         // 按距背景色距离排序后取高纯度分位段（粗体取芯部 50%–85%，细体取全部墨迹 72%–95%）。
-        bool hasThickCore = lineThickness >= 22f && coreSamples.Count >= 48;
+        bool hasThickCore = !floodedHighlight && lineThickness >= 22f && coreSamples.Count >= 48;
         float fR, fG, fB;
-        if (hasThickCore)
+        if (floodedHighlight)
+            (fR, fG, fB) = MedianBandByDistance(allSamples, 0.86f, 0.97f);
+        else if (hasThickCore)
             (fR, fG, fB) = MedianBandByDistance(coreSamples, 0.50f, 0.85f);
         else
             (fR, fG, fB) = MedianBandByDistance(allSamples, 0.72f, 0.95f);
 
         // 细体小字反抗锯齿去背景混色，恢复 crisp 纯白/纯黑等高纯度字色
-        if (!hasThickCore && lineThickness < 20f)
+        if (!floodedHighlight && !hasThickCore && lineThickness < 20f)
         {
             float aaAlpha = Math.Clamp((20f - lineThickness) / 20f * 0.34f, 0.10f, 0.30f);
             float inv = 1f - aaAlpha;
@@ -574,7 +564,7 @@ public static class TextBlockGrouper
         }
 
         var fillColor = new SKColor((byte)Math.Clamp(fR, 0, 255), (byte)Math.Clamp(fG, 0, 255), (byte)Math.Clamp(fB, 0, 255));
-        bool isBold = polyArea > 0 && (float)inkCount / polyArea > (hasThickCore ? 0.33f : 0.34f);
+        bool isBold = !floodedHighlight && polyArea > 0 && inkRatio > (hasThickCore ? 0.33f : 0.34f);
 
         if (hasThickCore && shellR.Count >= Math.Max(20, coreSamples.Count / 3))
         {
@@ -614,7 +604,7 @@ public static class TextBlockGrouper
     private static bool CanMerge(LineAnalysis a, LineAnalysis b, int[] pixels, int imgW, int imgH)
     {
         if (a.IsVertical != b.IsVertical) return false;
-        if (MathF.Abs(a.AngleDeg - b.AngleDeg) > 5f) return false;
+        if (MathF.Abs(a.RawAngleDeg - b.RawAngleDeg) > 5.5f) return false;
 
         float ratio = a.LineThickness / Math.Max(1f, b.LineThickness);
         if (ratio < 0.55f || ratio > 1.80f) return false;
@@ -626,19 +616,49 @@ public static class TextBlockGrouper
 
         if (!a.IsVertical)
         {
-            var topLA = a.LayoutRect.Top <= b.LayoutRect.Top ? a : b;
-            var botLA = a.LayoutRect.Top <= b.LayoutRect.Top ? b : a;
-            var top = topLA.LayoutRect;
-            var bot = botLA.LayoutRect;
+            float pairAngle = (a.RawAngleDeg + b.RawAngleDeg) * 0.5f;
+            bool tilted = MathF.Abs(pairAngle) >= OrientedGeometry.MinTiltAngleDeg;
+
+            LineAnalysis topLA, botLA;
+            float topL, topR, topB, topH, botL, botR, botT, botH;
+            if (tilted)
+            {
+                float ox = a.LayoutRect.Left + a.LayoutRect.Width * 0.5f;
+                float oy = a.LayoutRect.Top + a.LayoutRect.Height * 0.5f;
+                var sa = OrientedGeometry.ProjectToLocal(a.Region.Polygon, a.Bounds, ox, oy, pairAngle);
+                var sb = OrientedGeometry.ProjectToLocal(b.Region.Polygon, b.Bounds, ox, oy, pairAngle);
+                if (sa.CenterV <= sb.CenterV)
+                {
+                    topLA = a; botLA = b;
+                    topL = sa.MinU; topR = sa.MaxU; topB = sa.MaxV; topH = sa.Height;
+                    botL = sb.MinU; botR = sb.MaxU; botT = sb.MinV; botH = sb.Height;
+                }
+                else
+                {
+                    topLA = b; botLA = a;
+                    topL = sb.MinU; topR = sb.MaxU; topB = sb.MaxV; topH = sb.Height;
+                    botL = sa.MinU; botR = sa.MaxU; botT = sa.MinV; botH = sa.Height;
+                }
+            }
+            else
+            {
+                topLA = a.LayoutRect.Top <= b.LayoutRect.Top ? a : b;
+                botLA = a.LayoutRect.Top <= b.LayoutRect.Top ? b : a;
+                topL = topLA.LayoutRect.Left; topR = topLA.LayoutRect.Right; topB = topLA.LayoutRect.Bottom; topH = topLA.LayoutRect.Height;
+                botL = botLA.LayoutRect.Left; botR = botLA.LayoutRect.Right; botT = botLA.LayoutRect.Top; botH = botLA.LayoutRect.Height;
+            }
+
+            float topW = topR - topL;
+            float botW = botR - botL;
             string topText = topLA.Region.Text.Trim();
             string botText = botLA.Region.Text.Trim();
 
             // 列表项开头（* / • / 1. 等）必须单独成块，保留列表分行排版（续行无标记仍正常合并）
             if (StartsWithListMarker(botText)) return false;
 
-            float maxH = MathF.Max(top.Height, bot.Height);
-            float minH = MathF.Min(top.Height, bot.Height);
-            float vGap = bot.Top - top.Bottom;
+            float maxH = MathF.Max(topH, botH);
+            float minH = MathF.Min(topH, botH);
+            float vGap = botT - topB;
             // UI 侧栏/菜单/表单项间距通常 >= 0.38*maxH，真实折行段落 <= 0.35*maxH
             if (vGap > maxH * 0.36f || vGap < -minH * 0.30f) return false;
 
@@ -647,11 +667,11 @@ public static class TextBlockGrouper
 
             // 句末标点后若留有明显行距或下行显著缩短，视为独立行而非同段折行
             if (topText.Length > 0 && topText[^1] is '.' or '!' or '?' or '。' or '！' or '？'
-                && (vGap >= maxH * 0.25f || (bot.Width < top.Width * 0.65f && vGap >= maxH * 0.18f)))
+                && (vGap >= maxH * 0.25f || (botW < topW * 0.65f && vGap >= maxH * 0.18f)))
                 return false;
 
-            float hOverlap = MathF.Min(top.Right, bot.Right) - MathF.Max(top.Left, bot.Left);
-            float minW = MathF.Min(top.Width, bot.Width);
+            float hOverlap = MathF.Min(topR, botR) - MathF.Max(topL, botL);
+            float minW = MathF.Min(topW, botW);
 
             // 允许紧贴的短标题/价格角标对（如 N2M for + 500SQM）使用更宽的字号比阈值
             bool isTightBadgePair = vGap <= minH * 0.28f && vGap >= -minH * 0.30f
@@ -660,16 +680,16 @@ public static class TextBlockGrouper
             if (!isTightBadgePair && (ratio < 0.65f || ratio > 1.55f))
                 return false;
 
-            bool leftAligned = MathF.Abs(top.Left - bot.Left) <= maxH * 1.1f;
-            bool centerAligned = MathF.Abs((top.Left + top.Right) * 0.5f - (bot.Left + bot.Right) * 0.5f) <= maxH * 1.1f;
-            bool rightAligned = MathF.Abs(top.Right - bot.Right) <= maxH * 1.1f;
+            bool leftAligned = MathF.Abs(topL - botL) <= maxH * 1.1f;
+            bool centerAligned = MathF.Abs((topL + topR) * 0.5f - (botL + botR) * 0.5f) <= maxH * 1.1f;
+            bool rightAligned = MathF.Abs(topR - botR) <= maxH * 1.1f;
             if (hOverlap < minW * 0.25f && !leftAligned && !centerAligned && !rightAligned)
                 return false;
 
             // 倾斜行暂跳过轴对齐分隔线检测（避免斜线误判为分隔线）
-            if (MathF.Abs(a.AngleDeg) < 3.5f && vGap >= 4f && HasSeparatorLine(pixels, imgW, imgH, true,
-                    (int)MathF.Max(top.Left, bot.Left), (int)MathF.Min(top.Right, bot.Right),
-                    (int)top.Bottom, (int)bot.Top))
+            if (!tilted && vGap >= 4f && HasSeparatorLine(pixels, imgW, imgH, true,
+                    (int)MathF.Max(topL, botL), (int)MathF.Min(topR, botR),
+                    (int)topB, (int)botT))
                 return false;
 
             return true;
@@ -859,13 +879,26 @@ public static class TextBlockGrouper
         => (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
            || c is ',' or '.' or '!' or '?' or ':' or ';' or '-' or ')';
 
-    private static TextAlign DetectAlignment(IReadOnlyList<LineAnalysis> lines, RectangleF union, bool isVert)
+    private static TextAlign DetectAlignment(IReadOnlyList<LineAnalysis> lines, RectangleF union, bool isVert, float angleDeg)
     {
         if (isVert || lines.Count < 2) return TextAlign.Left;
-        float leftSpread = lines.Max(l => l.Bounds.Left) - lines.Min(l => l.Bounds.Left);
-        float rightSpread = lines.Max(l => l.Bounds.Right) - lines.Min(l => l.Bounds.Right);
-        float centerSpread = lines.Max(l => l.Bounds.Left + l.Bounds.Width * 0.5f)
-                           - lines.Min(l => l.Bounds.Left + l.Bounds.Width * 0.5f);
+        float leftSpread, rightSpread, centerSpread;
+        if (MathF.Abs(angleDeg) >= OrientedGeometry.MinTiltAngleDeg)
+        {
+            float ox = union.Left + union.Width * 0.5f;
+            float oy = union.Top + union.Height * 0.5f;
+            var spans = lines.Select(l => OrientedGeometry.ProjectToLocal(l.Region.Polygon, l.Bounds, ox, oy, angleDeg)).ToList();
+            leftSpread = spans.Max(s => s.MinU) - spans.Min(s => s.MinU);
+            rightSpread = spans.Max(s => s.MaxU) - spans.Min(s => s.MaxU);
+            centerSpread = spans.Max(s => s.CenterU) - spans.Min(s => s.CenterU);
+        }
+        else
+        {
+            leftSpread = lines.Max(l => l.Bounds.Left) - lines.Min(l => l.Bounds.Left);
+            rightSpread = lines.Max(l => l.Bounds.Right) - lines.Min(l => l.Bounds.Right);
+            centerSpread = lines.Max(l => l.Bounds.Left + l.Bounds.Width * 0.5f)
+                         - lines.Min(l => l.Bounds.Left + l.Bounds.Width * 0.5f);
+        }
         if (centerSpread < leftSpread * 0.65f && centerSpread < rightSpread * 0.65f)
             return TextAlign.Center;
         if (rightSpread < leftSpread * 0.55f && rightSpread < union.Width * 0.12f)

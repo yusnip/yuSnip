@@ -1222,19 +1222,21 @@ public partial class TranslationResultWindow : Window
         if (_translatedBlocks == null || _translatedBlocks.Count == 0)
             return;
 
-        static OcrResultBox MakeBox(RectangleF r, string text, int idx) => new()
+        static OcrResultBox MakeBox(RectangleF r, string text, int idx, PointF[]? poly) => new()
         {
             Text = text,
-            Bounds = r,
+            Bounds = poly is { Length: >= 3 } ? OrientedGeometry.PolygonBounds(poly) : r,
             Score = 1.0f,
             LineIndex = idx,
-            Polygon = new[]
-            {
-                new PointF(r.Left, r.Top),
-                new PointF(r.Right, r.Top),
-                new PointF(r.Right, r.Bottom),
-                new PointF(r.Left, r.Bottom),
-            },
+            Polygon = poly is { Length: >= 3 }
+                ? poly
+                : new[]
+                {
+                    new PointF(r.Left, r.Top),
+                    new PointF(r.Right, r.Top),
+                    new PointF(r.Right, r.Bottom),
+                    new PointF(r.Left, r.Bottom),
+                },
         };
 
         var blockLineOffsets = new Dictionary<int, (int Start, int Count)>();
@@ -1243,8 +1245,13 @@ public partial class TranslationResultWindow : Window
             var tb = _translatedBlocks[bi];
             int start = _translatedOverlayBoxes.Count;
             var rects = tb.LineRects is { Length: > 0 } ? tb.LineRects : new[] { tb.Bounds };
-            foreach (var r in rects)
-                _translatedOverlayBoxes.Add(MakeBox(r, tb.RenderedText, _translatedOverlayBoxes.Count));
+            for (int k = 0; k < rects.Length; k++)
+            {
+                PointF[]? poly = tb.LinePolygons != null && k < tb.LinePolygons.Length
+                    ? tb.LinePolygons[k]
+                    : (rects.Length == 1 && tb.BoundsPolygon is { Length: >= 3 } ? tb.BoundsPolygon : null);
+                _translatedOverlayBoxes.Add(MakeBox(rects[k], tb.RenderedText, _translatedOverlayBoxes.Count, poly));
+            }
             blockLineOffsets[bi] = (start, rects.Length);
         }
 

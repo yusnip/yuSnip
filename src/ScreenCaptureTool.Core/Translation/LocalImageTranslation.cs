@@ -247,18 +247,50 @@ public static class LocalImageTranslation
             }
             else if (matched.Count >= 2)
             {
+                bool firstVert = blocks[matched[0]].IsVertical;
+                bool allSameVert = matched.All(idx => blocks[idx].IsVertical == firstVert);
+                float minAng = matched.Min(idx => blocks[idx].AngleDeg);
+                float maxAng = matched.Max(idx => blocks[idx].AngleDeg);
+                // 不同方向或倾角差超过 6.5° 的块绝不强行拍平合并，保留各自倾角独立渲染
+                if (!allSameVert || maxAng - minAng > 6.5f)
+                    continue;
+
                 var mergedLines = new List<OcrLineRegion>();
                 var heights = new List<float>();
-                RectangleF union = blocks[matched[0]].Bounds;
+                RectangleF axisUnion = blocks[matched[0]].Bounds;
                 var style = blocks[matched[0]].Style;
+                float weightSum = 0f, weightedAngSum = 0f;
                 foreach (int idx in matched)
                 {
                     consumed[idx] = true;
                     var b = blocks[idx];
-                    union = RectangleF.Union(union, b.Bounds);
+                    axisUnion = RectangleF.Union(axisUnion, b.Bounds);
                     mergedLines.AddRange(b.Lines);
                     heights.Add(b.MedianLineHeight);
+                    float w = MathF.Max(1f, b.Bounds.Width);
+                    weightSum += w;
+                    weightedAngSum += b.AngleDeg * w;
                 }
+
+                float avgAngle = weightSum > 0f ? weightedAngSum / weightSum : 0f;
+                if (MathF.Abs(avgAngle) < OrientedGeometry.MinTiltAngleDeg) avgAngle = 0f;
+
+                if (!firstVert && MathF.Abs(avgAngle) >= OrientedGeometry.MinTiltAngleDeg && mergedLines.Count > 1)
+                {
+                    float ox = mergedLines[0].Bounds.Left + mergedLines[0].Bounds.Width * 0.5f;
+                    float oy = mergedLines[0].Bounds.Top + mergedLines[0].Bounds.Height * 0.5f;
+                    mergedLines = mergedLines
+                        .Select(l => (Line: l, Span: OrientedGeometry.ProjectToLocal(l.Polygon, l.Bounds, ox, oy, avgAngle)))
+                        .OrderBy(x => x.Span.CenterV)
+                        .ThenBy(x => x.Span.MinU)
+                        .Select(x => x.Line)
+                        .ToList();
+                }
+
+                RectangleF union = MathF.Abs(avgAngle) >= OrientedGeometry.MinTiltAngleDeg
+                    ? OrientedGeometry.ComputeOrientedBounds(mergedLines, avgAngle)
+                    : axisUnion;
+
                 heights.Sort();
                 float medH = heights[heights.Count / 2];
                 string key = string.IsNullOrWhiteSpace(para.Source)
@@ -269,9 +301,9 @@ public static class LocalImageTranslation
                     union,
                     mergedLines,
                     key,
-                    IsVertical: false,
-                    AngleDeg: 0f,
-                    Alignment: TextAlign.Left,
+                    IsVertical: firstVert,
+                    AngleDeg: avgAngle,
+                    Alignment: blocks[matched[0]].Alignment,
                     MedianLineHeight: medH,
                     Style: style));
             }
@@ -325,8 +357,12 @@ public static class LocalImageTranslation
     {
         var imageBounds = new RectangleF(0, 0, width, height);
         var filtered = new List<OcrLineRegion>(source.Count);
-        foreach (var line in source)
+        bool hasExplicitIndices = source.Count > 1
+            ? source.Any(l => l.LineIndex > 0) && source.Select(l => l.LineIndex).Distinct().Count() == source.Count
+            : source.Count == 1 && source[0].LineIndex >= 0;
+        for (int i = 0; i < source.Count; i++)
         {
+            var line = source[i];
             if (line.Score < .65f || string.IsNullOrWhiteSpace(line.Text)) continue;
             var b = RectangleF.Intersect(line.Bounds, imageBounds);
             if (b.Width < 4 || b.Height < 4) continue;
@@ -335,7 +371,7 @@ public static class LocalImageTranslation
                 Text = line.Text,
                 Bounds = b,
                 Score = line.Score,
-                LineIndex = filtered.Count,
+                LineIndex = hasExplicitIndices && line.LineIndex >= 0 ? line.LineIndex : filtered.Count,
                 Polygon = line.Polygon,
                 CharX = line.CharX,
             });
@@ -346,7 +382,7 @@ public static class LocalImageTranslation
                 Text = line.Text,
                 Bounds = line.Bounds,
                 Score = line.Score,
-                LineIndex = idx,
+                LineIndex = hasExplicitIndices ? line.LineIndex : idx,
                 Polygon = line.Polygon,
                 CharX = line.CharX,
             }).ToList();

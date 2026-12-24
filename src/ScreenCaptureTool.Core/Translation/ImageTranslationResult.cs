@@ -58,7 +58,10 @@ public sealed record RenderedTextBlockRect(
     System.Drawing.RectangleF Bounds,
     int[] SourceLineIndices,
     System.Drawing.RectangleF[] LineRects,
-    string RenderedText);
+    string RenderedText,
+    float AngleDeg = 0f,
+    System.Drawing.PointF[]? BoundsPolygon = null,
+    System.Drawing.PointF[][]? LinePolygons = null);
 
 /// <summary>
 /// 图片翻译结果。百度／有道返回产商成品图，Index 由独立本机流程生成 PNG。

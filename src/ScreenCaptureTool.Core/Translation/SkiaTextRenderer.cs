@@ -43,23 +43,25 @@ public static class SkiaTextRenderer
             if (text.Length == 0) continue;
 
             var block = blocks[i];
+            float pivotX = block.Bounds.Left + block.Bounds.Width * 0.5f;
+            float pivotY = block.Bounds.Top + block.Bounds.Height * 0.5f;
+            float effectiveAngle = MathF.Abs(block.AngleDeg) >= OrientedGeometry.MinTiltAngleDeg ? block.AngleDeg : 0f;
+
             var effectiveAlign = ResolveEffectiveAlignment(canvasBitmap, block, blocks, i, imgW, imgH);
-            var box = ComputeSmartBox(canvasBitmap, block.Bounds, effectiveAlign, blocks, i, imgW, imgH);
+            var box = ComputeSmartBox(canvasBitmap, block.Bounds, effectiveAlign, effectiveAngle, blocks, i, imgW, imgH);
             if (box.Width < 6f || box.Height < 6f) continue;
 
             using var typeface = ResolveTypeface(targetLanguage, block.Style.IsBold);
-            var (bgMean, bgStd) = SampleBackgroundStats(canvasBitmap, box);
+            var (bgMean, bgStd) = SampleBackgroundStats(canvasBitmap, box, pivotX, pivotY, effectiveAngle);
 
             bool drawVertical = block.IsVertical && targetIsCjk && box.Height > box.Width * 1.4f;
             float maxFont = MathF.Max(7.5f, block.MedianLineHeight * 0.85f);
             float minFont = MathF.Min(7f, maxFont);
 
             canvas.Save();
-            if (MathF.Abs(block.AngleDeg) >= 3.5f)
+            if (effectiveAngle != 0f)
             {
-                float cx = box.Left + box.Width * 0.5f;
-                float cy = box.Top + box.Height * 0.5f;
-                canvas.RotateDegrees(block.AngleDeg, cx, cy);
+                canvas.RotateDegrees(effectiveAngle, pivotX, pivotY);
             }
 
             RectangleF actualBounds;
@@ -81,7 +83,12 @@ public static class SkiaTextRenderer
             var srcIndices = new int[block.Lines.Count];
             for (int k = 0; k < block.Lines.Count; k++)
                 srcIndices[k] = block.Lines[k].LineIndex;
-            renderedBlocks.Add(new RenderedTextBlockRect(actualBounds, srcIndices, lineRects, text));
+            var boundsPoly = OrientedGeometry.RectToRotatedPolygon(actualBounds, pivotX, pivotY, effectiveAngle);
+            var linePolys = new PointF[lineRects.Length][];
+            for (int li = 0; li < lineRects.Length; li++)
+                linePolys[li] = OrientedGeometry.RectToRotatedPolygon(lineRects[li], pivotX, pivotY, effectiveAngle);
+            var worldBounds = effectiveAngle != 0f ? OrientedGeometry.PolygonBounds(boundsPoly) : actualBounds;
+            renderedBlocks.Add(new RenderedTextBlockRect(worldBounds, srcIndices, lineRects, text, effectiveAngle, boundsPoly, linePolys));
             rendered++;
         }
 
@@ -91,25 +98,44 @@ public static class SkiaTextRenderer
     private static unsafe TextAlign ResolveEffectiveAlignment(SKBitmap bmp, GroupedTextBlock block,
         IReadOnlyList<GroupedTextBlock> all, int selfIdx, int imgW, int imgH)
     {
-        if (block.Lines.Count > 1 || MathF.Abs(block.AngleDeg) >= 3.5f)
+        if (block.Lines.Count > 1)
             return block.Alignment;
 
         if (TextBlockGrouper.StartsWithListMarker(block.CombinedText))
             return TextAlign.Left;
 
         var orig = block.Bounds;
+        bool tilted = MathF.Abs(block.AngleDeg) >= OrientedGeometry.MinTiltAngleDeg;
+        float pivotX = orig.Left + orig.Width * 0.5f;
+        float pivotY = orig.Top + orig.Height * 0.5f;
+        float cos = tilted ? MathF.Cos(block.AngleDeg * (MathF.PI / 180f)) : 1f;
+        float sin = tilted ? MathF.Sin(block.AngleDeg * (MathF.PI / 180f)) : 0f;
 
-        // 1. 对称受限容器检测（按钮 / 胶囊 / 图标卡片，如 Queue / Enter / Update Now / 黄色图标标签）
-        var (bgMean, _) = SampleBackgroundStats(bmp, orig);
+        // 1. 对称受限容器检测（按钮 / 胶囊 / 图标卡片，含倾斜徽章沿自身 ±u 轴探测）
+        var (bgMean, _) = SampleBackgroundStats(bmp, orig, pivotX, pivotY, tilted ? block.AngleDeg : 0f);
         float bgR = bgMean.Red, bgG = bgMean.Green, bgB = bgMean.Blue;
         int maxProbe = (int)MathF.Ceiling(MathF.Max(80f, orig.Width * 0.75f));
-        float limitL = MathF.Max(0f, orig.Left - maxProbe);
-        float limitR = MathF.Min(imgW, orig.Right + maxProbe);
+        float limitL = tilted ? orig.Left - maxProbe : MathF.Max(0f, orig.Left - maxProbe);
+        float limitR = tilted ? orig.Right + maxProbe : MathF.Min(imgW, orig.Right + maxProbe);
         bool blockedByOtherL = false, blockedByOtherR = false;
         for (int j = 0; j < all.Count; j++)
         {
             if (j == selfIdx) continue;
-            var other = all[j].Bounds;
+            RectangleF other;
+            if (tilted)
+            {
+                var ob = all[j];
+                float ocx = ob.Bounds.Left + ob.Bounds.Width * 0.5f;
+                float ocy = ob.Bounds.Top + ob.Bounds.Height * 0.5f;
+                float oAng = MathF.Abs(ob.AngleDeg) >= OrientedGeometry.MinTiltAngleDeg ? ob.AngleDeg : 0f;
+                var oPoly = OrientedGeometry.RectToRotatedPolygon(ob.Bounds, ocx, ocy, oAng);
+                var span = OrientedGeometry.ProjectToLocal(oPoly, ob.Bounds, pivotX, pivotY, block.AngleDeg);
+                other = RectangleF.FromLTRB(pivotX + span.MinU, pivotY + span.MinV, pivotX + span.MaxU, pivotY + span.MaxV);
+            }
+            else
+            {
+                other = all[j].Bounds;
+            }
             if (other.Bottom > orig.Top && other.Top < orig.Bottom)
             {
                 if (other.Right <= orig.Left && other.Right > limitL) { limitL = other.Right; blockedByOtherL = true; }
@@ -123,20 +149,42 @@ public static class SkiaTextRenderer
 
         bool ColumnMatchesBg(int x, int y0, int y1)
         {
-            if (x < 0 || x >= imgW) return false;
-            y0 = Math.Clamp(y0, 0, imgH - 1);
-            y1 = Math.Clamp(y1, y0 + 1, imgH);
-            int total = 0, match = 0;
-            int stepY = Math.Max(1, (y1 - y0) / 10);
-            for (int y = y0; y < y1; y += stepY)
+            if (!tilted)
             {
-                byte* row = basePtr + (long)y * stride;
-                int px = x * 4;
-                float db = row[px + 0] - bgB, dg = row[px + 1] - bgG, dr = row[px + 2] - bgR;
-                total++;
-                if (MathF.Sqrt(dr * dr + dg * dg + db * db) <= colorTol) match++;
+                if (x < 0 || x >= imgW) return false;
+                y0 = Math.Clamp(y0, 0, imgH - 1);
+                y1 = Math.Clamp(y1, y0 + 1, imgH);
+                int total = 0, match = 0;
+                int stepY = Math.Max(1, (y1 - y0) / 10);
+                for (int y = y0; y < y1; y += stepY)
+                {
+                    byte* row = basePtr + (long)y * stride;
+                    int px = x * 4;
+                    float db = row[px + 0] - bgB, dg = row[px + 1] - bgG, dr = row[px + 2] - bgR;
+                    total++;
+                    if (MathF.Sqrt(dr * dr + dg * dg + db * db) <= colorTol) match++;
+                }
+                return total > 0 && match >= total * 0.72f;
             }
-            return total > 0 && match >= total * 0.72f;
+            else
+            {
+                int total = 0, match = 0;
+                int stepY = Math.Max(1, (y1 - y0) / 10);
+                float dx = x - pivotX;
+                for (int y = y0; y < y1; y += stepY)
+                {
+                    float dy = y - pivotY;
+                    int rx = (int)MathF.Round(pivotX + dx * cos - dy * sin);
+                    int ry = (int)MathF.Round(pivotY + dx * sin + dy * cos);
+                    if (rx < 0 || rx >= imgW || ry < 0 || ry >= imgH) return false;
+                    byte* row = basePtr + (long)ry * stride;
+                    int px = rx * 4;
+                    float db = row[px + 0] - bgB, dg = row[px + 1] - bgG, dr = row[px + 2] - bgR;
+                    total++;
+                    if (MathF.Sqrt(dr * dr + dg * dg + db * db) <= colorTol) match++;
+                }
+                return total > 0 && match >= total * 0.72f;
+            }
         }
 
         int oy0 = (int)MathF.Floor(orig.Top);
@@ -144,7 +192,7 @@ public static class SkiaTextRenderer
         int ox0 = (int)MathF.Floor(orig.Left);
         int ox1 = (int)MathF.Ceiling(orig.Right);
 
-        int distL = 0; bool hitL = blockedByOtherL || orig.Left - maxProbe <= 0f;
+        int distL = 0; bool hitL = blockedByOtherL || (!tilted && orig.Left - maxProbe <= 0f);
         int capL = Math.Max(0, ox0 - (int)MathF.Ceiling(limitL));
         for (int d = 1; d <= capL; d++)
         {
@@ -152,7 +200,7 @@ public static class SkiaTextRenderer
             distL = d;
         }
 
-        int distR = 0; bool hitR = blockedByOtherR || orig.Right + maxProbe >= imgW;
+        int distR = 0; bool hitR = blockedByOtherR || (!tilted && orig.Right + maxProbe >= imgW);
         int capR = Math.Max(0, (int)MathF.Floor(limitR) - ox1);
         for (int d = 1; d <= capR; d++)
         {
@@ -163,10 +211,13 @@ public static class SkiaTextRenderer
         if (hitL && hitR && MathF.Abs(distL - distR) <= MathF.Max(14f, orig.Height * 0.70f))
             return TextAlign.Center;
 
-        // 2. 整图水平居中大标题（如海报主标题 HELLO WORLD / SALE 50% OFF）
-        float origCenter = (orig.Left + orig.Right) * 0.5f;
-        if (orig.Width < imgW * 0.75f && MathF.Abs(origCenter - imgW * 0.5f) < imgW * 0.10f && orig.Height >= 28f)
-            return TextAlign.Center;
+        // 2. 整图水平居中大标题（仅水平块启用，避免误将倾斜左对齐卡片标题居中）
+        if (!tilted)
+        {
+            float origCenter = (orig.Left + orig.Right) * 0.5f;
+            if (orig.Width < imgW * 0.75f && MathF.Abs(origCenter - imgW * 0.5f) < imgW * 0.10f && orig.Height >= 28f)
+                return TextAlign.Center;
+        }
 
         // 3. 默认左对齐（UI 侧栏菜单、卡片标题、描述均严格锚定 Left）
         return TextAlign.Left;
@@ -483,10 +534,13 @@ public static class SkiaTextRenderer
     private static bool ShouldRotateInVertical(char c)
         => c is '—' or '–' or '-' or '…' or '（' or '）' or '(' or ')' or '[' or ']' or '【' or '】' or '「' or '」' or '『' or '』' or '～' or '~' or ':' or '：';
 
-    private static unsafe RectangleF ComputeSmartBox(SKBitmap bmp, RectangleF orig, TextAlign align,
+    private static unsafe RectangleF ComputeSmartBox(SKBitmap bmp, RectangleF orig, TextAlign align, float angleDeg,
         IReadOnlyList<GroupedTextBlock> all, int selfIdx, int imgW, int imgH)
     {
-        var (bgMean, _) = SampleBackgroundStats(bmp, orig);
+        bool tilted = MathF.Abs(angleDeg) >= OrientedGeometry.MinTiltAngleDeg;
+        float pivotX = orig.Left + orig.Width * 0.5f;
+        float pivotY = orig.Top + orig.Height * 0.5f;
+        var (bgMean, _) = SampleBackgroundStats(bmp, orig, pivotX, pivotY, tilted ? angleDeg : 0f);
         float bgR = bgMean.Red, bgG = bgMean.Green, bgB = bgMean.Blue;
 
         int maxLeft = (int)MathF.Floor(MathF.Min(orig.Width * 0.22f, 36f));
@@ -494,15 +548,29 @@ public static class SkiaTextRenderer
         int maxTop = (int)MathF.Floor(MathF.Min(orig.Height * 0.14f, align == TextAlign.Center ? 10f : 12f));
         int maxBottom = maxTop;
 
-        float limitLeft = MathF.Max(0f, orig.Left - maxLeft);
-        float limitRight = MathF.Min(imgW, orig.Right + maxRight);
-        float limitTop = MathF.Max(0f, orig.Top - maxTop);
-        float limitBottom = MathF.Min(imgH, orig.Bottom + maxBottom);
+        float limitLeft = tilted ? orig.Left - maxLeft : MathF.Max(0f, orig.Left - maxLeft);
+        float limitRight = tilted ? orig.Right + maxRight : MathF.Min(imgW, orig.Right + maxRight);
+        float limitTop = tilted ? orig.Top - maxTop : MathF.Max(0f, orig.Top - maxTop);
+        float limitBottom = tilted ? orig.Bottom + maxBottom : MathF.Min(imgH, orig.Bottom + maxBottom);
 
         for (int j = 0; j < all.Count; j++)
         {
             if (j == selfIdx) continue;
-            var other = all[j].Bounds;
+            RectangleF other;
+            if (tilted)
+            {
+                var ob = all[j];
+                float ocx = ob.Bounds.Left + ob.Bounds.Width * 0.5f;
+                float ocy = ob.Bounds.Top + ob.Bounds.Height * 0.5f;
+                float oAng = MathF.Abs(ob.AngleDeg) >= OrientedGeometry.MinTiltAngleDeg ? ob.AngleDeg : 0f;
+                var oPoly = OrientedGeometry.RectToRotatedPolygon(ob.Bounds, ocx, ocy, oAng);
+                var span = OrientedGeometry.ProjectToLocal(oPoly, ob.Bounds, pivotX, pivotY, angleDeg);
+                other = RectangleF.FromLTRB(pivotX + span.MinU, pivotY + span.MinV, pivotX + span.MaxU, pivotY + span.MaxV);
+            }
+            else
+            {
+                other = all[j].Bounds;
+            }
             if (other.Bottom > orig.Top && other.Top < orig.Bottom)
             {
                 if (other.Right <= orig.Left) limitLeft = MathF.Max(limitLeft, other.Right + KeepOutPx);
@@ -519,29 +587,60 @@ public static class SkiaTextRenderer
         int stride = bmp.RowBytes;
         const float colorTol = 30f;
 
+        float cos = tilted ? MathF.Cos(angleDeg * (MathF.PI / 180f)) : 1f;
+        float sin = tilted ? MathF.Sin(angleDeg * (MathF.PI / 180f)) : 0f;
+
         bool StripMatchesBg(int x0, int y0, int x1, int y1)
         {
-            x0 = Math.Clamp(x0, 0, imgW - 1);
-            y0 = Math.Clamp(y0, 0, imgH - 1);
-            x1 = Math.Clamp(x1, x0 + 1, imgW);
-            y1 = Math.Clamp(y1, y0 + 1, imgH);
-            int total = 0, match = 0;
-            int stepX = Math.Max(1, (x1 - x0) / 12);
-            int stepY = Math.Max(1, (y1 - y0) / 12);
-            for (int y = y0; y < y1; y += stepY)
+            if (!tilted)
             {
-                byte* row = basePtr + (long)y * stride;
-                for (int x = x0; x < x1; x += stepX)
+                x0 = Math.Clamp(x0, 0, imgW - 1);
+                y0 = Math.Clamp(y0, 0, imgH - 1);
+                x1 = Math.Clamp(x1, x0 + 1, imgW);
+                y1 = Math.Clamp(y1, y0 + 1, imgH);
+                int total = 0, match = 0;
+                int stepX = Math.Max(1, (x1 - x0) / 12);
+                int stepY = Math.Max(1, (y1 - y0) / 12);
+                for (int y = y0; y < y1; y += stepY)
                 {
-                    int px = x * 4;
-                    float db = row[px + 0] - bgB;
-                    float dg = row[px + 1] - bgG;
-                    float dr = row[px + 2] - bgR;
-                    total++;
-                    if (MathF.Sqrt(dr * dr + dg * dg + db * db) <= colorTol) match++;
+                    byte* row = basePtr + (long)y * stride;
+                    for (int x = x0; x < x1; x += stepX)
+                    {
+                        int px = x * 4;
+                        float db = row[px + 0] - bgB;
+                        float dg = row[px + 1] - bgG;
+                        float dr = row[px + 2] - bgR;
+                        total++;
+                        if (MathF.Sqrt(dr * dr + dg * dg + db * db) <= colorTol) match++;
+                    }
                 }
+                return total > 0 && match >= total * 0.72f;
             }
-            return total > 0 && match >= total * 0.72f;
+            else
+            {
+                int total = 0, match = 0;
+                int stepX = Math.Max(1, (x1 - x0) / 12);
+                int stepY = Math.Max(1, (y1 - y0) / 12);
+                for (int y = y0; y < y1; y += stepY)
+                {
+                    float dy = y - pivotY;
+                    for (int x = x0; x < x1; x += stepX)
+                    {
+                        float dx = x - pivotX;
+                        int rx = (int)MathF.Round(pivotX + dx * cos - dy * sin);
+                        int ry = (int)MathF.Round(pivotY + dx * sin + dy * cos);
+                        if (rx < 0 || rx >= imgW || ry < 0 || ry >= imgH) return false;
+                        byte* row = basePtr + (long)ry * stride;
+                        int px = rx * 4;
+                        float db = row[px + 0] - bgB;
+                        float dg = row[px + 1] - bgG;
+                        float dr = row[px + 2] - bgR;
+                        total++;
+                        if (MathF.Sqrt(dr * dr + dg * dg + db * db) <= colorTol) match++;
+                    }
+                }
+                return total > 0 && match >= total * 0.72f;
+            }
         }
 
         int oy0 = (int)MathF.Floor(orig.Top);
@@ -612,15 +711,10 @@ public static class SkiaTextRenderer
         return RectangleF.FromLTRB(left, top, right, bottom);
     }
 
-    private static unsafe (SKColor Mean, float StdDev) SampleBackgroundStats(SKBitmap bmp, RectangleF box)
+    private static unsafe (SKColor Mean, float StdDev) SampleBackgroundStats(
+        SKBitmap bmp, RectangleF box, float pivotX = 0f, float pivotY = 0f, float angleDeg = 0f)
     {
-        int x0 = Math.Clamp((int)MathF.Floor(box.Left), 0, bmp.Width - 1);
-        int y0 = Math.Clamp((int)MathF.Floor(box.Top), 0, bmp.Height - 1);
-        int x1 = Math.Clamp((int)MathF.Ceiling(box.Right), x0 + 1, bmp.Width);
-        int y1 = Math.Clamp((int)MathF.Ceiling(box.Bottom), y0 + 1, bmp.Height);
-
-        int stepX = Math.Max(1, (x1 - x0) / 16);
-        int stepY = Math.Max(1, (y1 - y0) / 16);
+        bool tilted = MathF.Abs(angleDeg) >= OrientedGeometry.MinTiltAngleDeg;
         var rs = new List<int>(256);
         var gs = new List<int>(256);
         var bs = new List<int>(256);
@@ -628,15 +722,49 @@ public static class SkiaTextRenderer
 
         byte* basePtr = (byte*)bmp.GetPixels();
         int stride = bmp.RowBytes;
-        for (int y = y0; y < y1; y += stepY)
+        if (!tilted)
         {
-            byte* row = basePtr + (long)y * stride;
-            for (int x = x0; x < x1; x += stepX)
+            int x0 = Math.Clamp((int)MathF.Floor(box.Left), 0, bmp.Width - 1);
+            int y0 = Math.Clamp((int)MathF.Floor(box.Top), 0, bmp.Height - 1);
+            int x1 = Math.Clamp((int)MathF.Ceiling(box.Right), x0 + 1, bmp.Width);
+            int y1 = Math.Clamp((int)MathF.Ceiling(box.Bottom), y0 + 1, bmp.Height);
+            int stepX = Math.Max(1, (x1 - x0) / 16);
+            int stepY = Math.Max(1, (y1 - y0) / 16);
+            for (int y = y0; y < y1; y += stepY)
             {
-                int px = x * 4;
-                byte b = row[px + 0], g = row[px + 1], r = row[px + 2];
-                rs.Add(r); gs.Add(g); bs.Add(b);
-                lums.Add(0.299f * r + 0.587f * g + 0.114f * b);
+                byte* row = basePtr + (long)y * stride;
+                for (int x = x0; x < x1; x += stepX)
+                {
+                    int px = x * 4;
+                    byte b = row[px + 0], g = row[px + 1], r = row[px + 2];
+                    rs.Add(r); gs.Add(g); bs.Add(b);
+                    lums.Add(0.299f * r + 0.587f * g + 0.114f * b);
+                }
+            }
+        }
+        else
+        {
+            float rad = angleDeg * (MathF.PI / 180f);
+            float cos = MathF.Cos(rad), sin = MathF.Sin(rad);
+            int x0 = (int)MathF.Floor(box.Left), x1 = (int)MathF.Ceiling(box.Right);
+            int y0 = (int)MathF.Floor(box.Top), y1 = (int)MathF.Ceiling(box.Bottom);
+            int stepX = Math.Max(1, (x1 - x0) / 16);
+            int stepY = Math.Max(1, (y1 - y0) / 16);
+            for (int y = y0; y < y1; y += stepY)
+            {
+                float dy = y - pivotY;
+                for (int x = x0; x < x1; x += stepX)
+                {
+                    float dx = x - pivotX;
+                    int rx = (int)MathF.Round(pivotX + dx * cos - dy * sin);
+                    int ry = (int)MathF.Round(pivotY + dx * sin + dy * cos);
+                    if (rx < 0 || rx >= bmp.Width || ry < 0 || ry >= bmp.Height) continue;
+                    byte* row = basePtr + (long)ry * stride;
+                    int px = rx * 4;
+                    byte b = row[px + 0], g = row[px + 1], r = row[px + 2];
+                    rs.Add(r); gs.Add(g); bs.Add(b);
+                    lums.Add(0.299f * r + 0.587f * g + 0.114f * b);
+                }
             }
         }
         if (lums.Count == 0) return (SKColors.White, 0f);

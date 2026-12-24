@@ -6,6 +6,7 @@ using Avalonia.Input;
 using Avalonia.Media;
 using Avalonia.Rendering;
 using ScreenCaptureTool.Core.Capture;
+using ScreenCaptureTool.Core.Translation;
 
 namespace ScreenCaptureTool.Controls;
 
@@ -272,12 +273,25 @@ public sealed class OcrHighlightOverlay : Control, ICustomHitTest
     {
         if (_boxes is not { Count: > 0 }) return;
         double minX = double.MaxValue, minY = double.MaxValue, maxX = double.MinValue, maxY = double.MinValue;
+        double sumX = 0, sumY = 0;
+        int ptCount = 0;
+        double weightSum = 0, weightedAngSum = 0;
+        float minAng = float.MaxValue, maxAng = float.MinValue;
         bool any = false;
+
         foreach (int idx in indices)
         {
             if (idx < 0 || idx >= _boxes.Count) continue;
             var poly = _boxes[idx].Polygon;
             if (poly is not { Length: >= 3 }) continue;
+            float ang = OrientedGeometry.EstimateRawAngleDeg(poly, isVertical: false);
+            var (pw, _) = OrientedGeometry.MeasurePolygonSize(poly, _boxes[idx].Bounds, isVertical: false);
+            double w = Math.Max(1.0, pw);
+            weightSum += w;
+            weightedAngSum += ang * w;
+            if (ang < minAng) minAng = ang;
+            if (ang > maxAng) maxAng = ang;
+
             for (int k = 0; k < poly.Length; k++)
             {
                 double x = poly[k].X * scale;
@@ -286,6 +300,9 @@ public sealed class OcrHighlightOverlay : Control, ICustomHitTest
                 if (y < minY) minY = y;
                 if (x > maxX) maxX = x;
                 if (y > maxY) maxY = y;
+                sumX += x;
+                sumY += y;
+                ptCount++;
                 any = true;
             }
         }
@@ -293,6 +310,49 @@ public sealed class OcrHighlightOverlay : Control, ICustomHitTest
 
         double padX = Math.Clamp(4.0, 2.0, 6.0);
         double padY = Math.Clamp(3.0, 2.0, 5.0);
+        double radius = Math.Clamp(6.0 * scale, 3.0, 8.0);
+        var fill = isSelected ? BrushAccentSoft : BrushAccentHoverSoft;
+        var pen = isSelected ? new Pen(BrushAccent, 1.8) : new Pen(BrushAccentLine, 1.4);
+
+        float avgAngle = weightSum > 0 ? (float)(weightedAngSum / weightSum) : 0f;
+        if (MathF.Abs(avgAngle) >= OrientedGeometry.MinTiltAngleDeg && maxAng - minAng <= 8f && ptCount > 0)
+        {
+            double cx = sumX / ptCount;
+            double cy = sumY / ptCount;
+            double rad = avgAngle * (Math.PI / 180.0);
+            double cos = Math.Cos(-rad), sin = Math.Sin(-rad);
+            double minU = double.MaxValue, maxU = double.MinValue;
+            double minV = double.MaxValue, maxV = double.MinValue;
+
+            foreach (int idx in indices)
+            {
+                if (idx < 0 || idx >= _boxes.Count) continue;
+                var poly = _boxes[idx].Polygon;
+                if (poly is not { Length: >= 3 }) continue;
+                for (int k = 0; k < poly.Length; k++)
+                {
+                    double dx = poly[k].X * scale - cx;
+                    double dy = poly[k].Y * scale - cy;
+                    double u = dx * cos - dy * sin;
+                    double v = dx * sin + dy * cos;
+                    if (u < minU) minU = u;
+                    if (u > maxU) maxU = u;
+                    if (v < minV) minV = v;
+                    if (v > maxV) maxV = v;
+                }
+            }
+
+            var localRect = new Rect(
+                cx + minU - padX,
+                cy + minV - padY,
+                Math.Max(2, (maxU - minU) + padX * 2),
+                Math.Max(2, (maxV - minV) + padY * 2));
+            var xf = Matrix.CreateTranslation(-cx, -cy) * Matrix.CreateRotation(rad) * Matrix.CreateTranslation(cx, cy);
+            using (context.PushTransform(xf))
+                context.DrawRectangle(fill, pen, localRect, radius, radius);
+            return;
+        }
+
         double maxW = Bounds.Width > 0 ? Bounds.Width : maxX + padX;
         double maxH = Bounds.Height > 0 ? Bounds.Height : maxY + padY;
         double left = Math.Max(0.5, minX - padX);
@@ -300,12 +360,8 @@ public sealed class OcrHighlightOverlay : Control, ICustomHitTest
         double right = Math.Min(Math.Max(left + 2, maxW - 0.5), maxX + padX);
         double bottom = Math.Min(Math.Max(top + 2, maxH - 0.5), maxY + padY);
         var rect = new Rect(left, top, Math.Max(2, right - left), Math.Max(2, bottom - top));
-        double radius = Math.Clamp(6.0 * scale, 3.0, 8.0);
 
-        if (isSelected)
-            context.DrawRectangle(BrushAccentSoft, new Pen(BrushAccent, 1.8), rect, radius, radius);
-        else
-            context.DrawRectangle(BrushAccentHoverSoft, new Pen(BrushAccentLine, 1.4), rect, radius, radius);
+        context.DrawRectangle(fill, pen, rect, radius, radius);
     }
 
     private static void DrawSinglePolygon(DrawingContext context, System.Drawing.PointF[] poly, double scale,
@@ -361,14 +417,15 @@ public sealed class OcrHighlightOverlay : Control, ICustomHitTest
             if (IsPointInPolygon(px, py, poly)) return i;
         }
 
-        // 合并模式下增加 ±6px（原图像素）包围盒容差，防止划过段内行间距时高亮闪烁
+        // 合并模式下增加 ±6px（原图像素）旋转局部包围盒容差，防止划过段内行间距闪烁且不误命中倾斜框外空白角
         if (MergeMultiBoxAsGroupFrame)
         {
-            const double pad = 6.0;
+            const float pad = 6f;
             for (int i = _boxes.Count - 1; i >= 0; i--)
             {
-                var b = _boxes[i].Bounds;
-                if (px >= b.Left - pad && px <= b.Right + pad && py >= b.Top - pad && py <= b.Bottom + pad)
+                var box = _boxes[i];
+                float ang = OrientedGeometry.EstimateRawAngleDeg(box.Polygon, isVertical: false);
+                if (OrientedGeometry.IsPointInRotatedRect((float)px, (float)py, box.Polygon, box.Bounds, ang, pad))
                     return i;
             }
         }
