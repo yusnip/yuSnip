@@ -76,9 +76,11 @@ public partial class TranslationResultWindow : Window
 
     // 图像拖拽平移与瞬态缩放 HUD
     private bool _imgPanning;
+    private bool _imgPanCaptured;
     private AvaloniaPoint _imgPanStart;
     private Vector _imgPanStartOffset;
     private DispatcherTimer? _zoomHudTimer;
+    private const string RestoreWindowIconPath = "M5 9h10v10H5V9zm2 2v6h6v-6H7zm2-6h10v10h-2V7H9V5z";
 
     // 文本与翻译状态（分行与合并各自缓存，避免切换重翻或丢段落）
     private string _lineSourceText = string.Empty;
@@ -150,6 +152,21 @@ public partial class TranslationResultWindow : Window
                 FitImage();
         };
         SizeChanged += (_, _) => UpdateResponsiveLayoutForWidth();
+        PropertyChanged += (_, e) =>
+        {
+            if (e.Property == WindowStateProperty)
+                UpdateMaximizeChrome();
+        };
+    }
+
+    private void UpdateMaximizeChrome()
+    {
+        bool isMax = WindowState == WindowState.Maximized;
+        RootGrid.Margin = isMax ? OffScreenMargin : new Thickness(0);
+        ToolTip.SetTip(BtnMaximize, isMax ? "还原" : "最大化");
+        IconMaximize.Data = StreamGeometry.Parse(isMax ? RestoreWindowIconPath : TranslateIconGeometry.Maximize);
+        if (_hasImage && _imgAutoFit)
+            Dispatcher.UIThread.Post(() => FitImage(), DispatcherPriority.Render);
     }
 
     // ── 工厂方法 ──────────────────────────────────────────────
@@ -475,8 +492,8 @@ public partial class TranslationResultWindow : Window
             double stripH = Math.Clamp(_imgPixelH + 84, 126, 210);
             double textRows = avgSrcLen < 20 ? Math.Ceiling(lineCount / 2.5) : lineCount;
             double textH = Math.Clamp(textRows * 50 + 96, 250, 420);
-            double totalH = Math.Clamp(80 + 25 + 7 + stripH + textH, 420, 650);
-            _splitRatio = Math.Clamp(stripH / Math.Max(1, totalH - 112), 0.24, 0.50);
+            double totalH = Math.Clamp(80 + 25 + 1 + stripH + textH, 420, 650);
+            _splitRatio = Math.Clamp(stripH / Math.Max(1, totalH - 106), 0.24, 0.50);
             Width = Math.Round(targetW);
             Height = Math.Round(totalH);
         }
@@ -484,8 +501,8 @@ public partial class TranslationResultWindow : Window
         {
             double imgColW = Math.Clamp(260 + Math.Min(_imgPixelW, 560) * 0.30, 290, 440);
             double txtColW = Math.Clamp(360 + Math.Min(avgSrcLen, 50) * 3.6 + (aspect < 0.9 ? 40 : 0), 380, 560);
-            double totalW = Math.Clamp(imgColW + txtColW + 7, 720, 1040);
-            _splitRatio = Math.Clamp(imgColW / Math.Max(1, totalW - 7), 0.34, 0.52);
+            double totalW = Math.Clamp(imgColW + txtColW + 1, 720, 1040);
+            _splitRatio = Math.Clamp(imgColW / Math.Max(1, totalW - 1), 0.34, 0.52);
             Width = Math.Round(totalW);
             Height = Math.Round(Math.Clamp(Math.Max(420.0, 310.0 + Math.Min(lineCount, 12) * 28.0), 440.0, 680.0));
         }
@@ -513,17 +530,22 @@ public partial class TranslationResultWindow : Window
             double r = Math.Clamp(_splitRatio, 0.20, 0.58);
             BodyGrid.ColumnDefinitions.Add(new ColumnDefinition(GridLength.Star));
             BodyGrid.RowDefinitions.Add(new RowDefinition(r, GridUnitType.Star));
-            BodyGrid.RowDefinitions.Add(new RowDefinition(7, GridUnitType.Pixel));
+            BodyGrid.RowDefinitions.Add(new RowDefinition(1, GridUnitType.Pixel));
             BodyGrid.RowDefinitions.Add(new RowDefinition(1.0 - r, GridUnitType.Star));
             Place(ImgPane, 0, 0);
             Place(MainSplitter, 0, 1);
             Place(TextPane, 0, 2);
             MainSplitter.Cursor = new Cursor(StandardCursorType.SizeNorthSouth);
+            MainSplitter.Width = double.NaN;
+            MainSplitter.Height = 9;
+            MainSplitter.Margin = new Thickness(0, -4);
+            MainSplitter.HorizontalAlignment = HorizontalAlignment.Stretch;
+            MainSplitter.VerticalAlignment = VerticalAlignment.Center;
             MainSplitterLine.Height = 1;
             MainSplitterLine.Width = double.NaN;
             MainSplitterLine.HorizontalAlignment = HorizontalAlignment.Stretch;
             MainSplitterLine.VerticalAlignment = VerticalAlignment.Center;
-            MainSplitterBar.Width = 28;
+            MainSplitterBar.Width = 24;
             MainSplitterBar.Height = 3;
         }
         else
@@ -531,18 +553,23 @@ public partial class TranslationResultWindow : Window
             double r = Math.Clamp(_splitRatio, 0.24, 0.68);
             BodyGrid.RowDefinitions.Add(new RowDefinition(GridLength.Star));
             BodyGrid.ColumnDefinitions.Add(new ColumnDefinition(r, GridUnitType.Star));
-            BodyGrid.ColumnDefinitions.Add(new ColumnDefinition(7, GridUnitType.Pixel));
+            BodyGrid.ColumnDefinitions.Add(new ColumnDefinition(1, GridUnitType.Pixel));
             BodyGrid.ColumnDefinitions.Add(new ColumnDefinition(1.0 - r, GridUnitType.Star));
             Place(ImgPane, 0, 0);
             Place(MainSplitter, 1, 0);
             Place(TextPane, 2, 0);
             MainSplitter.Cursor = new Cursor(StandardCursorType.SizeWestEast);
+            MainSplitter.Width = 9;
+            MainSplitter.Height = double.NaN;
+            MainSplitter.Margin = new Thickness(-4, 0);
+            MainSplitter.HorizontalAlignment = HorizontalAlignment.Center;
+            MainSplitter.VerticalAlignment = VerticalAlignment.Stretch;
             MainSplitterLine.Width = 1;
             MainSplitterLine.Height = double.NaN;
             MainSplitterLine.HorizontalAlignment = HorizontalAlignment.Center;
             MainSplitterLine.VerticalAlignment = VerticalAlignment.Stretch;
             MainSplitterBar.Width = 3;
-            MainSplitterBar.Height = 28;
+            MainSplitterBar.Height = 24;
         }
     }
 
@@ -895,6 +922,8 @@ public partial class TranslationResultWindow : Window
         ApplySubPaneOrientations();
         UpdateLabels();
         UpdateVisibleTextView();
+        if (_hasImage)
+            SyncOverlayBoxesForCurrentImageMode();
         ApplyHighlightClasses();
     }
 
@@ -1444,8 +1473,13 @@ public partial class TranslationResultWindow : Window
         int cols = 1;
         if (_alignedLines.Count > 0 && ComputeAverageSourceLength() < 20)
         {
-            double availW = TextContentHost.Bounds.Width > 0 ? TextContentHost.Bounds.Width - 20 : 480;
-            cols = Math.Clamp((int)(availW / 185.0), 1, 3);
+            double availW = TextContentHost.Bounds.Width > 0 ? TextContentHost.Bounds.Width - 24 : 480;
+            cols = Math.Clamp((int)(availW / 185.0), 1, 4);
+            BilingualGrid.MaxWidth = double.PositiveInfinity;
+        }
+        else
+        {
+            BilingualGrid.MaxWidth = 920;
         }
         BilingualGrid.Columns = cols;
         var cardMargin = cols == 1 ? new Thickness(0, 0, 0, 7) : new Thickness(0, 0, 6, 6);
@@ -1838,6 +1872,7 @@ public partial class TranslationResultWindow : Window
     {
         if (!_hasImage || !e.GetCurrentPoint(ImgCanvasHost).Properties.IsLeftButtonPressed) return;
         _imgPanning = true;
+        _imgPanCaptured = false;
         _imgPanStart = e.GetPosition(ImgCanvasHost);
         _imgPanStartOffset = ImgScroll.Offset;
     }
@@ -1847,14 +1882,18 @@ public partial class TranslationResultWindow : Window
         if (!_imgPanning) return;
         if (!e.GetCurrentPoint(ImgCanvasHost).Properties.IsLeftButtonPressed)
         {
-            _imgPanning = false;
-            ImgCanvasHost.Cursor = Cursor.Default;
+            EndImgPan(e.Pointer);
             return;
         }
         var cur = e.GetPosition(ImgCanvasHost);
         var delta = cur - _imgPanStart;
         if (Math.Abs(delta.X) > 4 || Math.Abs(delta.Y) > 4)
         {
+            if (!_imgPanCaptured)
+            {
+                _imgPanCaptured = true;
+                e.Pointer.Capture(ImgCanvasHost);
+            }
             ImgCanvasHost.Cursor = new Cursor(StandardCursorType.SizeAll);
             double maxOffX = Math.Max(0, ImgScroll.Extent.Width - ImgScroll.Viewport.Width);
             double maxOffY = Math.Max(0, ImgScroll.Extent.Height - ImgScroll.Viewport.Height);
@@ -1868,7 +1907,22 @@ public partial class TranslationResultWindow : Window
     private void OnImgCanvasPointerReleased(object? sender, PointerReleasedEventArgs e)
     {
         if (!_imgPanning) return;
+        EndImgPan(e.Pointer);
+    }
+
+    private void OnImgCanvasPointerCaptureLost(object? sender, PointerCaptureLostEventArgs e)
+    {
         _imgPanning = false;
+        _imgPanCaptured = false;
+        ImgCanvasHost.Cursor = Cursor.Default;
+    }
+
+    private void EndImgPan(IPointer pointer)
+    {
+        _imgPanning = false;
+        if (_imgPanCaptured && ReferenceEquals(pointer.Captured, ImgCanvasHost))
+            pointer.Capture(null);
+        _imgPanCaptured = false;
         ImgCanvasHost.Cursor = Cursor.Default;
     }
 
@@ -1907,7 +1961,7 @@ public partial class TranslationResultWindow : Window
     {
         if (!_splitterDragging) return;
         var pt = e.GetPosition(BodyGrid);
-        double total = (_imageOnTop ? BodyGrid.Bounds.Height : BodyGrid.Bounds.Width) - 7.0;
+        double total = (_imageOnTop ? BodyGrid.Bounds.Height : BodyGrid.Bounds.Width) - 1.0;
         if (total < 120) return;
 
         double delta = (_imageOnTop ? pt.Y : pt.X) - _splitterDragStart;
@@ -1956,12 +2010,21 @@ public partial class TranslationResultWindow : Window
 
     private void SetSplitterAccent(bool active)
     {
-        string key = active ? "SctAccentBrush" : "SctSoftBorderBrush";
-        string barKey = active ? "SctAccentBrush" : "SctBorderBrush";
+        string key = active ? "SctAccentBrush" : "SctBorderBrush";
         MainSplitterLine.Bind(Avalonia.Controls.Shapes.Shape.FillProperty, this.GetResourceObservable(key));
-        MainSplitterBar.Bind(Avalonia.Controls.Shapes.Shape.FillProperty, this.GetResourceObservable(barKey));
-        if (_imageOnTop) { MainSplitterBar.Width = active ? 44 : 28; MainSplitterBar.Height = 3; }
-        else { MainSplitterBar.Width = 3; MainSplitterBar.Height = active ? 44 : 28; }
+        MainSplitterBar.Bind(Avalonia.Controls.Shapes.Shape.FillProperty, this.GetResourceObservable(key));
+        if (_imageOnTop)
+        {
+            MainSplitterLine.Height = active ? 2 : 1;
+            MainSplitterBar.Width = active ? 40 : 24;
+            MainSplitterBar.Height = active ? 4 : 3;
+        }
+        else
+        {
+            MainSplitterLine.Width = active ? 2 : 1;
+            MainSplitterBar.Width = active ? 4 : 3;
+            MainSplitterBar.Height = active ? 40 : 24;
+        }
     }
 
     // ── 文本栏头开关事件 ──────────────────────────────────────

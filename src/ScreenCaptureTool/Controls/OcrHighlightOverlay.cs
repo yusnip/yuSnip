@@ -360,6 +360,18 @@ public sealed class OcrHighlightOverlay : Control, ICustomHitTest
             if (poly is not { Length: >= 3 }) continue;
             if (IsPointInPolygon(px, py, poly)) return i;
         }
+
+        // 合并模式下增加 ±6px（原图像素）包围盒容差，防止划过段内行间距时高亮闪烁
+        if (MergeMultiBoxAsGroupFrame)
+        {
+            const double pad = 6.0;
+            for (int i = _boxes.Count - 1; i >= 0; i--)
+            {
+                var b = _boxes[i].Bounds;
+                if (px >= b.Left - pad && px <= b.Right + pad && py >= b.Top - pad && py <= b.Bottom + pad)
+                    return i;
+            }
+        }
         return -1;
     }
 

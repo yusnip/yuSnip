@@ -65,12 +65,13 @@
             <Setter Property="Foreground" Value="{DynamicResource SctTextPrimaryBrush}" />
         </Style>
 
-        <!-- 双语卡片：严格「上原文 / 下译文」，全部走 Workspace Token -->
+        <!-- 双语卡片：严格「上原文 / 下译文」，全部走 Workspace Token，清晰浮起于画布之上 -->
         <Style Selector="Border.trCard">
             <Setter Property="Background" Value="{DynamicResource SctCardFillBrush}" />
-            <Setter Property="BorderBrush" Value="{DynamicResource SctSoftBorderBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource SctCardBorderBrush}" />
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="CornerRadius" Value="{DynamicResource SctRadiusControl}" />
+            <Setter Property="BoxShadow" Value="{DynamicResource SctWorkspaceCardShadow}" />
             <Setter Property="Padding" Value="10,7" />
             <Setter Property="Cursor" Value="Hand" />
         </Style>
@@ -86,9 +87,10 @@
         <!-- 合并模式段落卡片：静态阅读面（12px 圆角），无误导性 :pointerover 全紫底，仅图文联动命中时高亮 -->
         <Style Selector="Border.trParaCard">
             <Setter Property="Background" Value="{DynamicResource SctCardFillBrush}" />
-            <Setter Property="BorderBrush" Value="{DynamicResource SctSoftBorderBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource SctCardBorderBrush}" />
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="CornerRadius" Value="{DynamicResource SctRadiusControl}" />
+            <Setter Property="BoxShadow" Value="{DynamicResource SctWorkspaceCardShadow}" />
             <Setter Property="Padding" Value="14,12" />
         </Style>
         <Style Selector="Border.trParaCard.linked">
@@ -215,7 +217,7 @@
         </Style>
     </Window.Styles>
 
-    <Grid RowDefinitions="36,44,*,25">
+    <Grid x:Name="RootGrid" RowDefinitions="36,44,*,25">
 
         <!-- ══════ 标题栏（36px） ══════ -->
         <Border Grid.Row="0"
@@ -242,7 +244,7 @@
                     <Button Classes="titleIcon titleBarBtn" ToolTip.Tip="最小化" AutomationProperties.Name="最小化" Click="OnMinimizeClick">
                         <Path x:Name="IconMinimize" Classes="workspaceIcon" Width="12" Height="1" Fill="{DynamicResource SctTextMutedBrush}" StrokeThickness="0" />
                     </Button>
-                    <Button Classes="titleIcon titleBarBtn" ToolTip.Tip="最大化" AutomationProperties.Name="最大化或还原" Click="OnMaximizeClick">
+                    <Button x:Name="BtnMaximize" Classes="titleIcon titleBarBtn" ToolTip.Tip="最大化" AutomationProperties.Name="最大化或还原" Click="OnMaximizeClick">
                         <Path x:Name="IconMaximize" Classes="workspaceIcon" Width="11" Height="11" Fill="{DynamicResource SctTextMutedBrush}" StrokeThickness="0" />
                     </Button>
                     <Button Classes="titleIcon titleBarBtn closeBtn" ToolTip.Tip="关闭" AutomationProperties.Name="关闭翻译窗口" Click="OnCloseClick">
@@ -251,12 +253,12 @@
                 </StackPanel>
             </Grid>
         </Border>
-        <Rectangle Grid.Row="0" VerticalAlignment="Bottom" Height="1" Fill="{DynamicResource SctSoftBorderBrush}" />
+        <Rectangle Grid.Row="0" VerticalAlignment="Bottom" Height="1" Fill="{DynamicResource SctBorderBrush}" />
 
         <!-- ══════ 顶栏（44px）：语言对 ──推右── 重新翻译 · 翻译 · 复制 ══════ -->
         <Border Grid.Row="1"
                 Background="{DynamicResource SctBackgroundBrush}"
-                BorderBrush="{DynamicResource SctSoftBorderBrush}"
+                BorderBrush="{DynamicResource SctBorderBrush}"
                 BorderThickness="0,0,0,1"
                 Padding="12,0">
             <Grid ColumnDefinitions="Auto,Auto,Auto,*,Auto,Auto" VerticalAlignment="Center">
@@ -282,11 +284,11 @@
             </Grid>
         </Border>
 
-        <!-- ══════ 主体分栏（比例自适应：扁横条图=上图下文 / 常规图=左图右文 / 无图=纯文本） ══════ -->
-        <Grid Grid.Row="2" x:Name="BodyGrid" ColumnDefinitions="0.44*,7,0.56*" RowDefinitions="*">
+        <!-- ══════ 主体分栏（1px 无缝 T 字接缝 + 9px 零视觉缝拖拽热区） ══════ -->
+        <Grid Grid.Row="2" x:Name="BodyGrid" ColumnDefinitions="0.44*,1,0.56*" RowDefinitions="*">
 
-            <!-- ── 图像区（有图时显示，直通状态栏，无底部工具栏） ── -->
-            <Grid x:Name="ImgPane" Grid.Column="0" RowDefinitions="36,*" IsVisible="False" Background="{DynamicResource SctInputBgBrush}">
+            <!-- ── 图像区（有图时显示，温润侧栏色拉开白底文档层次） ── -->
+            <Grid x:Name="ImgPane" Grid.Column="0" RowDefinitions="36,*" IsVisible="False" Background="{DynamicResource SctWorkspaceSidebarBrush}">
                 <Border Grid.Row="0" Classes="trPaneHead">
                     <Grid ColumnDefinitions="*,Auto,Auto" VerticalAlignment="Center">
                         <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
@@ -309,23 +311,24 @@
                 </Border>
 
                 <Border Grid.Row="1" x:Name="ImgCanvasHost" ClipToBounds="True"
-                        Background="{DynamicResource SctInputBgBrush}"
+                        Background="{DynamicResource SctWorkspaceSidebarBrush}"
                         PointerWheelChanged="OnImgCanvasWheel"
                         PointerPressed="OnImgCanvasPointerPressed"
                         PointerMoved="OnImgCanvasPointerMoved"
                         PointerReleased="OnImgCanvasPointerReleased"
+                        PointerCaptureLost="OnImgCanvasPointerCaptureLost"
                         DoubleTapped="OnImgCanvasDoubleTapped">
                     <Grid>
                         <ScrollViewer x:Name="ImgScroll"
                                       HorizontalScrollBarVisibility="Auto"
-                                      VerticalScrollBarVisibility="Auto"
-                                      Padding="18">
+                                      VerticalScrollBarVisibility="Auto">
                             <Border x:Name="ImgPaperFrame"
+                                    Margin="20"
                                     HorizontalAlignment="Center"
                                     VerticalAlignment="Center"
-                                    BorderBrush="{DynamicResource SctSoftBorderBrush}"
+                                    BorderBrush="{DynamicResource SctBorderBrush}"
                                     BorderThickness="1"
-                                    BoxShadow="0 2 10 0 #14000000">
+                                    BoxShadow="{DynamicResource SctWorkspaceCardShadow}">
                                 <Panel x:Name="ImgContainer">
                                     <Image x:Name="ImgPreview" Stretch="Fill"
                                            HorizontalAlignment="Stretch" VerticalAlignment="Stretch" />
@@ -379,8 +382,10 @@
                 </Border>
             </Grid>
 
-            <!-- ── 完整贯通分界线 + 拖拽手柄（双击复位比例） ── -->
+            <!-- ── 完整贯通 1px 分界线 + 9px 零视觉缝拖拽热区（双击复位比例） ── -->
             <Grid Grid.Column="1" x:Name="MainSplitter" IsVisible="False"
+                  Width="9" Margin="-4,0" ZIndex="20"
+                  ClipToBounds="False"
                   Background="Transparent"
                   PointerPressed="OnMainSplitterPressed"
                   PointerMoved="OnMainSplitterMoved"
@@ -393,9 +398,9 @@
                            Width="1"
                            HorizontalAlignment="Center"
                            VerticalAlignment="Stretch"
-                           Fill="{DynamicResource SctSoftBorderBrush}" />
+                           Fill="{DynamicResource SctBorderBrush}" />
                 <Rectangle x:Name="MainSplitterBar"
-                           Width="3" Height="28"
+                           Width="3" Height="24"
                            RadiusX="1.5" RadiusY="1.5"
                            HorizontalAlignment="Center"
                            VerticalAlignment="Center"
@@ -430,9 +435,9 @@
 
                 <Grid Grid.Row="1" x:Name="TextContentHost" SizeChanged="OnTextContentHostSizeChanged">
 
-                    <!-- ① 分行 + 双语 开：柔和画布底 + 卡片层次，严格「上原文 / 下译文」 -->
+                    <!-- ① 分行 + 双语 开：主画布底 + 浮起卡片层次，严格「上原文 / 下译文」 -->
                     <ScrollViewer x:Name="BilingualScroll"
-                                  Background="{DynamicResource SctInputBgBrush}"
+                                  Background="{DynamicResource SctBackgroundBrush}"
                                   HorizontalScrollBarVisibility="Disabled"
                                   VerticalScrollBarVisibility="Auto"
                                   IsVisible="False">
@@ -506,9 +511,9 @@
                         </Grid>
                     </Grid>
 
-                    <!-- ④ 合并 + 双语 开：柔和画布底 + 卡片层次（宽屏限制 920px 舒适阅读行宽） -->
+                    <!-- ④ 合并 + 双语 开：主画布底 + 浮起卡片层次（宽屏限制 920px 舒适阅读行宽） -->
                     <ScrollViewer x:Name="MergedBilingualScroll"
-                                  Background="{DynamicResource SctInputBgBrush}"
+                                  Background="{DynamicResource SctBackgroundBrush}"
                                   HorizontalScrollBarVisibility="Disabled"
                                   VerticalScrollBarVisibility="Auto"
                                   IsVisible="False">
