@@ -11,7 +11,10 @@ using Avalonia.Media;
 using Avalonia.Platform;
 using Avalonia.Platform.Storage;
 using Avalonia.Media.Imaging;
+using Avalonia.Rendering.SceneGraph;
+using Avalonia.Skia;
 using Avalonia.Threading;
+using SkiaSharp;
 using ScreenCaptureTool.Core.Capture;
 using ScreenCaptureTool.Core.Capture.Annotations;
 using DrawingBitmap = System.Drawing.Bitmap;
@@ -595,56 +598,164 @@ public sealed class AnnotationLayer : Control
         context.DrawImage(bmp, dest);
     }
 
-    private static readonly IBrush EraseSolidBrush =
-        new Avalonia.Media.Immutable.ImmutableSolidColorBrush(Color.FromRgb(121, 126, 254));
-
     private void DrawEraseOverlay(DrawingContext context)
     {
         if (_eraseBrushPoints == null && _eraseRectPreview == null && _eraseClosedLoopPolygon == null) return;
 
         double pulse = _erasePending ? (0.55 + 0.45 * Math.Sin(_erasePulsePhase)) : 1.0;
         double layerOpacity = Math.Clamp((_erasePending ? 0.44 : 0.48) * pulse, 0.16, 0.56);
+        byte layerAlpha = (byte)Math.Clamp((int)Math.Round(layerOpacity * 255.0), 1, 255);
 
-        // 整层 PushOpacity + 同色无描边绘制：画笔大涂抹与闭环填充自然融为一片，零硬边线、零重叠发深
-        using (context.PushOpacity(layerOpacity))
+        double minX = double.PositiveInfinity, minY = double.PositiveInfinity;
+        double maxX = double.NegativeInfinity, maxY = double.NegativeInfinity;
+        void Expand(double x, double y, double pad)
         {
-            if (_eraseClosedLoopPolygon is { Length: >= 3 } loop)
-            {
-                var loopGeo = new StreamGeometry();
-                using (var ctx = loopGeo.Open())
-                {
-                    ctx.BeginFigure(ToDip(loop[0]), true);
-                    for (int i = 1; i < loop.Length; i++) ctx.LineTo(ToDip(loop[i]));
-                    ctx.EndFigure(true);
-                }
-                context.DrawGeometry(EraseSolidBrush, null, loopGeo);
-            }
+            if (x - pad < minX) minX = x - pad;
+            if (y - pad < minY) minY = y - pad;
+            if (x + pad > maxX) maxX = x + pad;
+            if (y + pad > maxY) maxY = y + pad;
+        }
 
-            if (_eraseBrushPoints is { Count: > 0 } pts)
+        Point[]? loopDip = null;
+        if (_eraseClosedLoopPolygon is { Length: >= 3 } loop)
+        {
+            loopDip = new Point[loop.Length];
+            for (int i = 0; i < loop.Length; i++)
             {
-                double dipDiam = Math.Max(2.0, _eraseBrushDiameter * ScreenToDipScale);
-                if (pts.Count == 1)
+                Point p = ToDip(loop[i]);
+                loopDip[i] = p;
+                Expand(p.X, p.Y, 4.0);
+            }
+        }
+
+        Point[]? brushDip = null;
+        float dipDiam = Math.Max(2f, (float)(_eraseBrushDiameter * ScreenToDipScale));
+        if (_eraseBrushPoints is { Count: > 0 } pts)
+        {
+            double pad = dipDiam * 0.5 + 4.0;
+            brushDip = new Point[pts.Count];
+            for (int i = 0; i < pts.Count; i++)
+            {
+                Point p = ToDip(pts[i]);
+                brushDip[i] = p;
+                Expand(p.X, p.Y, pad);
+            }
+        }
+
+        Rect? rectDip = null;
+        if (_eraseRectPreview is DrawingRectangleF r && r.Width > 0 && r.Height > 0)
+        {
+            Rect rd = ToDip(r);
+            rectDip = rd;
+            Expand(rd.Left, rd.Top, 4.0);
+            Expand(rd.Right, rd.Bottom, 4.0);
+        }
+
+        if (double.IsInfinity(minX) || double.IsInfinity(minY) || maxX <= minX || maxY <= minY) return;
+        var bounds = new Rect(minX, minY, maxX - minX, maxY - minY);
+        context.Custom(new EraseOverlayDrawOp(bounds, brushDip, dipDiam, loopDip, rectDip, layerAlpha));
+    }
+
+    /// <summary>
+    /// 在 Skia 离屏 SaveLayer 内以 100% 不透明纯色合并绘制闭环填充、画笔大涂抹与矩形，
+    /// 再按统一 alpha 一次合成回画布，彻底避免 Avalonia PushOpacity 逐图元乘透明导致的重叠发深。
+    /// </summary>
+    private sealed class EraseOverlayDrawOp : ICustomDrawOperation
+    {
+        private readonly Point[]? _brushPoints;
+        private readonly float _dipDiameter;
+        private readonly Point[]? _closedLoop;
+        private readonly Rect? _rect;
+        private readonly byte _layerAlpha;
+
+        public EraseOverlayDrawOp(
+            Rect bounds,
+            Point[]? brushPoints,
+            float dipDiameter,
+            Point[]? closedLoop,
+            Rect? rect,
+            byte layerAlpha)
+        {
+            Bounds = bounds;
+            _brushPoints = brushPoints;
+            _dipDiameter = dipDiameter;
+            _closedLoop = closedLoop;
+            _rect = rect;
+            _layerAlpha = layerAlpha;
+        }
+
+        public Rect Bounds { get; }
+        public void Dispose() { }
+        public bool HitTest(Point p) => false;
+        public bool Equals(ICustomDrawOperation? other) => false;
+
+        public void Render(ImmediateDrawingContext context)
+        {
+            var lease = context.TryGetFeature<ISkiaSharpApiLeaseFeature>();
+            if (lease == null) return;
+            using var api = lease.Lease();
+            SKCanvas c = api.SkCanvas;
+
+            var layerBounds = new SKRect(
+                (float)Bounds.Left - 4f,
+                (float)Bounds.Top - 4f,
+                (float)Bounds.Right + 4f,
+                (float)Bounds.Bottom + 4f);
+            using var layerPaint = new SKPaint { Color = new SKColor(255, 255, 255, _layerAlpha) };
+            c.SaveLayer(layerBounds, layerPaint);
+            try
+            {
+                var solid = new SKColor(121, 126, 254, 255);
+                using var fillPaint = new SKPaint
                 {
-                    Point p = ToDip(pts[0]);
-                    context.DrawEllipse(EraseSolidBrush, null, p, dipDiam * 0.5, dipDiam * 0.5);
+                    Color = solid,
+                    Style = SKPaintStyle.Fill,
+                    IsAntialias = true,
+                };
+
+                if (_closedLoop is { Length: >= 3 } loop)
+                {
+                    using var path = new SKPath();
+                    path.MoveTo((float)loop[0].X, (float)loop[0].Y);
+                    for (int i = 1; i < loop.Length; i++)
+                        path.LineTo((float)loop[i].X, (float)loop[i].Y);
+                    path.Close();
+                    c.DrawPath(path, fillPaint);
                 }
-                else
+
+                if (_brushPoints is { Length: > 0 } pts)
                 {
-                    var geo = new StreamGeometry();
-                    using (var ctx = geo.Open())
+                    if (pts.Length == 1)
                     {
-                        ctx.BeginFigure(ToDip(pts[0]), false);
-                        for (int i = 1; i < pts.Count; i++) ctx.LineTo(ToDip(pts[i]));
-                        ctx.EndFigure(false);
+                        c.DrawCircle((float)pts[0].X, (float)pts[0].Y, _dipDiameter * 0.5f, fillPaint);
                     }
-                    var brushPen = new Pen(EraseSolidBrush, dipDiam, null, PenLineCap.Round, PenLineJoin.Round);
-                    context.DrawGeometry(null, brushPen, geo);
+                    else
+                    {
+                        using var strokePaint = new SKPaint
+                        {
+                            Color = solid,
+                            Style = SKPaintStyle.Stroke,
+                            StrokeWidth = _dipDiameter,
+                            StrokeCap = SKStrokeCap.Round,
+                            StrokeJoin = SKStrokeJoin.Round,
+                            IsAntialias = true,
+                        };
+                        using var path = new SKPath();
+                        path.MoveTo((float)pts[0].X, (float)pts[0].Y);
+                        for (int i = 1; i < pts.Length; i++)
+                            path.LineTo((float)pts[i].X, (float)pts[i].Y);
+                        c.DrawPath(path, strokePaint);
+                    }
+                }
+
+                if (_rect is Rect r && r.Width > 0 && r.Height > 0)
+                {
+                    c.DrawRect(new SKRect((float)r.Left, (float)r.Top, (float)r.Right, (float)r.Bottom), fillPaint);
                 }
             }
-
-            if (_eraseRectPreview is DrawingRectangleF r && r.Width > 0 && r.Height > 0)
+            finally
             {
-                context.DrawRectangle(EraseSolidBrush, null, ToDip(r));
+                c.Restore();
             }
         }
     }
