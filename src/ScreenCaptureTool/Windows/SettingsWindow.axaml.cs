@@ -7285,8 +7285,8 @@ public partial class SettingsWindow : Window
             Page = SettingsPage.Basic,
             Category = "通用与存储",
             Title = "自动更新",
-            Description = "可选关闭、弹窗提醒或后台静默更新（空闲时自动下载并无感重启升级）。",
-            Keywords = "gengxin update shengji 升级 更新 版本 检查更新 后台 静默 自动更新",
+            Description = "可选关闭、弹窗提醒或后台更新（空闲时自动下载并无感重启升级）。",
+            Keywords = "gengxin update shengji 升级 更新 版本 检查更新 后台更新 后台 静默 自动更新",
             GetTarget = () => RadUpdateModeOff
         });
         _searchIndex.Add(new SettingSearchItem

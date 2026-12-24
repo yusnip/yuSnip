@@ -115,7 +115,7 @@ namespace ScreenCaptureTool.Core
         public bool ShowStartupNotification = true;
         /// <summary>启动时是否静默检查更新（旧配置兼容镜像，真源见 <see cref="UpdateMode"/>）。</summary>
         public bool CheckUpdateOnStartup = true;
-        /// <summary>更新模式：Off 关闭 / Notify 弹窗提醒（默认）/ Silent 后台静默自动下载并在空闲时无感重启升级。</summary>
+        /// <summary>更新模式：Off 关闭 / Notify 弹窗提醒（默认）/ Silent 后台更新（空闲时自动下载并无感重启升级）。</summary>
         public string UpdateMode = "Notify";
 
         // 热键
@@ -2806,14 +2806,14 @@ namespace ScreenCaptureTool.Core
             return "Auto";
         }
 
-        /// <summary>规范化更新模式（<c>Off</c> 关闭 / <c>Notify</c> 弹窗提醒 / <c>Silent</c> 后台静默，缺省 <c>Notify</c>）。</summary>
+        /// <summary>规范化更新模式（<c>Off</c> 关闭 / <c>Notify</c> 弹窗提醒 / <c>Silent</c> 后台更新，缺省 <c>Notify</c>）。</summary>
         public static string NormalizeUpdateMode(string value)
         {
             if (string.IsNullOrWhiteSpace(value)) return "Notify";
             string v = value.Trim();
             if (string.Equals(v, "Off", StringComparison.OrdinalIgnoreCase) || v == "关闭" || v == "关"
                 || string.Equals(v, "False", StringComparison.OrdinalIgnoreCase)) return "Off";
-            if (string.Equals(v, "Silent", StringComparison.OrdinalIgnoreCase) || v == "后台静默" || v == "静默" || v == "自动更新")
+            if (string.Equals(v, "Silent", StringComparison.OrdinalIgnoreCase) || v == "后台更新" || v == "后台静默" || v == "静默" || v == "自动更新")
                 return "Silent";
             return "Notify";
         }
