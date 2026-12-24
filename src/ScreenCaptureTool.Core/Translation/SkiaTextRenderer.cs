@@ -51,11 +51,29 @@ public static class SkiaTextRenderer
             var box = ComputeSmartBox(canvasBitmap, block.Bounds, effectiveAlign, effectiveAngle, blocks, i, imgW, imgH);
             if (box.Width < 6f || box.Height < 6f) continue;
 
-            using var typeface = ResolveTypeface(targetLanguage, block.Style.IsBold);
+            int reqWeight = block.Style.FontWeight > 0 ? block.Style.FontWeight : (block.Style.IsBold ? 700 : 400);
+            using var typeface = ResolveTypeface(targetLanguage, reqWeight);
             var (bgMean, bgStd) = SampleBackgroundStats(canvasBitmap, box, pivotX, pivotY, effectiveAngle);
 
             bool drawVertical = block.IsVertical && targetIsCjk && box.Height > box.Width * 1.4f;
-            float maxFont = MathF.Max(7.5f, block.MedianLineHeight * 0.85f);
+            float inkH = block.Style.MeasuredInkHeightPx;
+            float maxFont;
+            if (inkH > 4f)
+            {
+                if (block.Lines.Count == 1)
+                {
+                    float glyphScale = targetIsCjk ? 0.77f : 0.72f;
+                    maxFont = Math.Clamp(inkH / glyphScale, 7.5f, block.MedianLineHeight * 1.15f);
+                }
+                else
+                {
+                    maxFont = Math.Clamp(inkH / 0.78f, MathF.Max(7.5f, block.MedianLineHeight * 0.72f), block.MedianLineHeight * 0.92f);
+                }
+            }
+            else
+            {
+                maxFont = MathF.Max(7.5f, block.MedianLineHeight * 0.85f);
+            }
             float minFont = MathF.Min(7f, maxFont);
 
             canvas.Save();
@@ -243,17 +261,20 @@ public static class SkiaTextRenderer
 
         float lo = MathF.Min(6.5f, maxFont);
         float hi = maxFont;
+        float actualWeight = typeface.FontStyle.Weight;
+        int reqWeight = style.FontWeight > 0 ? style.FontWeight : (style.IsBold ? 700 : 400);
         for (int pass = 0; pass < 10; pass++)
         {
             float mid = (lo + hi) * 0.5f;
             font.Size = mid;
             measurePaint.TextSize = mid;
             var wrapped = WrapLines(text, maxW, measurePaint);
-            float totalH = wrapped.Count * mid * lineFactor;
+            float totalH = wrapped.Count == 1 ? mid * 0.96f : wrapped.Count * mid * lineFactor;
+            float fauxPad = ComputeFauxBoldWidth(mid, reqWeight, (int)actualWeight);
             bool allWidthFit = true;
             foreach (var ln in wrapped)
             {
-                if (measurePaint.MeasureText(ln) > maxW + 1.5f) { allWidthFit = false; break; }
+                if (measurePaint.MeasureText(ln) + fauxPad > maxW + 1.5f) { allWidthFit = false; break; }
             }
             if (totalH <= maxH + 2f && allWidthFit)
             {
@@ -280,7 +301,7 @@ public static class SkiaTextRenderer
         var (fillPaint, strokePaint) = BuildPaints(font, bestSize, style, bgMean, bgStd);
         try
         {
-            float lineH = bestSize * lineFactor;
+            float lineH = bestLines.Count == 1 ? bestSize * 1.02f : bestSize * lineFactor;
             float totalH = bestLines.Count * lineH;
             // 多行左对齐印刷段落采用顶对齐，避免中英长度差导致的上下悬空留白
             float startY = isMultiLinePara ? box.Top : box.Top + (box.Height - totalH) * 0.5f;
@@ -401,18 +422,35 @@ public static class SkiaTextRenderer
         }
     }
 
+    private static float ComputeFauxBoldWidth(float fontSize, int reqWeight, int actualWeight)
+    {
+        if (fontSize < 14f) return 0f;
+        if (reqWeight >= 825 && actualWeight <= 720)
+            return Math.Clamp(fontSize * 0.044f, 1.0f, 5.5f);
+        if (reqWeight >= 550 && reqWeight <= 649 && actualWeight <= 450)
+            return Math.Clamp(fontSize * 0.020f, 0.5f, 2.0f);
+        return 0f;
+    }
+
     private static (SKPaint Fill, SKPaint? Stroke) BuildPaints(SKFont font, float fontSize, TextBlockStyle style, SKColor bgMean, float bgStd)
     {
+        int actualWeight = font.Typeface?.FontStyle.Weight ?? 400;
+        int reqWeight = style.FontWeight > 0 ? style.FontWeight : (style.IsBold ? 700 : 400);
+        float fauxBoldPx = ComputeFauxBoldWidth(fontSize, reqWeight, actualWeight);
+
         var fill = new SKPaint(font)
         {
             IsAntialias = true,
-            Style = SKPaintStyle.Fill,
+            Style = fauxBoldPx > 0f ? SKPaintStyle.StrokeAndFill : SKPaintStyle.Fill,
+            StrokeWidth = fauxBoldPx,
+            StrokeJoin = SKStrokeJoin.Round,
+            StrokeCap = SKStrokeCap.Round,
             Color = style.FillColor,
         };
 
         if (style.HasStroke)
         {
-            float sw = Math.Clamp(style.StrokeWidthPx * 2f, 2.5f, fontSize * 0.24f);
+            float sw = Math.Clamp(style.StrokeWidthPx * 2f, 2.5f, fontSize * 0.24f) + fauxBoldPx;
             var stroke = new SKPaint(font)
             {
                 IsAntialias = true,
@@ -434,7 +472,7 @@ public static class SkiaTextRenderer
             SKColor haloColor = fillLum >= 0.45f
                 ? new SKColor(18, 18, 22, 175)
                 : new SKColor(250, 250, 252, 175);
-            float sw = Math.Clamp(fontSize * 0.08f, 1.0f, 2.4f);
+            float sw = Math.Clamp(fontSize * 0.08f, 1.0f, 2.4f) + fauxBoldPx;
             var stroke = new SKPaint(font)
             {
                 IsAntialias = true,
@@ -803,7 +841,7 @@ public static class SkiaTextRenderer
         return (l1 + 0.05) / (l2 + 0.05);
     }
 
-    private static SKTypeface ResolveTypeface(string targetLanguage, bool bold)
+    private static SKTypeface ResolveTypeface(string targetLanguage, int fontWeight)
     {
         string[] candidates = targetLanguage switch
         {
@@ -814,7 +852,14 @@ public static class SkiaTextRenderer
             "th" => new[] { "Leelawadee UI", "Tahoma" },
             _ => new[] { "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI" }
         };
-        var weight = bold ? SKFontStyleWeight.Bold : SKFontStyleWeight.Normal;
+        var weight = fontWeight switch
+        {
+            <= 350 => SKFontStyleWeight.Light,
+            <= 549 => SKFontStyleWeight.Normal,
+            <= 649 => SKFontStyleWeight.SemiBold,
+            <= 824 => SKFontStyleWeight.Bold,
+            _ => SKFontStyleWeight.Black,
+        };
         var style = new SKFontStyle(weight, SKFontStyleWidth.Normal, SKFontStyleSlant.Upright);
         foreach (var name in candidates)
         {

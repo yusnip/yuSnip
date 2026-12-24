@@ -21,7 +21,10 @@ public sealed record TextBlockStyle(
     bool HasStroke,
     SKColor StrokeColor,
     float StrokeWidthPx,
-    bool IsBold);
+    bool IsBold,
+    int FontWeight = 400,
+    float MeasuredInkHeightPx = 0f,
+    float StrokeWidthRatio = 0f);
 
 public sealed record GroupedTextBlock(
     RectangleF Bounds,
@@ -85,7 +88,7 @@ public static class TextBlockGrouper
             if (IsNonTranslatableText(trimmedText))
                 continue;
 
-            var (style, maskRect) = ExtractStrokeMaskAndStyle(pixels, width, height, line, b, lineThickness, fullMask);
+            var (style, maskRect) = ExtractStrokeMaskAndStyle(pixels, width, height, line, b, lineThickness, rawAngleDeg, isVertical, trimmedText, fullMask);
             if (maskRect.Width > 0 && maskRect.Height > 0)
                 maskBoxes.Add(maskRect);
 
@@ -200,7 +203,8 @@ public static class TextBlockGrouper
     }
 
     private static unsafe (TextBlockStyle Style, Rectangle MaskRect) ExtractStrokeMaskAndStyle(
-        int[] pixels, int width, int height, OcrLineRegion line, RectangleF bounds, float lineThickness, byte[] fullMask)
+        int[] pixels, int width, int height, OcrLineRegion line, RectangleF bounds, float lineThickness,
+        float rawAngleDeg, bool isVertical, string trimmedText, byte[] fullMask)
     {
         int dilateR = lineThickness <= 11.5f
             ? 2
@@ -352,8 +356,9 @@ public static class TextBlockGrouper
             inkCount = polyArea;
         }
 
-        // 3. 从未膨胀的精确墨迹中反推字色、描边与粗细
-        var style = ExtractStyle(pixels, width, rx0, ry0, rw, rh, inkMask, polyArea, inkCount, medBgR, medBgG, medBgB, lineThickness);
+        // 3. 从未膨胀的精确墨迹中反推字色、描边、真实墨高与距离变换字重
+        var style = ExtractStyle(pixels, width, rx0, ry0, rw, rh, inkMask, polyArea, inkCount,
+            medBgR, medBgG, medBgB, lineThickness, line.Polygon, bounds, rawAngleDeg, isVertical, trimmedText);
 
         // 3b. 对大字号（>=24px），沿多边形外有限范围内做 8 连通笔画追踪，补齐下沉尾钩/升部（如 y/g/p/j）
         using var grownPolyMask = polyMask.Clone();
@@ -473,7 +478,8 @@ public static class TextBlockGrouper
     private static unsafe TextBlockStyle ExtractStyle(
         int[] pixels, int imgW, int rx0, int ry0, int rw, int rh,
         Mat inkMask, int polyArea, int inkCount,
-        float bgR, float bgG, float bgB, float lineThickness)
+        float bgR, float bgG, float bgB, float lineThickness,
+        PointF[]? poly, RectangleF bounds, float rawAngleDeg, bool isVertical, string trimmedText)
     {
         if (inkCount < 6)
             return new TextBlockStyle(PickContrastingColor(bgR, bgG, bgB), false, SKColors.Transparent, 0f, false);
@@ -525,13 +531,18 @@ public static class TextBlockGrouper
         // 常规描边字在腐蚀后的芯部只有单一填充色（分位差小），而荧光笔+文字在芯部同时存在亮底与深字（分位差极大）。
         float inkRatio = polyArea > 0 ? (float)inkCount / polyArea : 0f;
         bool floodedHighlight = false;
+        float lowBandDist = 0f, highBandDist = 0f;
         if (coreSamples.Count >= 48)
         {
             coreSamples.Sort((a, b) => a.dist.CompareTo(b.dist));
             float cp35 = coreSamples[(int)(coreSamples.Count * 0.35f)].dist;
             float cp93 = coreSamples[Math.Min(coreSamples.Count - 1, (int)(coreSamples.Count * 0.93f))].dist;
             if (cp93 - cp35 >= 110f)
+            {
                 floodedHighlight = true;
+                lowBandDist = cp35;
+                highBandDist = cp93;
+            }
         }
         if (!floodedHighlight && inkRatio > 0.45f && allSamples.Count >= 64)
         {
@@ -539,7 +550,11 @@ public static class TextBlockGrouper
             float p40 = allSamples[(int)(allSamples.Count * 0.40f)].dist;
             float p93 = allSamples[Math.Min(allSamples.Count - 1, (int)(allSamples.Count * 0.93f))].dist;
             if (p93 - p40 >= 110f)
+            {
                 floodedHighlight = true;
+                lowBandDist = p40;
+                highBandDist = p93;
+            }
         }
 
         // 细体小字与抗锯齿边缘会导致全量中位色严重偏向背景色（如白字发蓝、黑字发棕）；
@@ -564,41 +579,241 @@ public static class TextBlockGrouper
         }
 
         var fillColor = new SKColor((byte)Math.Clamp(fR, 0, 255), (byte)Math.Clamp(fG, 0, 255), (byte)Math.Clamp(fB, 0, 255));
-        bool isBold = !floodedHighlight && polyArea > 0 && inkRatio > (hasThickCore ? 0.33f : 0.34f);
 
-        if (hasThickCore && shellR.Count >= Math.Max(20, coreSamples.Count / 3))
+        // 构建纯字形掩膜（荧光笔行剔除高亮带只留纯文字笔画），精准测量真实墨高与距离变换笔画宽度
+        Mat? pureGlyphMask = null;
+        try
         {
-            float sR = Median(shellR), sG = Median(shellG), sB = Median(shellB);
-            float coreToShell = RgbDist(fR, fG, fB, sR, sG, sB);
-            float shellToBg = RgbDist(sR, sG, sB, bgR, bgG, bgB);
-            float coreToBg = RgbDist(fR, fG, fB, bgR, bgG, bgB);
-
-            // 关键抗锯齿过滤：普通字体的抗锯齿边缘色总是落在 FillColor <-> BgColor 线段上！
-            // 计算壳中位色到 Fill-Bg 线段的垂直距离；只有明显偏离混色线（或反超端点亮度）的才是真外描边。
-            float vx = bgR - fR, vy = bgG - fG, vz = bgB - fB;
-            float vLen2 = vx * vx + vy * vy + vz * vz;
-            float tProj = vLen2 > 1f
-                ? Math.Clamp(((sR - fR) * vx + (sG - fG) * vy + (sB - fB) * vz) / vLen2, 0f, 1f)
-                : 0f;
-            float px = fR + vx * tProj, py = fG + vy * tProj, pz = fB + vz * tProj;
-            float perpDist = RgbDist(sR, sG, sB, px, py, pz);
-
-            float fillLum = 0.299f * fR + 0.587f * fG + 0.114f * fB;
-            float bgLum = 0.299f * bgR + 0.587f * bgG + 0.114f * bgB;
-            float shellLum = 0.299f * sR + 0.587f * sG + 0.114f * sB;
-            bool outsideEndpoint = shellLum < MathF.Min(fillLum, bgLum) - 22f
-                                || shellLum > MathF.Max(fillLum, bgLum) + 22f;
-
-            // 且普通文字壳若只是混色，其亮度常介于芯与底之间；真描边要么显著偏离混色线，要么反超两端亮度
-            if (coreToShell >= 68f && shellToBg >= 38f && coreToBg >= 25f && (perpDist >= 34f || outsideEndpoint))
+            Mat glyphMask = inkMask;
+            if (floodedHighlight)
             {
-                var strokeColor = new SKColor((byte)Math.Clamp(sR, 0, 255), (byte)Math.Clamp(sG, 0, 255), (byte)Math.Clamp(sB, 0, 255));
-                float strokeW = Math.Clamp(lineThickness * 0.08f, 1.8f, 4.5f);
-                return new TextBlockStyle(fillColor, true, strokeColor, strokeW, true);
+                float splitThresh = (lowBandDist + highBandDist) * 0.52f;
+                pureGlyphMask = new Mat(rh, rw, MatType.CV_8UC1, Scalar.Black);
+                byte* pPure = (byte*)pureGlyphMask.DataPointer;
+                int pureStep = (int)pureGlyphMask.Step();
+                for (int y = 0; y < rh; y++)
+                {
+                    int rowOff = (ry0 + y) * imgW;
+                    byte* iRow = pInk + y * inkStep;
+                    byte* oRow = pPure + y * pureStep;
+                    for (int x = 0; x < rw; x++)
+                    {
+                        if (iRow[x] == 0) continue;
+                        int argb = pixels[rowOff + rx0 + x];
+                        int r = (argb >> 16) & 0xFF;
+                        int g = (argb >> 8) & 0xFF;
+                        int b = argb & 0xFF;
+                        if (RgbDist(r, g, b, bgR, bgG, bgB) >= splitThresh)
+                            oRow[x] = 255;
+                    }
+                }
+                glyphMask = pureGlyphMask;
+            }
+
+            float measuredInkH = MeasureInkHeightPx(glyphMask, rx0, ry0, poly, bounds, rawAngleDeg, isVertical, lineThickness, trimmedText);
+            var (fontWeight, strokeRatio) = MeasureStrokeWeight(glyphMask, measuredInkH, lineThickness, inkRatio, floodedHighlight);
+            bool isBold = fontWeight >= 650;
+
+            if (hasThickCore && shellR.Count >= Math.Max(20, coreSamples.Count / 3))
+            {
+                float sR = Median(shellR), sG = Median(shellG), sB = Median(shellB);
+                float coreToShell = RgbDist(fR, fG, fB, sR, sG, sB);
+                float shellToBg = RgbDist(sR, sG, sB, bgR, bgG, bgB);
+                float coreToBg = RgbDist(fR, fG, fB, bgR, bgG, bgB);
+
+                // 关键抗锯齿过滤：普通字体的抗锯齿边缘色总是落在 FillColor <-> BgColor 线段上！
+                // 计算壳中位色到 Fill-Bg 线段的垂直距离；只有明显偏离混色线（或反超端点亮度）的才是真外描边。
+                float vx = bgR - fR, vy = bgG - fG, vz = bgB - fB;
+                float vLen2 = vx * vx + vy * vy + vz * vz;
+                float tProj = vLen2 > 1f
+                    ? Math.Clamp(((sR - fR) * vx + (sG - fG) * vy + (sB - fB) * vz) / vLen2, 0f, 1f)
+                    : 0f;
+                float px = fR + vx * tProj, py = fG + vy * tProj, pz = fB + vz * tProj;
+                float perpDist = RgbDist(sR, sG, sB, px, py, pz);
+
+                float fillLum = 0.299f * fR + 0.587f * fG + 0.114f * fB;
+                float bgLum = 0.299f * bgR + 0.587f * bgG + 0.114f * bgB;
+                float shellLum = 0.299f * sR + 0.587f * sG + 0.114f * sB;
+                bool outsideEndpoint = shellLum < MathF.Min(fillLum, bgLum) - 22f
+                                    || shellLum > MathF.Max(fillLum, bgLum) + 22f;
+
+                // 且普通文字壳若只是混色，其亮度常介于芯与底之间；真描边要么显著偏离混色线，要么反超两端亮度
+                if (coreToShell >= 68f && shellToBg >= 38f && coreToBg >= 25f && (perpDist >= 34f || outsideEndpoint))
+                {
+                    var strokeColor = new SKColor((byte)Math.Clamp(sR, 0, 255), (byte)Math.Clamp(sG, 0, 255), (byte)Math.Clamp(sB, 0, 255));
+                    float strokeW = Math.Clamp(lineThickness * 0.08f, 1.8f, 4.5f);
+                    int strokeWeight = Math.Max(700, fontWeight);
+                    return new TextBlockStyle(fillColor, true, strokeColor, strokeW, true, strokeWeight, measuredInkH, strokeRatio);
+                }
+            }
+
+            return new TextBlockStyle(fillColor, false, SKColors.Transparent, 0f, isBold, fontWeight, measuredInkH, strokeRatio);
+        }
+        finally
+        {
+            pureGlyphMask?.Dispose();
+        }
+    }
+
+    private static unsafe float MeasureInkHeightPx(
+        Mat glyphMask, int rx0, int ry0, PointF[]? poly, RectangleF bounds,
+        float rawAngleDeg, bool isVertical, float lineThickness, string text)
+    {
+        if (isVertical)
+            return lineThickness * 0.80f;
+
+        int rh = glyphMask.Rows;
+        int rw = glyphMask.Cols;
+        byte* pMask = (byte*)glyphMask.DataPointer;
+        int step = (int)glyphMask.Step();
+
+        float cx = bounds.Left + bounds.Width * 0.5f;
+        float cy = bounds.Top + bounds.Height * 0.5f;
+        if (poly != null && poly.Length >= 4)
+        {
+            cx = (poly[0].X + poly[1].X + poly[2].X + poly[3].X) * 0.25f;
+            cy = (poly[0].Y + poly[1].Y + poly[2].Y + poly[3].Y) * 0.25f;
+        }
+
+        bool tilted = MathF.Abs(rawAngleDeg) >= OrientedGeometry.MinTiltAngleDeg;
+        float rad = -rawAngleDeg * (MathF.PI / 180f);
+        float sin = tilted ? MathF.Sin(rad) : 0f;
+        float cos = tilted ? MathF.Cos(rad) : 1f;
+
+        int halfRange = (int)MathF.Ceiling(MathF.Max(lineThickness * 0.9f, rh * 0.65f)) + 4;
+        int histLen = halfRange * 2 + 1;
+        var hist = histLen <= 1024 ? stackalloc int[histLen] : new int[histLen];
+        int total = 0;
+
+        for (int y = 0; y < rh; y++)
+        {
+            byte* row = pMask + y * step;
+            float dy = (ry0 + y) - cy;
+            for (int x = 0; x < rw; x++)
+            {
+                if (row[x] == 0) continue;
+                float v = tilted ? ((rx0 + x) - cx) * sin + dy * cos : dy;
+                int bin = (int)MathF.Round(v) + halfRange;
+                if ((uint)bin < (uint)histLen)
+                {
+                    hist[bin]++;
+                    total++;
+                }
             }
         }
 
-        return new TextBlockStyle(fillColor, false, SKColors.Transparent, 0f, isBold);
+        if (total < 12)
+            return lineThickness * 0.80f;
+
+        int peak = 0;
+        for (int b = 0; b < histLen; b++)
+            if (hist[b] > peak) peak = hist[b];
+
+        // 2.5% - 97.5% CDF 去除极小噪点
+        int loTarget = (int)(total * 0.025f);
+        int hiTarget = (int)(total * 0.975f);
+        int acc = 0, loBin = 0, hiBin = histLen - 1;
+        bool gotLo = false;
+        for (int b = 0; b < histLen; b++)
+        {
+            acc += hist[b];
+            if (!gotLo && acc >= loTarget) { loBin = b; gotLo = true; }
+            if (acc >= hiTarget) { hiBin = b; break; }
+        }
+        float span95 = MathF.Max(1f, hiBin - loBin + 1);
+
+        // 主体字高（过滤顶部音标/帽符与底部点等稀疏行）
+        int rowThresh = Math.Max(1, (int)(peak * 0.20f));
+        int coreMin = histLen, coreMax = -1;
+        for (int b = 0; b < histLen; b++)
+        {
+            if (hist[b] >= rowThresh)
+            {
+                if (b < coreMin) coreMin = b;
+                if (b > coreMax) coreMax = b;
+            }
+        }
+        float coreSpan = coreMax >= coreMin ? (coreMax - coreMin + 1) : span95;
+
+        int letters = 0, upperOrCjk = 0;
+        foreach (char c in text)
+        {
+            if (char.IsLetter(c))
+            {
+                letters++;
+                if (char.IsUpper(c) || c >= '\u4E00') upperOrCjk++;
+            }
+        }
+        bool isMostlyUpperOrCjk = letters > 0 && (float)upperOrCjk / letters >= 0.65f;
+
+        return isMostlyUpperOrCjk
+            ? Math.Clamp(coreSpan, lineThickness * 0.52f, lineThickness * 0.96f)
+            : Math.Clamp(MathF.Max(coreSpan * 1.15f, span95 * 0.88f), lineThickness * 0.50f, lineThickness * 0.92f);
+    }
+
+    private static unsafe (int Weight, float StrokeRatio) MeasureStrokeWeight(
+        Mat glyphMask, float measuredInkH, float lineThickness, float inkRatio, bool floodedHighlight)
+    {
+        if (lineThickness < 14f || glyphMask.Rows < 4 || glyphMask.Cols < 4)
+            return ((!floodedHighlight && inkRatio > 0.34f) ? 700 : 400, 0f);
+
+        using var dist = new Mat();
+        Cv2.DistanceTransform(glyphMask, dist, DistanceTypes.L2, DistanceTransformMasks.Mask3);
+
+        int rows = dist.Rows;
+        int cols = dist.Cols;
+        float* pDist = (float*)dist.DataPointer;
+        int stepFloats = (int)(dist.Step() / sizeof(float));
+
+        var ridges = new List<float>(rows * cols / 8);
+        for (int y = 1; y < rows - 1; y++)
+        {
+            float* prev = pDist + (y - 1) * stepFloats;
+            float* curr = pDist + y * stepFloats;
+            float* next = pDist + (y + 1) * stepFloats;
+            for (int x = 1; x < cols - 1; x++)
+            {
+                float d = curr[x];
+                if (d < 0.9f) continue;
+                // 使用严格局部极大值（排除笔边斜坡处的平顶像素，如 1-1-1 导致距离中位数塌缩为 1px）
+                bool ridgeH = (d > curr[x - 1] && d >= curr[x + 1]) || (d >= curr[x - 1] && d > curr[x + 1]);
+                bool ridgeV = (d > prev[x] && d >= next[x]) || (d >= prev[x] && d > next[x]);
+                if (ridgeH || ridgeV)
+                    ridges.Add(d);
+            }
+        }
+
+        if (ridges.Count < 8)
+            return ((!floodedHighlight && inkRatio > 0.34f) ? 700 : 400, 0f);
+
+        ridges.Sort();
+        float ridgeD = ridges[Math.Clamp((int)(ridges.Count * 0.55f), 0, ridges.Count - 1)];
+        float strokePx = MathF.Max(1.5f, 2f * ridgeD);
+        float strokeRatio = strokePx / MathF.Max(8f, measuredInkH);
+
+        int weight;
+        if (measuredInkH < 32f)
+        {
+            // 正文/UI 中小字号下 2D 距离变换存在像素量化抖动：避免常规正文被误判为 300 极细发虚或 900 过黑
+            weight = strokeRatio switch
+            {
+                < 0.170f => 400,
+                < 0.220f => 600,
+                _ => 700,
+            };
+        }
+        else
+        {
+            weight = strokeRatio switch
+            {
+                < 0.070f => 300,
+                < 0.112f => 400,
+                < 0.138f => 600,
+                < 0.174f => 700,
+                _ => 900,
+            };
+        }
+        return (weight, strokeRatio);
     }
 
     private static bool CanMerge(LineAnalysis a, LineAnalysis b, int[] pixels, int imgW, int imgH)
@@ -908,7 +1123,40 @@ public static class TextBlockGrouper
 
     private static TextBlockStyle PickDominantStyle(IReadOnlyList<LineAnalysis> lines)
     {
-        return lines.OrderByDescending(l => l.Region.Text.Length).First().Style;
+        var baseStyle = lines.OrderByDescending(l => l.Region.Text.Length).First().Style;
+        if (lines.Count == 1) return baseStyle;
+
+        var inkHs = lines.Select(l => l.Style.MeasuredInkHeightPx).Where(v => v > 4f).OrderBy(v => v).ToList();
+        float medianInkH = inkHs.Count > 0 ? inkHs[inkHs.Count / 2] : baseStyle.MeasuredInkHeightPx;
+
+        var weighted = lines
+            .Select(l => (Weight: l.Style.FontWeight > 0 ? l.Style.FontWeight : (l.Style.IsBold ? 700 : 400),
+                          Ratio: l.Style.StrokeWidthRatio,
+                          Len: Math.Max(1, l.Region.Text.Length)))
+            .OrderBy(x => x.Weight)
+            .ToList();
+        int totalLen = weighted.Sum(x => x.Len);
+        int acc = 0;
+        int medianWeight = weighted[0].Weight;
+        float medianRatio = weighted[0].Ratio;
+        foreach (var item in weighted)
+        {
+            acc += item.Len;
+            if (acc * 2 >= totalLen)
+            {
+                medianWeight = item.Weight;
+                medianRatio = item.Ratio;
+                break;
+            }
+        }
+
+        return baseStyle with
+        {
+            FontWeight = medianWeight,
+            IsBold = medianWeight >= 650,
+            MeasuredInkHeightPx = medianInkH,
+            StrokeWidthRatio = medianRatio,
+        };
     }
 
     private static SKColor PickContrastingColor(float r, float g, float b)
