@@ -173,6 +173,18 @@ namespace ScreenCaptureTool.Core.Capture.AutoDetect
             catch (Exception ex) { AppLogger.Warn("AutoDetectController.PrewarmElementSnapshots failed: " + ex.Message); }
         }
 
+        public bool IsCursorWindowKnownSlow(Point screenPoint)
+        {
+            IntPtr hwnd = ElementDetector.FindCursorWindowHwnd(screenPoint);
+            return ElementDetector.IsKnownSlowWindow(hwnd);
+        }
+
+        public void MarkCursorWindowSlow(Point screenPoint)
+        {
+            IntPtr hwnd = ElementDetector.FindCursorWindowHwnd(screenPoint);
+            ElementDetector.MarkSlowWindow(hwnd);
+        }
+
         /// <summary>
         /// 遮罩窗口 Show() 之前同步预取光标处的初始高亮：
         /// Window/Auto 模式走同步 Win32 窗口检测；Element 模式复用预热快照同步检测

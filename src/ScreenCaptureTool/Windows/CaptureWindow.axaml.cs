@@ -765,6 +765,7 @@ public partial class CaptureWindow : Window
                 BlurSettingsChanged?.Invoke(this, EventArgs.Empty);
             }
         };
+        BlurIntensityOptions.BlurGestureSettingsChanged += (_, _) => EraseSettingsChanged?.Invoke(this, EventArgs.Empty);
         BlurIntensityOptions.EraseSettingsChanged += (_, _) => EraseSettingsChanged?.Invoke(this, EventArgs.Empty);
         BlurIntensityOptions.LayoutChanged += (_, _) => LayoutOverlayStack();
         SliderSpotlightDarkness.ValueChanged += (_, _) =>
@@ -1463,6 +1464,10 @@ public partial class CaptureWindow : Window
     public BlurMode SelectedBlurMode => _selectedBlurMode;
 
     public int SelectedBlurUiLevel => BlurIntensityMapper.ClampUiLevel((int)Math.Round(SliderMosaicBlockSize.Value));
+
+    public BlurGestureMode SelectedBlurGestureMode => BlurIntensityOptions?.BlurGestureMode ?? BlurGestureMode.Rectangle;
+
+    public int SelectedBlurBrushSize => BlurIntensityOptions?.BlurBrushSize ?? 28;
 
     public bool IsAutoMosaicMode => _isAutoMosaicMode;
 
@@ -3820,6 +3825,7 @@ public partial class CaptureWindow : Window
             _selectedBlurMode = bm;
         if (SliderMosaicBlockSize != null)
             SliderMosaicBlockSize.Value = Math.Clamp(s.BlurUiLevel, SliderMosaicBlockSize.Minimum, SliderMosaicBlockSize.Maximum);
+        BlurIntensityOptions?.SyncBlurGestureSettings(AppSettings.ParseBlurGestureMode(s.BlurGestureMode), s.BlurBrushSize);
         BlurIntensityOptions?.SyncEraseSettings(
             AppSettings.ParseEraseGestureMode(s.EraseGestureMode),
             s.EraseBrushSize,
@@ -3884,6 +3890,8 @@ public partial class CaptureWindow : Window
         s.ShapeLineStyle = _selectedShapeLineStyle.ToString();
         s.BlurMode = _selectedBlurMode.ToString();
         s.BlurUiLevel = SelectedBlurUiLevel;
+        s.BlurGestureMode = SelectedBlurGestureMode.ToString();
+        s.BlurBrushSize = SelectedBlurBrushSize;
         s.EraseGestureMode = SelectedEraseGestureMode.ToString();
         s.EraseBrushSize = SelectedEraseBrushSize;
         s.EraseEdgeSoftness = SelectedEraseEdgeSoftness;

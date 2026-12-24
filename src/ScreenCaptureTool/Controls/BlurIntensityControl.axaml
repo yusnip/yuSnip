@@ -14,8 +14,25 @@
         </Button>
         <Border Width="1" Height="16" Background="{DynamicResource SctSeparatorBrush}" Margin="4,0" />
 
-        <!-- 模糊 / 马赛克：强度 -->
-        <StackPanel x:Name="BlurStrengthPanel" Orientation="Horizontal" VerticalAlignment="Center">
+        <!-- 模糊 / 马赛克：框选方式 + 画笔粗细 + 强度 -->
+        <StackPanel x:Name="BlurStrengthPanel" Orientation="Horizontal" VerticalAlignment="Center" Spacing="2">
+            <Button x:Name="BlurRectButton" Classes="toolIcon" ToolTip.Tip="矩形框选" Click="OnBlurRectClick">
+                <Path Fill="Transparent" Stroke="{DynamicResource SctIconBrush}" StrokeThickness="1.8"
+                      StrokeLineCap="Round" StrokeJoin="Round" Width="16" Height="16" Stretch="Uniform"
+                      Data="M 6.5 4.5 H 17.5 A 2 2 0 0 1 19.5 6.5 V 17.5 A 2 2 0 0 1 17.5 19.5 H 6.5 A 2 2 0 0 1 4.5 17.5 V 6.5 A 2 2 0 0 1 6.5 4.5 Z" />
+            </Button>
+            <Button x:Name="BlurBrushButton" Classes="toolIcon" ToolTip.Tip="画笔涂抹（支持滚轮调节粗细）" Click="OnBlurBrushClick">
+                <Path Fill="Transparent" Stroke="{DynamicResource SctIconBrush}" StrokeThickness="1.8"
+                      StrokeLineCap="Round" StrokeJoin="Round" Width="16" Height="16" Stretch="Uniform"
+                      Data="M 4 20 L 4 16 L 16 4 A 2.8 2.8 0 0 1 20 8 L 8 20 Z M 14.5 5.5 L 18.5 9.5 M 4 16 L 8 20" />
+            </Button>
+            <StackPanel x:Name="BlurBrushSizePanel" Orientation="Horizontal" VerticalAlignment="Center" IsVisible="False" Margin="2,0,0,0">
+                <Slider x:Name="BlurSizeSlider" Classes="compactSlider" Width="64" Minimum="8" Maximum="120" Value="28"
+                        TickFrequency="2" IsSnapToTickEnabled="True" />
+                <TextBlock x:Name="BlurSizeText" Text="28" Width="26" Height="28" LineHeight="28"
+                           TextAlignment="Center" VerticalAlignment="Center" FontWeight="SemiBold" />
+            </StackPanel>
+            <Border Width="1" Height="16" Background="{DynamicResource SctSeparatorBrush}" Margin="4,0" />
             <TextBlock Text="强度" VerticalAlignment="Center" Classes="secondary" Margin="1,0,3,0" />
             <Slider x:Name="IntensitySlider" Classes="compactSlider" Width="76" Minimum="1" Maximum="30" Value="10"
                     TickFrequency="1" IsSnapToTickEnabled="True" />

@@ -23,7 +23,10 @@ public partial class BlurIntensityControl : UserControl
     public Slider Slider => IntensitySlider;
     public TextBlock ValueText => IntensityText;
     public Slider EraseBrushSizeSlider => EraseSizeSlider;
+    public Slider BlurBrushSizeSlider => BlurSizeSlider;
     public BlurMode Mode { get; private set; } = BlurMode.Mosaic;
+    public BlurGestureMode BlurGestureMode { get; private set; } = BlurGestureMode.Rectangle;
+    public int BlurBrushSize => Math.Clamp((int)Math.Round(BlurSizeSlider.Value), 8, 120);
     public bool IsEraseMode => _allowEraseMode && _isEraseMode;
     public InpaintGestureMode EraseGestureMode { get; private set; } = InpaintGestureMode.Brush;
     public int EraseBrushSize => Math.Clamp((int)Math.Round(EraseSizeSlider.Value), 8, 120);
@@ -48,6 +51,7 @@ public partial class BlurIntensityControl : UserControl
     }
 
     public event EventHandler? ModeChanged;
+    public event EventHandler? BlurGestureSettingsChanged;
     public event EventHandler? EraseSettingsChanged;
     public event EventHandler? LayoutChanged;
     public event Func<Task<bool>>? BeforeEnterEraseModeAsync;
@@ -69,6 +73,22 @@ public partial class BlurIntensityControl : UserControl
         _isEraseMode = next;
         UpdateVisuals();
         LayoutChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    public void SyncBlurGestureSettings(BlurGestureMode gestureMode, int brushSize)
+    {
+        _suppressEvents = true;
+        try
+        {
+            BlurGestureMode = gestureMode;
+            BlurSizeSlider.Value = Math.Clamp(brushSize, 8, 120);
+            BlurSizeText.Text = BlurBrushSize.ToString();
+            UpdateVisuals();
+        }
+        finally
+        {
+            _suppressEvents = false;
+        }
     }
 
     public void SyncEraseSettings(InpaintGestureMode gestureMode, int brushSize, InpaintQuality quality, int edgeSoftness = 35)
@@ -97,6 +117,9 @@ public partial class BlurIntensityControl : UserControl
         MosaicButton.Classes.Set("active", !erase && Mode == BlurMode.Mosaic);
         EraseButton.Classes.Set("active", erase);
         BlurStrengthPanel.IsVisible = !erase;
+        BlurRectButton.Classes.Set("active", BlurGestureMode == BlurGestureMode.Rectangle);
+        BlurBrushButton.Classes.Set("active", BlurGestureMode == BlurGestureMode.Brush);
+        BlurBrushSizePanel.IsVisible = BlurGestureMode == BlurGestureMode.Brush;
         EraseOptionsPanel.IsVisible = erase;
 
         EraseBrushButton.Classes.Set("active", EraseGestureMode == InpaintGestureMode.Brush);
@@ -110,6 +133,26 @@ public partial class BlurIntensityControl : UserControl
 
     private void OnBlurClick(object? sender, RoutedEventArgs e) => SelectBlurMode(BlurMode.Blur, e);
     private void OnMosaicClick(object? sender, RoutedEventArgs e) => SelectBlurMode(BlurMode.Mosaic, e);
+
+    private void OnBlurRectClick(object? sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        if (BlurGestureMode == BlurGestureMode.Rectangle) return;
+        BlurGestureMode = BlurGestureMode.Rectangle;
+        UpdateVisuals();
+        LayoutChanged?.Invoke(this, EventArgs.Empty);
+        BlurGestureSettingsChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    private void OnBlurBrushClick(object? sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        if (BlurGestureMode == BlurGestureMode.Brush) return;
+        BlurGestureMode = BlurGestureMode.Brush;
+        UpdateVisuals();
+        LayoutChanged?.Invoke(this, EventArgs.Empty);
+        BlurGestureSettingsChanged?.Invoke(this, EventArgs.Empty);
+    }
 
     private void SelectBlurMode(BlurMode mode, RoutedEventArgs e)
     {
@@ -282,6 +325,12 @@ public partial class BlurIntensityControl : UserControl
         EraseSoftnessButton.PointerWheelChanged += OnEraseSoftnessWheel;
         IntensitySlider.ValueChanged += (_, _) =>
             IntensityText.Text = Math.Round(IntensitySlider.Value).ToString();
+        BlurSizeSlider.ValueChanged += (_, _) =>
+        {
+            BlurSizeText.Text = BlurBrushSize.ToString();
+            if (!_suppressEvents)
+                BlurGestureSettingsChanged?.Invoke(this, EventArgs.Empty);
+        };
         EraseSizeSlider.ValueChanged += (_, _) =>
         {
             EraseSizeText.Text = EraseBrushSize.ToString();

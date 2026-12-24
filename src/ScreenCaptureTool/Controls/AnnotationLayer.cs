@@ -1488,13 +1488,89 @@ public sealed class AnnotationLayer : Control
         double alignedRight = SourceScreenRect.X + (vx + vw) * block;
         double alignedBottom = SourceScreenRect.Y + (vy + vh) * block;
 
-        using (context.PushClip(ToDip(r)))
+        using (PushBlurGeometryClip(context, shape, ToDip(r)))
         {
             RenderOptions.SetBitmapInterpolationMode(this, BitmapInterpolationMode.None);
             context.DrawImage(
                 downscaled,
                 new Rect(vx, vy, vw, vh),
                 ToDip(DrawingRectangleF.FromLTRB((float)alignedLeft, (float)alignedTop, (float)alignedRight, (float)alignedBottom)));
+        }
+    }
+
+    private IDisposable PushBlurGeometryClip(DrawingContext context, BlurShape shape, Rect fallbackRect)
+    {
+        if (shape.IsBrushStroke && BuildBlurStrokeClipDip(shape) is { } clipGeo)
+            return context.PushGeometryClip(clipGeo);
+        return context.PushClip(fallbackRect);
+    }
+
+    private Geometry? BuildBlurStrokeClipDip(BlurShape shape)
+    {
+        var pts = shape.StrokePoints;
+        if (pts == null || pts.Length == 0) return null;
+
+        double diamDip = Math.Max(2.0, shape.StrokeDiameter * ScreenToDipScale);
+        if (pts.Length == 1)
+        {
+            Point center = ToDip(pts[0]);
+            double r = diamDip * 0.5;
+            return new EllipseGeometry(new Rect(center.X - r, center.Y - r, diamDip, diamDip));
+        }
+
+        using var src = new SKPath();
+        Point p0 = ToDip(pts[0]);
+        src.MoveTo((float)p0.X, (float)p0.Y);
+        for (int i = 1; i < pts.Length; i++)
+        {
+            Point pi = ToDip(pts[i]);
+            src.LineTo((float)pi.X, (float)pi.Y);
+        }
+
+        using var paint = new SKPaint
+        {
+            Style = SKPaintStyle.Stroke,
+            StrokeWidth = (float)diamDip,
+            StrokeCap = SKStrokeCap.Round,
+            StrokeJoin = SKStrokeJoin.Round,
+        };
+        using var widened = new SKPath();
+        if (!paint.GetFillPath(src, widened)) return null;
+
+        var geo = new StreamGeometry();
+        using var ctx = geo.Open();
+        using var iter = widened.CreateRawIterator();
+        var buf = new SKPoint[4];
+        bool figureOpen = false;
+        while (true)
+        {
+            SKPathVerb verb = iter.Next(buf);
+            switch (verb)
+            {
+                case SKPathVerb.Move:
+                    if (figureOpen) ctx.EndFigure(isClosed: false);
+                    ctx.BeginFigure(new Point(buf[0].X, buf[0].Y), isFilled: true);
+                    figureOpen = true;
+                    break;
+                case SKPathVerb.Line:
+                    ctx.LineTo(new Point(buf[1].X, buf[1].Y));
+                    break;
+                case SKPathVerb.Quad:
+                    ctx.QuadraticBezierTo(new Point(buf[1].X, buf[1].Y), new Point(buf[2].X, buf[2].Y));
+                    break;
+                case SKPathVerb.Conic:
+                    ctx.QuadraticBezierTo(new Point(buf[1].X, buf[1].Y), new Point(buf[2].X, buf[2].Y));
+                    break;
+                case SKPathVerb.Cubic:
+                    ctx.CubicBezierTo(new Point(buf[1].X, buf[1].Y), new Point(buf[2].X, buf[2].Y), new Point(buf[3].X, buf[3].Y));
+                    break;
+                case SKPathVerb.Close:
+                    if (figureOpen) { ctx.EndFigure(isClosed: true); figureOpen = false; }
+                    break;
+                case SKPathVerb.Done:
+                    if (figureOpen) ctx.EndFigure(isClosed: false);
+                    return geo;
+            }
         }
     }
 
@@ -1567,7 +1643,7 @@ public sealed class AnnotationLayer : Control
         double alignedRight = SourceScreenRect.X + clampRight / scaleX;
         double alignedBottom = SourceScreenRect.Y + clampBottom / scaleY;
 
-        using (context.PushClip(ToDip(r)))
+        using (PushBlurGeometryClip(context, shape, ToDip(r)))
         {
             RenderOptions.SetBitmapInterpolationMode(this, BitmapInterpolationMode.HighQuality);
             context.DrawImage(
@@ -1812,8 +1888,11 @@ public sealed class AnnotationLayer : Control
         if (rect.Width <= 0 || rect.Height <= 0) return;
 
         var stroke = new SolidColorBrush(Color.FromRgb(76, 194, 255));
-        var pen = new Pen(stroke, 1.0);
+        var pen = blur.IsBrushStroke
+            ? new Pen(stroke, 1.0, new DashStyle(new[] { 4.0, 3.0 }, 0))
+            : new Pen(stroke, 1.0);
         context.DrawRectangle(null, pen, rect);
+        if (blur.IsBrushStroke) return;
 
         var fill = Brushes.White;
         double size = 10.0;

@@ -7,6 +7,7 @@ public static class ReleaseChannel
     private const string WebsiteDownloads = "https://yusnip.top/yusnip/";
     private const string GitHubLatest = "https://github.com/yusnip/yuSnip/releases/latest/download/";
     private const string GitHubRuntimeDeps = "https://github.com/yusnip/yuSnip/releases/download/runtime-deps/";
+    public const string GitHubRuntimeDepsPage = "https://github.com/yusnip/yuSnip/releases/tag/runtime-deps";
 
 #if YUSNIP_WEBSITE_CHANNEL
     public const string Name = "website";

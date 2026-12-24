@@ -53,10 +53,15 @@ public partial class StickerWindow : Window, ScreenCaptureTool.Services.IAnnotat
         && _annotationPalette?.ToolbarControl.IsEraseMode == true
         && _annotationPalette.ToolbarControl.EraseGestureMode == Annotations.InpaintGestureMode.Brush;
 
+    private bool IsStickerBlurBrushActive =>
+        _activeAnnotationTool == ToolMode.Blur
+        && _annotationPalette?.ToolbarControl.IsEraseMode == false
+        && _annotationPalette.ToolbarControl.BlurGestureMode == Annotations.BlurGestureMode.Brush;
+
     private void UpdateAnnotationPointerFootprint()
     {
         if (!_isAnnotating || _annotationPointerDip is not Avalonia.Point position
-            || (_activeAnnotationTool is not (ToolMode.Brush or ToolMode.Eraser) && !IsStickerEraseBrushActive)
+            || (_activeAnnotationTool is not (ToolMode.Brush or ToolMode.Eraser) && !IsStickerEraseBrushActive && !IsStickerBlurBrushActive)
             || StickerAnnotationLayer == null)
         {
             StickerAnnotationLayer?.SetPointerFootprint(null, 0);
@@ -67,7 +72,9 @@ public partial class StickerWindow : Window, ScreenCaptureTool.Services.IAnnotat
             ? (toolbar?.StrokeThickness ?? 1)
             : IsStickerEraseBrushActive
                 ? (toolbar?.EraseBrushSize ?? 28)
-                : (toolbar?.EraserDiameter ?? 1);
+                : IsStickerBlurBrushActive
+                    ? (toolbar?.BlurBrushSize ?? 28)
+                    : (toolbar?.EraserDiameter ?? 1);
         StickerAnnotationLayer.SetPointerFootprint(position,
             size * StickerAnnotationLayer.ScreenToDipScale);
     }
@@ -3967,6 +3974,7 @@ _sourcePixelHeight = _bitmap.Height;
         if (HandleCanvasMoved(e)) return;
         if (_isAnnotating && (_activeAnnotationTool == ToolMode.Brush
             || IsStickerEraseBrushActive
+            || IsStickerBlurBrushActive
             || _activeAnnotationTool == ToolMode.Eraser
                 && _annotationPalette?.ToolbarControl.EraserMode == ScreenCaptureTool.Core.Capture.Annotations.EraserGestureMode.Brush)
             && StickerAnnotationLayer is { IsVisible: true } layer)

@@ -89,6 +89,7 @@ public partial class AnnotationToolbar : UserControl
             RaiseStylePart(AnnotationStylePart.Thickness);
         };
         BlurOptions.Slider.ValueChanged += (_, _) => { ParametersChanged?.Invoke(); RaiseStylePart(AnnotationStylePart.BlurSettings); };
+        BlurOptions.BlurGestureSettingsChanged += (_, _) => ParametersChanged?.Invoke();
         BlurOptions.EraseSettingsChanged += (_, _) => ParametersChanged?.Invoke();
         BlurOptions.LayoutChanged += (_, _) => { ReflowBars(); LayoutChanged?.Invoke(); };
         CounterOptions.Slider.ValueChanged += (_, _) => { ParametersChanged?.Invoke(); RaiseStylePart(AnnotationStylePart.CounterRadius); };
@@ -209,7 +210,9 @@ public partial class AnnotationToolbar : UserControl
             CounterStyle,
             EraserDiameter,
             velocityScale,
-            EraserMode);
+            EraserMode,
+            BlurGestureMode,
+            BlurBrushSize);
     }
 
     // ── 选中图元的样式回显（与截图侧 CaptureWindow 同名四支、同一口径）──────
@@ -296,6 +299,9 @@ public partial class AnnotationToolbar : UserControl
     private static Color FromDrawing(System.Drawing.Color c) => Color.FromArgb(c.A, c.R, c.G, c.B);
 
     public BlurMode BlurMode => BlurOptions.Mode;
+    public BlurGestureMode BlurGestureMode => BlurOptions.BlurGestureMode;
+    public int BlurBrushSize => BlurOptions.BlurBrushSize;
+    public Slider BlurBrushSizeSlider => BlurOptions.BlurBrushSizeSlider;
     public bool IsEraseMode => BlurOptions.IsEraseMode;
     public InpaintGestureMode EraseGestureMode => BlurOptions.EraseGestureMode;
     public int EraseBrushSize => BlurOptions.EraseBrushSize;
@@ -463,6 +469,7 @@ public partial class AnnotationToolbar : UserControl
         _shapeKind = ParseEnum(s.ShapeKind, ShapeAnnotationKind.Rectangle);
         BlurOptions.SyncMode(ParseEnum(s.BlurMode, BlurMode.Blur));
         BlurOptions.Slider.Value = Clamp(s.BlurUiLevel, BlurOptions.Slider.Minimum, BlurOptions.Slider.Maximum);
+        BlurOptions.SyncBlurGestureSettings(Core.AppSettings.ParseBlurGestureMode(s.BlurGestureMode), s.BlurBrushSize);
         BlurOptions.SyncEraseSettings(
             Core.AppSettings.ParseEraseGestureMode(s.EraseGestureMode),
             s.EraseBrushSize,

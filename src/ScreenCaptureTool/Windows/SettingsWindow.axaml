@@ -3113,11 +3113,20 @@
                                         </Grid>
                                         <controls:ContinuousBorder Classes="softDivider" />
                                         <Grid Classes="fieldRow" ColumnDefinitions="*,Auto">
-                                            <StackPanel Classes="fieldInfo" Grid.Column="0" VerticalAlignment="Center">
+                                            <StackPanel Classes="fieldInfo" Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
                                                 <TextBlock Text="离线导入" Classes="fieldLabel" />
-                                                <TextBlock Text="网络不便时，选已下好的依赖包压缩包" Classes="fieldHint" />
+                                                <TextBlock Text="仅支持导入官方发布的原始组件压缩包（.zip），导入时校验整包 SHA-256；请勿自行解压后重新打包。" Classes="fieldHint" TextWrapping="Wrap" />
                                             </StackPanel>
-                                            <Button Grid.Column="1" Content="选择压缩包…" MinWidth="110" Classes="secondary" VerticalAlignment="Center" Click="OnImportDepPackageClick" />
+                                            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                                <Button x:Name="BtnOpenDepsGitHub" Classes="apiKeyEntry" Click="OnOpenDepsReleasePageClick"
+                                                        ToolTip.Tip="前往 GitHub 下载官方原始依赖包（runtime-deps）">
+                                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                                        <Path Classes="apiKeyEntryIcon" Data="{x:Static win:OcrIconGeometry.OpenInNew}" />
+                                                        <TextBlock Text="GitHub 下载" VerticalAlignment="Center" />
+                                                    </StackPanel>
+                                                </Button>
+                                                <Button Content="选择压缩包…" MinWidth="110" Classes="secondary" VerticalAlignment="Center" Click="OnImportDepPackageClick" />
+                                            </StackPanel>
                                         </Grid>
                                     </StackPanel>
                                 </controls:ContinuousBorder>

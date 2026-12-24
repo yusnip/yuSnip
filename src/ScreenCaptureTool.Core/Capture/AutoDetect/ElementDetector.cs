@@ -269,12 +269,47 @@ namespace ScreenCaptureTool.Core.Capture.AutoDetect
             return null;
         }
 
+        // —— 慢窗口记忆（如无障碍树卡顿的 UWP/Canvas 应用）：短时间内跳过阻塞等待，避免每次截图卡死 ——
+        private static readonly System.Collections.Concurrent.ConcurrentDictionary<IntPtr, long> SlowWindows = new();
+        private const long SlowWindowTtlMs = 5 * 60 * 1000;
+
+        public static bool IsKnownSlowWindow(IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero) return false;
+            if (!SlowWindows.TryGetValue(hwnd, out long tick)) return false;
+            if (Environment.TickCount64 - tick <= SlowWindowTtlMs) return true;
+            SlowWindows.TryRemove(hwnd, out _);
+            return false;
+        }
+
+        public static void MarkSlowWindow(IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero) return;
+            SlowWindows[hwnd] = Environment.TickCount64;
+        }
+
+        public static IntPtr FindCursorWindowHwnd(Point screenPoint)
+        {
+            try
+            {
+                foreach (IntPtr hwnd in WindowHelper.EnumerateVisibleTopLevelWindows())
+                {
+                    if (hwnd == IntPtr.Zero) continue;
+                    Rectangle bounds = WindowHelper.GetWindowBounds(hwnd);
+                    if (bounds.IsEmpty || bounds.Width <= 2 || bounds.Height <= 2) continue;
+                    if (bounds.Contains(screenPoint)) return hwnd;
+                }
+            }
+            catch { }
+            return IntPtr.Zero;
+        }
+
         /// <summary>
         /// 遮罩显示前预热（「检测元素」模式专用，必须在截图遮罩 Show 之前调用）：
         /// QQ 等应用的无障碍树会在遮罩出现（失焦/被覆盖）后立即塌缩，实测遮罩出现后
         /// 331 节点塌缩为 8 节点且会话内无法重建——因此必须在遮罩显示前抓取快照。
         /// 1) 同步构建光标下窗口的快照（用户指向哪里，最可能要截哪里）；
-        /// 2) 其余可见顶级窗口后台并行构建（与"树塌缩"赛跑，尽力而为，不阻塞遮罩显示）。
+        /// 2) 其余最多 6 个可见顶级窗口后台并行构建（与"树塌缩"赛跑，避免线程池被慢 COM 占满）。
         /// 已在缓存中的窗口自动跳过。
         /// </summary>
         public void PrewarmSnapshots(Point screenPoint)
@@ -306,13 +341,23 @@ namespace ScreenCaptureTool.Core.Capture.AutoDetect
             if (cursorHwnd != IntPtr.Zero)
             {
                 AppLogger.Info("ElementDetector: prewarm cursor window hwnd=" + cursorHwnd);
+                long t0 = Environment.TickCount64;
                 SafePrewarmBuild(cursorHwnd);
+                long cost = Environment.TickCount64 - t0;
+                if (cost > 350)
+                {
+                    MarkSlowWindow(cursorHwnd);
+                    AppLogger.Warn($"ElementDetector: cursor window hwnd={cursorHwnd} slow prewarm ({cost}ms), marked slow");
+                }
             }
 
-            // 其余窗口后台并行构建（不等待）
+            // 其余窗口后台并行构建（不等待，上限 6 个避免占满线程池/COM）
+            int bgCount = 0;
             foreach (var w in windows)
             {
                 if (w.Hwnd == cursorHwnd) continue;
+                if (bgCount >= 6) break;
+                bgCount++;
                 IntPtr hwnd = w.Hwnd;
                 _ = Task.Run(() => SafePrewarmBuild(hwnd));
             }
@@ -406,8 +451,10 @@ namespace ScreenCaptureTool.Core.Capture.AutoDetect
                     if (alreadyReady) break;
 
                     ElementSnapshot? snap = null;
+                    long buildT0 = Environment.TickCount64;
                     try { snap = ElementSnapshot.Build(hwnd, winRect); }
                     catch (Exception ex) { AppLogger.Warn("ElementDetector activation rebuild threw: " + ex.Message); }
+                    long buildCost = Environment.TickCount64 - buildT0;
 
                     if (snap != null && snap.Rects.Length >= MinUsefulNodes && !_sessionCleared)
                     {
@@ -428,6 +475,14 @@ namespace ScreenCaptureTool.Core.Capture.AutoDetect
                             try { WarmupCompleted?.Invoke(); }
                             catch { /* 宿主回调异常不影响激活本身 */ }
                         }
+                        break;
+                    }
+
+                    // 单次冷树探测 >250ms 仍无有效节点：判定为无障碍树极慢/无效的画布类窗口，立即止损并标记慢窗口
+                    if (buildCost > 250)
+                    {
+                        MarkSlowWindow(hwnd);
+                        AppLogger.Warn($"ElementDetector: abort cold tree polling hwnd={hwnd} (build={buildCost}ms, nodes={snap?.Rects.Length ?? 0})");
                         break;
                     }
                 }

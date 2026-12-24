@@ -1107,7 +1107,7 @@ namespace ScreenCaptureTool.Core.Deps
                 string sha = await Task.Run(() => DependencyCatalog.Sha256File(zipPath)).ConfigureAwait(false);
                 var pkg = m.Packages.FirstOrDefault(p =>
                     string.Equals(p.Sha256, sha, StringComparison.OrdinalIgnoreCase));
-                if (pkg == null) return "这个压缩包不是本程序的组件包（校验值与清单对不上）。";
+                if (pkg == null) return "未匹配到官方组件包（SHA-256 校验不通过）。请直接导入从 GitHub 依赖发布页下载的原始 .zip，勿自行解压后重新打包。";
 
                 var files = pkg.Files;
                 string dir = DependencyCatalog.PackageDir(pkg);

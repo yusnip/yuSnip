@@ -64,6 +64,13 @@ internal sealed partial class AnnotationEditSession
                 tb.BlurLevelSlider.Value = nextLevel;
                 return Consume("马赛克强度→" + nextLevel);
             }
+            if (tb.BlurGestureMode == BlurGestureMode.Brush)
+            {
+                int nextSize = Math.Clamp(tb.BlurBrushSize + dir * 4, 8, 120);
+                if (nextSize != tb.BlurBrushSize)
+                    tb.BlurBrushSizeSlider.Value = nextSize;
+                return Consume("模糊/马赛克画笔粗细→" + nextSize);
+            }
             int curLevel = BlurIntensityMapper.ClampUiLevel((int)Math.Round(tb.BlurLevelSlider.Value));
             int defaultNext = BlurIntensityMapper.ClampUiLevel(curLevel + dir);
             if (defaultNext != curLevel) tb.BlurLevelSlider.Value = defaultNext;

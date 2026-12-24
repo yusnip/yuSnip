@@ -514,6 +514,19 @@ public static class StickerArchiveStore
                 w.WriteString("mode", b.Mode.ToString());
                 // Intensity / MosaicBlockSize 都是 UiLevel 的派生值，只存这一个真值，避免自相矛盾
                 w.WriteNumber("uiLevel", b.UiLevel);
+                if (b.IsBrushStroke)
+                {
+                    w.WriteNumber("strokeDiameter", b.StrokeDiameter);
+                    w.WriteStartArray("strokePoints");
+                    foreach (var pt in b.StrokePoints!)
+                    {
+                        w.WriteStartArray();
+                        w.WriteNumberValue(pt.X);
+                        w.WriteNumberValue(pt.Y);
+                        w.WriteEndArray();
+                    }
+                    w.WriteEndArray();
+                }
                 w.WriteEndObject();
                 break;
 
@@ -768,9 +781,25 @@ public static class StickerArchiveStore
                     (float)GetDouble(e, "strokeThickness", 3), (float)GetDouble(e, "cornerRadius", 0), id);
 
             case "blur":
-                return new Annotations.BlurShape(
-                    ReadRect(e, "rect"), EnumOr(e, "mode", Annotations.BlurMode.Blur),
-                    GetInt(e, "uiLevel", 5), id);
+                {
+                    var mode = EnumOr(e, "mode", Annotations.BlurMode.Blur);
+                    int uiLevel = GetInt(e, "uiLevel", 5);
+                    if (e.TryGetProperty("strokePoints", out var spArr) && spArr.ValueKind == JsonValueKind.Array && spArr.GetArrayLength() > 0)
+                    {
+                        var pts = new List<System.Drawing.PointF>(spArr.GetArrayLength());
+                        foreach (var pEl in spArr.EnumerateArray())
+                        {
+                            if (pEl.ValueKind == JsonValueKind.Array && pEl.GetArrayLength() >= 2)
+                                pts.Add(new System.Drawing.PointF((float)pEl[0].GetDouble(), (float)pEl[1].GetDouble()));
+                        }
+                        if (pts.Count > 0)
+                        {
+                            float diam = (float)GetDouble(e, "strokeDiameter", 28);
+                            return new Annotations.BlurShape(pts, diam, mode, uiLevel, id);
+                        }
+                    }
+                    return new Annotations.BlurShape(ReadRect(e, "rect"), mode, uiLevel, id);
+                }
 
             case "inpaint":
                 {

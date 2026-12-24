@@ -430,17 +430,20 @@ public sealed class CaptureSession
             //     的 GDI/DXGI 通路无共享态。资源画像互补：UIA 预热的墙钟主要花在等其他进程 IPC 上，
             //     与截屏的 CPU/内存带宽竞争极小，同时跑几乎零拖累。
             Task? prewarmTask = null;
+            System.Drawing.Point? prewarmCursorPoint = null;
             long prewarmStart = 0;
             if (!startsWithMouseDrag && autoDetect.Mode == DetectMode.Element &&
                 NativeMethods.GetCursorPos(out NativeMethods.POINT prewarmCursorPt))
             {
                 var prewarmPoint = MouseGesture?.Start ?? new System.Drawing.Point(prewarmCursorPt.X, prewarmCursorPt.Y);
+                prewarmCursorPoint = prewarmPoint;
                 prewarmStart = Environment.TickCount64;
                 prewarmTask = Task.Run(() => autoDetect.PrewarmElementSnapshots(prewarmPoint));
             }
 
             // 2. UI 线程创建与初始化 CaptureWindow，消除串行空转等待
             //    实测（2026-09-14 日志）：30~70ms。⚠ 旧注释写的「15~20ms」偏低，勿再据此判断。
+            long constructStart = Environment.TickCount64;
             using (PerformanceTimer.Measure("CaptureSession.ConstructWindow"))
             {
                 window = (Application.Current as App)?.TakePreparedCaptureWindow();
@@ -459,6 +462,7 @@ public sealed class CaptureSession
                 }
                 if (AppLogger.DetailedLoggingEnabled) AppLogger.Debug("CaptureSession.RunAsync: 文本工具控件初始化完成，启动预备窗口=" + usedPreparedWindow);
             }
+            long constructMs = Environment.TickCount64 - constructStart;
             window.FlushConstructionDiagnostics("Session");
             window.BeginCaptureDiagnostics(sessionStartTimestamp, startsWithMouseDrag);
 
@@ -514,18 +518,33 @@ public sealed class CaptureSession
             //    设超时），绝不让预热无限期拖住遮罩显示；超时后 COM 请求已在途，快照由后台线程
             //    收尾后通过 WarmupCompleted 复测生效。
             bool prewarmCompleted = false;
+            long prewarmWaitMs = 0;
             if (prewarmTask != null)
             {
-                bool wasPrewarmCompletedEarly = prewarmTask.IsCompleted;
-                if (await Task.WhenAny(prewarmTask, Task.Delay(1200)) != prewarmTask)
+                bool knownSlow = prewarmCursorPoint.HasValue && autoDetect.IsCursorWindowKnownSlow(prewarmCursorPoint.Value);
+                if (knownSlow)
                 {
-                    AppLogger.Warn("CaptureSession.RunAsync: 元素预热超时(>1200ms 等待上限)，先显示遮罩，快照后台继续构建");
+                    prewarmCompleted = prewarmTask.IsCompleted;
+                    AppLogger.Info("CaptureSession.RunAsync: 已知慢无障碍窗口，跳过 Show 前阻塞等待（后台继续预热）");
                 }
                 else
                 {
-                    prewarmCompleted = true;
-                    long prewarmCost = Environment.TickCount64 - prewarmStart;
-                    if (AppLogger.DetailedLoggingEnabled) AppLogger.Debug("CaptureSession.RunAsync: 元素预热完成，耗时=" + prewarmCost + "ms (提前完成=" + wasPrewarmCompletedEarly + ")");
+                    bool wasPrewarmCompletedEarly = prewarmTask.IsCompleted;
+                    long pwWaitStart = Environment.TickCount64;
+                    if (await Task.WhenAny(prewarmTask, Task.Delay(220)) != prewarmTask)
+                    {
+                        prewarmWaitMs = Environment.TickCount64 - pwWaitStart;
+                        if (prewarmCursorPoint.HasValue)
+                            autoDetect.MarkCursorWindowSlow(prewarmCursorPoint.Value);
+                        AppLogger.Warn($"CaptureSession.RunAsync: 元素预热超时(等待 {prewarmWaitMs}ms > 220ms)，已标记慢窗口并先行显示遮罩");
+                    }
+                    else
+                    {
+                        prewarmWaitMs = Environment.TickCount64 - pwWaitStart;
+                        prewarmCompleted = true;
+                        long prewarmCost = Environment.TickCount64 - prewarmStart;
+                        if (AppLogger.DetailedLoggingEnabled) AppLogger.Debug("CaptureSession.RunAsync: 元素预热完成，耗时=" + prewarmCost + "ms (提前完成=" + wasPrewarmCompletedEarly + ")");
+                    }
                 }
             }
 
@@ -571,7 +590,9 @@ public sealed class CaptureSession
             // 返回埋点紧贴 Show；全局鼠标首读单列，避免把选区更新／提前松手确认混算为显示开销。
             if (AppLogger.DetailedLoggingEnabled) AppLogger.Debug("CaptureSession.RunAsync: 遮罩 Show 提交 " + At());
             Task firstFramePresentation;
+            long showStart = Environment.TickCount64;
             using (PerformanceTimer.Measure("CaptureSession.Show")) firstFramePresentation = window.ShowCaptureAsync();
+            long showMs = Environment.TickCount64 - showStart;
             if (AppLogger.DetailedLoggingEnabled) AppLogger.Debug("CaptureSession.RunAsync: 遮罩 Show 返回 " + At());
             if (_refreshMouseGesture != null)
             {
@@ -582,6 +603,11 @@ public sealed class CaptureSession
             else
             {
                 AppLogger.Info($"PERF CaptureSession.InteractionReady entry=Normal {At()} visible={window.IsVisible}");
+            }
+            double totalStartupMs = GetPreciseTimeMs() - sessionStartMs;
+            if (totalStartupMs > 300.0)
+            {
+                AppLogger.Warn($"PERF CaptureSession.SlowStartup total={totalStartupMs:0.#}ms captureWait={awaitCaptureCost}ms construct={constructMs}ms prewarmWait={prewarmWaitMs}ms show={showMs}ms");
             }
             // RAF 是显示帧回调，不等于 GPU 已呈现；只记录第一、二格，用于和绘制记录交叉比对。
             if (AppLogger.DetailedLoggingEnabled)
@@ -973,6 +999,7 @@ public sealed class CaptureSession
         bool drawingArrow = false;
         bool drawingRectangle = false;
         bool drawingMosaic = false;
+        var mosaicBrushPoints = new List<PointF>();
         bool drawingEraseInpaint = false;
         var eraseBrushPoints = new List<PointF>();
         PointF[]? eraseClosedLoopPolygon = null;
@@ -3400,6 +3427,26 @@ public sealed class CaptureSession
         void FinishMosaic(PointF mosaicEnd, bool forceSquare)
         {
             window.Annotation.ClearPreviewShape();
+            if (window.SelectedBlurGestureMode == BlurGestureMode.Brush)
+            {
+                if (mosaicBrushPoints.Count > 0)
+                {
+                    if (MathF.Abs(mosaicEnd.X - mosaicBrushPoints[^1].X) >= 1f || MathF.Abs(mosaicEnd.Y - mosaicBrushPoints[^1].Y) >= 1f)
+                        mosaicBrushPoints.Add(mosaicEnd);
+                    captureHistory.CommitSnapshot();
+                    var blur = new BlurShape(
+                        mosaicBrushPoints,
+                        window.SelectedBlurBrushSize,
+                        window.SelectedBlurMode,
+                        window.SelectedBlurUiLevel);
+                    annotations.AddShape(blur);
+                    SelectBlurShape(blur.Id);
+                    if (AppLogger.DetailedLoggingEnabled) AppLogger.Debug("CaptureSession.FinishMosaic: 已添加画笔效果，pts=" + mosaicBrushPoints.Count + ", diam=" + blur.StrokeDiameter + ", mode=" + window.SelectedBlurMode + ", uiLevel=" + blur.UiLevel);
+                }
+                mosaicBrushPoints.Clear();
+                drawingMosaic = false;
+                return;
+            }
             RectangleF rect = CreateDrawRect(mosaicStart, mosaicEnd, forceSquare);
             if (rect.Width >= DragThresholdPx && rect.Height >= DragThresholdPx)
             {
@@ -3966,13 +4013,17 @@ public sealed class CaptureSession
             bool isEraseInpaintBrush = activeAnnotationTool == AnnotationTool.Mosaic
                 && window.IsEraseMode
                 && window.SelectedEraseGestureMode == InpaintGestureMode.Brush;
-            if (!brushPointerDip.HasValue || (!isBrush && !isEraser && !isEraseInpaintBrush))
+            bool isBlurBrush = activeAnnotationTool == AnnotationTool.Mosaic
+                && !window.IsEraseMode
+                && window.SelectedBlurGestureMode == BlurGestureMode.Brush;
+            if (!brushPointerDip.HasValue || (!isBrush && !isEraser && !isEraseInpaintBrush && !isBlurBrush))
             {
                 window.Annotation.SetPointerFootprint(null, 0);
                 return;
             }
             double size = isBrush ? window.SelectedStrokeThickness
                 : isEraseInpaintBrush ? window.SelectedEraseBrushSize
+                : isBlurBrush ? window.SelectedBlurBrushSize
                 : window.SelectedEraserDiameter;
             window.Annotation.SetPointerFootprint(brushPointerDip,
                 size * window.Annotation.ScreenToDipScale);
@@ -3982,8 +4033,10 @@ public sealed class CaptureSession
         window.EraseSettingsChanged += (_, _) =>
         {
             UpdateBrushPointerFootprint();
+            bool mosaicUsesBrush = (window.IsEraseMode && window.SelectedEraseGestureMode == InpaintGestureMode.Brush)
+                || (!window.IsEraseMode && window.SelectedBlurGestureMode == BlurGestureMode.Brush);
             if (activeAnnotationTool == AnnotationTool.Mosaic
-                && (!window.IsEraseMode || window.SelectedEraseGestureMode != InpaintGestureMode.Brush)
+                && !mosaicUsesBrush
                 && !guidelineShown
                 && ReferenceEquals(window.Cursor, noneCursor))
             {
@@ -3997,8 +4050,10 @@ public sealed class CaptureSession
             autoMosaicHighlights.Clear();
             window.Annotation.ClearAutoMosaicHighlights();
             UpdateBrushPointerFootprint();
+            bool mosaicUsesBrush = (window.IsEraseMode && window.SelectedEraseGestureMode == InpaintGestureMode.Brush)
+                || (!window.IsEraseMode && window.SelectedBlurGestureMode == BlurGestureMode.Brush);
             if (activeAnnotationTool == AnnotationTool.Mosaic
-                && (!window.IsEraseMode || window.SelectedEraseGestureMode != InpaintGestureMode.Brush)
+                && !mosaicUsesBrush
                 && !guidelineShown
                 && ReferenceEquals(window.Cursor, noneCursor))
             {
@@ -4447,8 +4502,8 @@ public sealed class CaptureSession
                     || activeAnnotationTool == AnnotationTool.Eraser
                         && window.SelectedEraserMode == EraserGestureMode.Brush
                     || activeAnnotationTool == AnnotationTool.Mosaic
-                        && window.IsEraseMode
-                        && window.SelectedEraseGestureMode == InpaintGestureMode.Brush)
+                        && ((window.IsEraseMode && window.SelectedEraseGestureMode == InpaintGestureMode.Brush)
+                            || (!window.IsEraseMode && window.SelectedBlurGestureMode == BlurGestureMode.Brush)))
                 ? dip : null;
             UpdateBrushPointerFootprint();
             bool brushCursorActive = brushPointerDip.HasValue && mode != InteractionMode.ResizingHandle;
@@ -4599,9 +4654,25 @@ public sealed class CaptureSession
             if (activeAnnotationTool == AnnotationTool.Mosaic && drawingMosaic)
             {
                 var end = new PointF(screenPt.X, screenPt.Y);
-                RectangleF rect = CreateDrawRect(mosaicStart, end, e.KeyModifiers.HasFlag(KeyModifiers.Shift));
-                window.Annotation.SetPreviewShape(new BlurShape(rect, window.SelectedBlurMode, window.SelectedBlurUiLevel));
-                if (!aimCursorActive && window.Cursor != null) window.Cursor = null;
+                if (window.SelectedBlurGestureMode == BlurGestureMode.Brush)
+                {
+                    if (mosaicBrushPoints.Count == 0)
+                        mosaicBrushPoints.Add(end);
+                    else
+                    {
+                        PointF last = mosaicBrushPoints[^1];
+                        float dx = end.X - last.X, dy = end.Y - last.Y;
+                        if (dx * dx + dy * dy >= 4f) mosaicBrushPoints.Add(end);
+                    }
+                    window.Annotation.SetPreviewShape(new BlurShape(mosaicBrushPoints, window.SelectedBlurBrushSize, window.SelectedBlurMode, window.SelectedBlurUiLevel));
+                    if (!ReferenceEquals(window.Cursor, noneCursor)) window.Cursor = noneCursor;
+                }
+                else
+                {
+                    RectangleF rect = CreateDrawRect(mosaicStart, end, e.KeyModifiers.HasFlag(KeyModifiers.Shift));
+                    window.Annotation.SetPreviewShape(new BlurShape(rect, window.SelectedBlurMode, window.SelectedBlurUiLevel));
+                    if (!aimCursorActive && window.Cursor != null) window.Cursor = null;
+                }
                 e.Handled = true;
                 return;
             }
@@ -5191,6 +5262,12 @@ public sealed class CaptureSession
                         SelectBlurShape(null);
                         drawingMosaic = true;
                         mosaicStart = pt;
+                        if (window.SelectedBlurGestureMode == BlurGestureMode.Brush)
+                        {
+                            mosaicBrushPoints.Clear();
+                            mosaicBrushPoints.Add(pt);
+                            window.Annotation.SetPreviewShape(new BlurShape(mosaicBrushPoints, window.SelectedBlurBrushSize, window.SelectedBlurMode, window.SelectedBlurUiLevel));
+                        }
                     }
                     else if (activeAnnotationTool == AnnotationTool.Spotlight)
                     {
@@ -5600,6 +5677,13 @@ public sealed class CaptureSession
                         window.SyncBlurToolState(selectedBlur.Mode, nextLevel);
                         if (AppLogger.DetailedLoggingEnabled) AppLogger.Debug("CaptureSession.BlurWheel: 调整图层强度，id=" + selectedBlur.Id + ", level=" + nextLevel + ", mode=" + selectedBlur.Mode);
                     }
+                }
+                else if (window.SelectedBlurGestureMode == BlurGestureMode.Brush)
+                {
+                    int brushDelta = e.Delta.Y > 0 ? 4 : -4;
+                    int nextSize = Math.Clamp(window.SelectedBlurBrushSize + brushDelta, 8, 120);
+                    window.BlurControl.BlurBrushSizeSlider.Value = nextSize;
+                    UpdateBrushPointerFootprint();
                 }
                 else
                 {
@@ -6207,7 +6291,7 @@ public sealed class CaptureSession
             BlurShape? selected = GetSelectedBlurShape();
             if (selected == null) return;
             captureHistory.CommitSnapshot();
-            ReplaceSelectedBlurShape(new BlurShape(selected.Rect, window.SelectedBlurMode, window.SelectedBlurUiLevel, selected.Id));
+            ReplaceSelectedBlurShape(selected.WithMode(window.SelectedBlurMode).WithUiLevel(window.SelectedBlurUiLevel));
         };
         window.SpotlightRequested += (_, _) => SetAnnotationTool(AnnotationTool.Spotlight);
         window.SpotlightSettingsChanged += (_, _) =>
@@ -8061,7 +8145,7 @@ public sealed class CaptureSession
         }
         else
         {
-            ApplyScaledBlurShape(bitmap, local, shape);
+            ApplyScaledBlurShape(bitmap, local, selectedScreenRect, shape);
         }
     }
 
@@ -8106,13 +8190,68 @@ public sealed class CaptureSession
         target.InterpolationMode = InterpolationMode.NearestNeighbor;
         target.SmoothingMode = SmoothingMode.None;
         target.PixelOffsetMode = PixelOffsetMode.Half;
-        target.SetClip(local, CombineMode.Replace);
+        if (shape.IsBrushStroke)
+        {
+            using GraphicsPath? strokePath = BuildBlurStrokeGdiPath(shape, selectedScreenRect);
+            if (strokePath == null) return;
+            target.SetClip(local, CombineMode.Replace);
+            target.SetClip(strokePath, CombineMode.Intersect);
+        }
+        else
+        {
+            target.SetClip(local, CombineMode.Replace);
+        }
         target.DrawImage(down, dest, new Rectangle(0, 0, cellsX, cellsY), GraphicsUnit.Pixel);
     }
 
-    private static void ApplyScaledBlurShape(Bitmap bitmap, Rectangle local, BlurShape shape)
+    private static void ApplyScaledBlurShape(Bitmap bitmap, Rectangle local, Rectangle selectedScreenRect, BlurShape shape)
     {
-        GaussianBlurHelper.ApplyGaussianBlur(bitmap, local, shape.Intensity);
+        if (!shape.IsBrushStroke)
+        {
+            GaussianBlurHelper.ApplyGaussianBlur(bitmap, local, shape.Intensity);
+            return;
+        }
+        // 画笔模糊：先在带 padding 的临时小图上做完整高斯模糊，再按画笔轮廓裁切回贴
+        int pad = Math.Clamp((int)Math.Ceiling(shape.Intensity * 2.0), 8, 28);
+        Rectangle padded = Rectangle.Inflate(local, pad, pad);
+        padded.Intersect(new Rectangle(0, 0, bitmap.Width, bitmap.Height));
+        if (padded.Width <= 0 || padded.Height <= 0) return;
+
+        using Bitmap blurred = bitmap.Clone(padded, PixelFormat.Format32bppArgb);
+        GaussianBlurHelper.ApplyGaussianBlur(blurred, new Rectangle(0, 0, blurred.Width, blurred.Height), shape.Intensity);
+
+        using GraphicsPath? strokePath = BuildBlurStrokeGdiPath(shape, selectedScreenRect);
+        if (strokePath == null) return;
+        using Graphics target = Graphics.FromImage(bitmap);
+        target.SetClip(local, CombineMode.Replace);
+        target.SetClip(strokePath, CombineMode.Intersect);
+        target.DrawImage(blurred, padded, new Rectangle(0, 0, padded.Width, padded.Height), GraphicsUnit.Pixel);
+    }
+
+    private static GraphicsPath? BuildBlurStrokeGdiPath(BlurShape shape, Rectangle originRect)
+    {
+        var pts = shape.StrokePoints;
+        if (pts == null || pts.Length == 0) return null;
+        float diam = Math.Max(2f, shape.StrokeDiameter);
+        var path = new GraphicsPath();
+        if (pts.Length == 1)
+        {
+            float r = diam * 0.5f;
+            path.AddEllipse(pts[0].X - originRect.X - r, pts[0].Y - originRect.Y - r, diam, diam);
+            return path;
+        }
+        var localPts = new PointF[pts.Length];
+        for (int i = 0; i < pts.Length; i++)
+            localPts[i] = new PointF(pts[i].X - originRect.X, pts[i].Y - originRect.Y);
+        path.AddLines(localPts);
+        using var pen = new Pen(Color.Black, diam)
+        {
+            StartCap = LineCap.Round,
+            EndCap = LineCap.Round,
+            LineJoin = LineJoin.Round,
+        };
+        path.Widen(pen);
+        return path;
     }
 
     internal static unsafe void ApplyInpaintShape(Bitmap bitmap, Rectangle selectedScreenRect, InpaintShape shape)

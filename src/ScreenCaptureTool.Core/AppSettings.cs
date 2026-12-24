@@ -482,6 +482,10 @@ namespace ScreenCaptureTool.Core
         public string BlurMode = "Blur";
         /// <summary>模糊/马赛克强度 UI 等级 1-30（默认 10）。</summary>
         public int BlurUiLevel = 10;
+        /// <summary>模糊/马赛克手势模式：Rectangle（默认）/ Brush。</summary>
+        public string BlurGestureMode = "Rectangle";
+        /// <summary>模糊/马赛克画笔粗细 8-120（默认 28）。</summary>
+        public int BlurBrushSize = 28;
         /// <summary>「消除」工具手势模式：Brush / Rectangle（独立于翻译修复设置）。</summary>
         public string EraseGestureMode = "Brush";
         /// <summary>「消除」工具画笔粗细 8-120（默认 28）。</summary>
@@ -1291,6 +1295,8 @@ namespace ScreenCaptureTool.Core
             lines.Add("ShapeFillOpacity=" + ShapeFillOpacity.ToString(System.Globalization.CultureInfo.InvariantCulture));
             lines.Add("BlurMode=" + (BlurMode ?? "Blur"));
             lines.Add("BlurUiLevel=" + BlurUiLevel.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            lines.Add("BlurGestureMode=" + NormalizeBlurGestureMode(BlurGestureMode));
+            lines.Add("BlurBrushSize=" + Math.Clamp(BlurBrushSize, 8, 120).ToString(System.Globalization.CultureInfo.InvariantCulture));
             lines.Add("EraseGestureMode=" + NormalizeEraseGestureMode(EraseGestureMode));
             lines.Add("EraseBrushSize=" + Math.Clamp(EraseBrushSize, 8, 120).ToString(System.Globalization.CultureInfo.InvariantCulture));
             lines.Add("EraseEdgeSoftness=" + Math.Clamp(EraseEdgeSoftness, 0, 100).ToString(System.Globalization.CultureInfo.InvariantCulture));
@@ -1556,6 +1562,8 @@ namespace ScreenCaptureTool.Core
             ShapeFillOpacity = other.ShapeFillOpacity;
             BlurMode = other.BlurMode;
             BlurUiLevel = other.BlurUiLevel;
+            BlurGestureMode = NormalizeBlurGestureMode(other.BlurGestureMode);
+            BlurBrushSize = Math.Clamp(other.BlurBrushSize, 8, 120);
             EraseGestureMode = NormalizeEraseGestureMode(other.EraseGestureMode);
             EraseBrushSize = Math.Clamp(other.EraseBrushSize, 8, 120);
             EraseEdgeSoftness = Math.Clamp(other.EraseEdgeSoftness, 0, 100);
@@ -2128,6 +2136,11 @@ namespace ScreenCaptureTool.Core
             {
                 int v; if (int.TryParse(value, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out v)) BlurUiLevel = v;
             }
+            else if (string.Equals(key, "BlurGestureMode", StringComparison.OrdinalIgnoreCase)) BlurGestureMode = NormalizeBlurGestureMode(value);
+            else if (string.Equals(key, "BlurBrushSize", StringComparison.OrdinalIgnoreCase))
+            {
+                int v; if (int.TryParse(value, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out v)) BlurBrushSize = Math.Clamp(v, 8, 120);
+            }
             else if (string.Equals(key, "EraseGestureMode", StringComparison.OrdinalIgnoreCase)) EraseGestureMode = NormalizeEraseGestureMode(value);
             else if (string.Equals(key, "EraseBrushSize", StringComparison.OrdinalIgnoreCase))
             {
@@ -2686,6 +2699,16 @@ namespace ScreenCaptureTool.Core
             "Ultra" => Translation.InpaintQuality.Ultra,
             _ => Translation.InpaintQuality.Standard,
         };
+
+        /// <summary>规范化模糊/马赛克手势模式字符串（默认 Rectangle）。</summary>
+        public static string NormalizeBlurGestureMode(string value) =>
+            string.Equals(value?.Trim(), "Brush", StringComparison.OrdinalIgnoreCase) ? "Brush" : "Rectangle";
+
+        /// <summary>解析模糊/马赛克手势模式枚举。</summary>
+        public static Capture.Annotations.BlurGestureMode ParseBlurGestureMode(string value) =>
+            NormalizeBlurGestureMode(value) == "Brush"
+                ? Capture.Annotations.BlurGestureMode.Brush
+                : Capture.Annotations.BlurGestureMode.Rectangle;
 
         /// <summary>规范化「消除」工具的手势模式字符串。</summary>
         public static string NormalizeEraseGestureMode(string value) =>

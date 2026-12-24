@@ -119,7 +119,7 @@ public static class AnnotationHitTest
                 // 聚光灯没有手柄档（2026-09-18 四角圆角手柄退役）：只剩 8 向缩放与本体拖动。
                 return ResizeOrMove(spotlight.Rect, pt, tol, move);
             case BlurShape blur:
-                return ResizeOrMove(blur.Rect, pt, tol, move);
+                return blur.IsBrushStroke ? move : ResizeOrMove(blur.Rect, pt, tol, move);
             case RectangleShape rectangle:
                 // 矩形图元同样没有手柄档（2026-09-18 同日跟聚光灯一起摘）：圆角改走元素上方浮条，
                 // 画布上只剩 8 向缩放与本体拖动。椭圆档本来就没有圆角概念，两者现在完全同一条路。
@@ -144,15 +144,43 @@ public static class AnnotationHitTest
         return dir == HandleDirection.None ? move : AnnotationEditTarget.Resize(dir);
     }
 
-    /// <summary>模糊/马赛克：矩形体内命中即算，取最上层（后画的胜出）。</summary>
+    /// <summary>模糊/马赛克：矩形体内命中；画笔轨迹按折线距离命中，取最上层（后画的胜出）。</summary>
     public static BlurShape? FindBlurShapeAt(AnnotationDocument doc, PointF pt)
     {
         for (int i = doc.Shapes.Count - 1; i >= 0; i--)
         {
             if (doc.Shapes[i] is BlurShape blur && Contains(blur.Rect, pt)
+                && (!blur.IsBrushStroke || HitTestBlurPolyline(blur.StrokePoints!, blur.StrokeDiameter, pt))
                 && !IsErasedAt(doc, blur.Id, pt)) return blur;
         }
         return null;
+    }
+
+    private static bool HitTestBlurPolyline(PointF[] points, float diameter, PointF pt)
+    {
+        float thresh = diameter * 0.5f + 4f;
+        float threshSq = thresh * thresh;
+        if (points.Length == 1)
+        {
+            float dx = pt.X - points[0].X;
+            float dy = pt.Y - points[0].Y;
+            return dx * dx + dy * dy <= threshSq;
+        }
+        for (int i = 1; i < points.Length; i++)
+        {
+            PointF a = points[i - 1];
+            PointF b = points[i];
+            float abx = b.X - a.X, aby = b.Y - a.Y;
+            float lenSq = abx * abx + aby * aby;
+            float t = lenSq > 1e-4f
+                ? Math.Clamp(((pt.X - a.X) * abx + (pt.Y - a.Y) * aby) / lenSq, 0f, 1f)
+                : 0f;
+            float px = a.X + t * abx;
+            float py = a.Y + t * aby;
+            float dx = pt.X - px, dy = pt.Y - py;
+            if (dx * dx + dy * dy <= threshSq) return true;
+        }
+        return false;
     }
 
     /// <summary>聚光灯：矩形体内命中即算，取最上层。</summary>

@@ -2473,6 +2473,11 @@ public partial class SettingsWindow : Window
         OpenUrl("https://ai.youdao.com/");
     }
 
+    private void OnOpenDepsReleasePageClick(object? sender, RoutedEventArgs e)
+    {
+        OpenUrl(ReleaseChannel.GitHubRuntimeDepsPage);
+    }
+
     // -------------------- 密码可见性切换 --------------------
 
     /// <summary>

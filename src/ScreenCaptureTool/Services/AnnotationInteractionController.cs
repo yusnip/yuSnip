@@ -33,7 +33,9 @@ internal sealed record AnnotationGestureSettings(
     float EraserDiameter,
     // 宿主当前显示倍率（截图侧恒为 1）：内容像素→屏幕像素的换算比，只用于归一画笔速度，不参与任何几何
     float VelocityScale,
-    EraserGestureMode EraserMode = EraserGestureMode.Rectangle)
+    EraserGestureMode EraserMode = EraserGestureMode.Rectangle,
+    BlurGestureMode BlurGestureMode = BlurGestureMode.Rectangle,
+    float BlurBrushSize = 28f)
 {
     /// <summary>参数条已经不在时起笔的兜底档（画板与参数条同生共死，正常路径走不到这里）。
     /// 三个宿主共用这一份，免得各自内联一遍 18 个实参、日后改一档就漏两处。</summary>
@@ -52,6 +54,7 @@ internal sealed class AnnotationInteractionController
 {
     private readonly IAnnotationHost _host;
     private readonly List<StrokePoint> _samples = new();
+    private readonly List<PointF> _blurStrokePoints = new();
     private readonly BrushInputSmoother _smoother = new();
     private AnnotationGestureSettings? _settings;
     private ToolMode _tool;
@@ -116,6 +119,9 @@ internal sealed class AnnotationInteractionController
         _smoother.Reset();
         _samples.Clear();
         _samples.Add(new StrokePoint(_start.X, _start.Y, StrokeTimeMs()));
+        _blurStrokePoints.Clear();
+        if (_tool == ToolMode.Blur && settings.BlurGestureMode == BlurGestureMode.Brush)
+            _blurStrokePoints.Add(_start);
         if (_tool == ToolMode.Eraser)
         {
             _activeErasure = new ErasureShape(
@@ -189,6 +195,22 @@ internal sealed class AnnotationInteractionController
             AppendBrushSample(raw);
             return;
         }
+        if (_tool == ToolMode.Blur && _settings?.BlurGestureMode == BlurGestureMode.Brush)
+        {
+            if (_blurStrokePoints.Count == 0)
+            {
+                _blurStrokePoints.Add(raw);
+            }
+            else
+            {
+                PointF last = _blurStrokePoints[^1];
+                float dx = raw.X - last.X, dy = raw.Y - last.Y;
+                if (dx * dx + dy * dy >= 4f) _blurStrokePoints.Add(raw);
+            }
+            _end = raw;
+            UpdatePreview();
+            return;
+        }
         if (raw == _end) return;
         _end = raw;
         UpdatePreview();
@@ -256,7 +278,8 @@ internal sealed class AnnotationInteractionController
         // 与截图默认拖动阈值一样，面工具不能提交退化矩形；点画笔和序号允许单击。
         // 这里拿未量化的 _start/_end 判阈值即为等价：锁方向只转不伸长（两点距离不变），
         // 锁 1:1 取短边（两边同缩到 min，"|dx|且|dy| ≥ 阈值"这条判据原样成立）。
-        bool valid = shape != null && (_tool is ToolMode.Brush or ToolMode.Counter
+        bool isBlurBrush = _tool == ToolMode.Blur && _settings?.BlurGestureMode == BlurGestureMode.Brush;
+        bool valid = shape != null && (_tool is ToolMode.Brush or ToolMode.Counter || isBlurBrush
             || (_tool == ToolMode.Arrow
                 ? Math.Sqrt(Math.Pow(_end.X - _start.X, 2) + Math.Pow(_end.Y - _start.Y, 2)) >= CaptureSession.DragThresholdPx
                 : Math.Abs(_end.X - _start.X) >= CaptureSession.DragThresholdPx && Math.Abs(_end.Y - _start.Y) >= CaptureSession.DragThresholdPx));
@@ -287,6 +310,7 @@ internal sealed class AnnotationInteractionController
         _host.SetEraserRectanglePreview(null);
         _settings = null;
         _samples.Clear();
+        _blurStrokePoints.Clear();
         Preview = null;
         _host.InvalidateAnnotationPreview();
     }
@@ -347,7 +371,9 @@ internal sealed class AnnotationInteractionController
                 settings.ArrowStyle, settings.ArrowScale),
             ToolMode.Rect => CreateShape(rect, settings.Color, settings.Thickness,
                 settings.ShapeKind, settings.ShapeLineStyle, settings.CornerRadius, settings.ShapeFillOpacity),
-            ToolMode.Blur => CreateBlur(rect, settings.BlurMode, settings.BlurLevel),
+            ToolMode.Blur => settings.BlurGestureMode == BlurGestureMode.Brush && _blurStrokePoints.Count > 0
+                ? new BlurShape(_blurStrokePoints, settings.BlurBrushSize, settings.BlurMode, settings.BlurLevel)
+                : CreateBlur(rect, settings.BlurMode, settings.BlurLevel),
             ToolMode.Spotlight => CreateSpotlight(rect, settings.Darkness, settings.SpotlightKind,
                 settings.Color, settings.SpotlightThickness, settings.CornerRadius),
             ToolMode.Counter => settings.Counter.NewShape(_start,
