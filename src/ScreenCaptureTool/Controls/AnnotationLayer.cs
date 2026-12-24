@@ -1511,7 +1511,22 @@ public sealed class AnnotationLayer : Control
         if (pts == null || pts.Length == 0) return null;
 
         double diamDip = Math.Max(2.0, shape.StrokeDiameter * ScreenToDipScale);
-        if (pts.Length == 1)
+        bool isZeroLength = pts.Length == 1;
+        if (!isZeroLength)
+        {
+            isZeroLength = true;
+            for (int i = 1; i < pts.Length; i++)
+            {
+                float dx = pts[i].X - pts[0].X;
+                float dy = pts[i].Y - pts[0].Y;
+                if (dx * dx + dy * dy > 0.25f)
+                {
+                    isZeroLength = false;
+                    break;
+                }
+            }
+        }
+        if (isZeroLength)
         {
             Point center = ToDip(pts[0]);
             double r = diamDip * 0.5;
@@ -1536,10 +1551,14 @@ public sealed class AnnotationLayer : Control
         };
         using var widened = new SKPath();
         if (!paint.GetFillPath(src, widened)) return null;
+        widened.FillType = SKPathFillType.Winding;
+        using SKPath? simplified = widened.Simplify();
+        SKPath outline = simplified ?? widened;
 
         var geo = new StreamGeometry();
         using var ctx = geo.Open();
-        using var iter = widened.CreateRawIterator();
+        ctx.SetFillRule(FillRule.NonZero);
+        using var iter = outline.CreateRawIterator();
         var buf = new SKPoint[4];
         bool figureOpen = false;
         while (true)
@@ -1559,7 +1578,9 @@ public sealed class AnnotationLayer : Control
                     ctx.QuadraticBezierTo(new Point(buf[1].X, buf[1].Y), new Point(buf[2].X, buf[2].Y));
                     break;
                 case SKPathVerb.Conic:
-                    ctx.QuadraticBezierTo(new Point(buf[1].X, buf[1].Y), new Point(buf[2].X, buf[2].Y));
+                    SKPoint[] quads = SKPath.ConvertConicToQuads(buf[0], buf[1], buf[2], iter.ConicWeight(), 1);
+                    for (int i = 1; i + 1 < quads.Length; i += 2)
+                        ctx.QuadraticBezierTo(new Point(quads[i].X, quads[i].Y), new Point(quads[i + 1].X, quads[i + 1].Y));
                     break;
                 case SKPathVerb.Cubic:
                     ctx.CubicBezierTo(new Point(buf[1].X, buf[1].Y), new Point(buf[2].X, buf[2].Y), new Point(buf[3].X, buf[3].Y));

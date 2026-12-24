@@ -25,6 +25,7 @@ using ScreenCaptureTool.LongScroll;
 using ScreenCaptureTool.Platform;
 using ScreenCaptureTool.Windows;
 using ScreenCaptureTool.Controls;
+using SkiaSharp;
 using System.Text;
 
 namespace ScreenCaptureTool.Services;
@@ -8185,22 +8186,35 @@ public sealed class CaptureSession
             g.DrawImage(source, new Rectangle(0, 0, cellsX, cellsY));
         }
 
+        if (shape.IsBrushStroke)
+        {
+            Rectangle patchRect = Rectangle.Intersect(local, bitmapRect);
+            if (patchRect.Width <= 0 || patchRect.Height <= 0) return;
+
+            using var mosaicPatch = new Bitmap(patchRect.Width, patchRect.Height, PixelFormat.Format32bppArgb);
+            using (Graphics pg = Graphics.FromImage(mosaicPatch))
+            {
+                pg.CompositingMode = CompositingMode.SourceCopy;
+                pg.CompositingQuality = CompositingQuality.HighSpeed;
+                pg.InterpolationMode = InterpolationMode.NearestNeighbor;
+                pg.PixelOffsetMode = PixelOffsetMode.Half;
+                pg.SmoothingMode = SmoothingMode.None;
+                pg.DrawImage(
+                    down,
+                    new Rectangle(dest.X - patchRect.X, dest.Y - patchRect.Y, dest.Width, dest.Height),
+                    new Rectangle(0, 0, cellsX, cellsY),
+                    GraphicsUnit.Pixel);
+            }
+            CompositeMaskedEffect(bitmap, mosaicPatch, patchRect, patchRect, shape, selectedScreenRect);
+            return;
+        }
+
         using Graphics target = Graphics.FromImage(bitmap);
         target.CompositingQuality = CompositingQuality.HighSpeed;
         target.InterpolationMode = InterpolationMode.NearestNeighbor;
         target.SmoothingMode = SmoothingMode.None;
         target.PixelOffsetMode = PixelOffsetMode.Half;
-        if (shape.IsBrushStroke)
-        {
-            using GraphicsPath? strokePath = BuildBlurStrokeGdiPath(shape, selectedScreenRect);
-            if (strokePath == null) return;
-            target.SetClip(local, CombineMode.Replace);
-            target.SetClip(strokePath, CombineMode.Intersect);
-        }
-        else
-        {
-            target.SetClip(local, CombineMode.Replace);
-        }
+        target.SetClip(local, CombineMode.Replace);
         target.DrawImage(down, dest, new Rectangle(0, 0, cellsX, cellsY), GraphicsUnit.Pixel);
     }
 
@@ -8211,7 +8225,7 @@ public sealed class CaptureSession
             GaussianBlurHelper.ApplyGaussianBlur(bitmap, local, shape.Intensity);
             return;
         }
-        // 画笔模糊：先在带 padding 的临时小图上做完整高斯模糊，再按画笔轮廓裁切回贴
+        // 画笔模糊：先在带 padding 的临时小图上做完整高斯模糊，再按 Skia Alpha8 画笔蒙版混合回贴
         int pad = Math.Clamp((int)Math.Ceiling(shape.Intensity * 2.0), 8, 28);
         Rectangle padded = Rectangle.Inflate(local, pad, pad);
         padded.Intersect(new Rectangle(0, 0, bitmap.Width, bitmap.Height));
@@ -8219,39 +8233,117 @@ public sealed class CaptureSession
 
         using Bitmap blurred = bitmap.Clone(padded, PixelFormat.Format32bppArgb);
         GaussianBlurHelper.ApplyGaussianBlur(blurred, new Rectangle(0, 0, blurred.Width, blurred.Height), shape.Intensity);
-
-        using GraphicsPath? strokePath = BuildBlurStrokeGdiPath(shape, selectedScreenRect);
-        if (strokePath == null) return;
-        using Graphics target = Graphics.FromImage(bitmap);
-        target.SetClip(local, CombineMode.Replace);
-        target.SetClip(strokePath, CombineMode.Intersect);
-        target.DrawImage(blurred, padded, new Rectangle(0, 0, padded.Width, padded.Height), GraphicsUnit.Pixel);
+        CompositeMaskedEffect(bitmap, blurred, padded, local, shape, selectedScreenRect);
     }
 
-    private static GraphicsPath? BuildBlurStrokeGdiPath(BlurShape shape, Rectangle originRect)
+    internal static unsafe void CompositeMaskedEffect(
+        Bitmap dstBitmap,
+        Bitmap effectBitmap,
+        Rectangle effectRectInDst,
+        Rectangle clipLocal,
+        BlurShape shape,
+        Rectangle selectedScreenRect)
     {
         var pts = shape.StrokePoints;
-        if (pts == null || pts.Length == 0) return null;
-        float diam = Math.Max(2f, shape.StrokeDiameter);
-        var path = new GraphicsPath();
-        if (pts.Length == 1)
+        if (pts == null || pts.Length == 0) return;
+
+        Rectangle clip = Rectangle.Intersect(clipLocal, new Rectangle(0, 0, dstBitmap.Width, dstBitmap.Height));
+        clip.Intersect(effectRectInDst);
+        if (clip.Width <= 0 || clip.Height <= 0) return;
+
+        using var maskBitmap = new SKBitmap(clip.Width, clip.Height, SKColorType.Alpha8, SKAlphaType.Premul);
+        using (var canvas = new SKCanvas(maskBitmap))
         {
-            float r = diam * 0.5f;
-            path.AddEllipse(pts[0].X - originRect.X - r, pts[0].Y - originRect.Y - r, diam, diam);
-            return path;
+            canvas.Clear(SKColors.Transparent);
+            float diam = Math.Max(2f, shape.StrokeDiameter);
+            float ox = selectedScreenRect.X + clip.X;
+            float oy = selectedScreenRect.Y + clip.Y;
+            bool isZeroLength = pts.Length == 1;
+            if (!isZeroLength)
+            {
+                isZeroLength = true;
+                for (int i = 1; i < pts.Length; i++)
+                {
+                    float dx = pts[i].X - pts[0].X;
+                    float dy = pts[i].Y - pts[0].Y;
+                    if (dx * dx + dy * dy > 0.25f)
+                    {
+                        isZeroLength = false;
+                        break;
+                    }
+                }
+            }
+            if (isZeroLength)
+            {
+                using var fillPaint = new SKPaint
+                {
+                    Style = SKPaintStyle.Fill,
+                    Color = SKColors.White,
+                    IsAntialias = true,
+                };
+                canvas.DrawCircle(pts[0].X - ox, pts[0].Y - oy, diam * 0.5f, fillPaint);
+            }
+            else
+            {
+                using var path = new SKPath();
+                path.MoveTo(pts[0].X - ox, pts[0].Y - oy);
+                for (int i = 1; i < pts.Length; i++)
+                    path.LineTo(pts[i].X - ox, pts[i].Y - oy);
+                using var strokePaint = new SKPaint
+                {
+                    Style = SKPaintStyle.Stroke,
+                    StrokeWidth = diam,
+                    StrokeCap = SKStrokeCap.Round,
+                    StrokeJoin = SKStrokeJoin.Round,
+                    Color = SKColors.White,
+                    IsAntialias = true,
+                };
+                canvas.DrawPath(path, strokePaint);
+            }
         }
-        var localPts = new PointF[pts.Length];
-        for (int i = 0; i < pts.Length; i++)
-            localPts[i] = new PointF(pts[i].X - originRect.X, pts[i].Y - originRect.Y);
-        path.AddLines(localPts);
-        using var pen = new Pen(Color.Black, diam)
+
+        Rectangle srcRect = new Rectangle(clip.X - effectRectInDst.X, clip.Y - effectRectInDst.Y, clip.Width, clip.Height);
+        var dstData = dstBitmap.LockBits(clip, ImageLockMode.ReadWrite, PixelFormat.Format32bppArgb);
+        var srcData = effectBitmap.LockBits(srcRect, ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+        try
         {
-            StartCap = LineCap.Round,
-            EndCap = LineCap.Round,
-            LineJoin = LineJoin.Round,
-        };
-        path.Widen(pen);
-        return path;
+            byte* dstBase = (byte*)dstData.Scan0;
+            byte* srcBase = (byte*)srcData.Scan0;
+            byte* maskBase = (byte*)maskBitmap.GetPixels();
+            int maskStride = maskBitmap.RowBytes;
+            for (int y = 0; y < clip.Height; y++)
+            {
+                byte* dstRow = dstBase + (long)y * dstData.Stride;
+                byte* srcRow = srcBase + (long)y * srcData.Stride;
+                byte* maskRow = maskBase + (long)y * maskStride;
+                for (int x = 0; x < clip.Width; x++)
+                {
+                    byte a = maskRow[x];
+                    if (a == 0) continue;
+                    int p = x * 4;
+                    if (a == 255)
+                    {
+                        dstRow[p + 0] = srcRow[p + 0];
+                        dstRow[p + 1] = srcRow[p + 1];
+                        dstRow[p + 2] = srcRow[p + 2];
+                        dstRow[p + 3] = srcRow[p + 3];
+                    }
+                    else
+                    {
+                        int inv = 255 - a;
+                        dstRow[p + 0] = (byte)((srcRow[p + 0] * a + dstRow[p + 0] * inv + 127) / 255);
+                        dstRow[p + 1] = (byte)((srcRow[p + 1] * a + dstRow[p + 1] * inv + 127) / 255);
+                        dstRow[p + 2] = (byte)((srcRow[p + 2] * a + dstRow[p + 2] * inv + 127) / 255);
+                        dstRow[p + 3] = (byte)((srcRow[p + 3] * a + dstRow[p + 3] * inv + 127) / 255);
+                    }
+                }
+            }
+        }
+        finally
+        {
+            effectBitmap.UnlockBits(srcData);
+            dstBitmap.UnlockBits(dstData);
+        }
     }
 
     internal static unsafe void ApplyInpaintShape(Bitmap bitmap, Rectangle selectedScreenRect, InpaintShape shape)
