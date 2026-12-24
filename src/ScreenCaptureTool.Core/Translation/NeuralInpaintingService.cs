@@ -249,20 +249,21 @@ public sealed class NeuralInpaintingService : IDisposable
                 }
             }
 
-            // 4. Stage C：按档位执行边界/空间校色与局部颗粒质感还原（纯色/平滑快路径已处理区域跳过）
+            // 4. Stage C：按档位执行空间校色、真实背景纹理移植（仅精修）与颗粒质感还原
             Mat finalWork;
-            if (!hasLama)
+            if (quality == InpaintQuality.Standard)
             {
-                finalWork = workResult.Clone();
-            }
-            else if (quality == InpaintQuality.Standard)
-            {
-                finalWork = ApplyBoundaryColorMatch(origWorkBgr, workResult, lamaMask, workMask, 0.85f, 14f);
+                finalWork = hasLama
+                    ? ApplySpatialBoundaryColorMatchFast(origWorkBgr, workResult, lamaMask, workMask, 32.0 * workScale, 14f)
+                    : workResult.Clone();
             }
             else if (quality == InpaintQuality.Ultra)
             {
-                using var spatial = ApplySpatialBoundaryColorMatchFast(origWorkBgr, workResult, lamaMask, workMask, 40.0 * workScale, 18f);
-                finalWork = ApplyLocalGrainTransferFast(origWorkBgr, spatial, lamaMask, workMask);
+                using var stageCBase = hasLama
+                    ? ApplySpatialBoundaryColorMatchFast(origWorkBgr, workResult, lamaMask, workMask, 40.0 * workScale, 16f)
+                    : workResult.Clone();
+                using var textured = ApplyRealTextureTransferFast(origWorkBgr, stageCBase, workMask, workMask);
+                finalWork = ApplyLocalGrainTransferFast(origWorkBgr, textured, workMask, workMask);
             }
             else
             {
@@ -386,7 +387,13 @@ public sealed class NeuralInpaintingService : IDisposable
         using SKBitmap repaired = InpaintToSkBitmap(compositedRoi, roiMask, new[] { clippedMaskBox }, quality, ct);
         ct.ThrowIfCancellationRequested();
 
-        var patchInRoi = Rectangle.Intersect(Rectangle.Inflate(clippedMaskBox, 4, 4), roiBounds);
+        int pad = quality switch
+        {
+            InpaintQuality.Fast => 4,
+            InpaintQuality.Ultra => 8,
+            _ => 6,
+        };
+        var patchInRoi = Rectangle.Intersect(Rectangle.Inflate(clippedMaskBox, pad, pad), roiBounds);
         int pw = patchInRoi.Width;
         int ph = patchInRoi.Height;
 
@@ -402,11 +409,23 @@ public sealed class NeuralInpaintingService : IDisposable
                 dstRow[x] = roiMask[srcRow + x];
         }
 
+        int fthK = quality switch
+        {
+            InpaintQuality.Fast => 3,
+            InpaintQuality.Ultra => 7,
+            _ => 5,
+        };
+        double fthSigma = quality switch
+        {
+            InpaintQuality.Fast => 1.0,
+            InpaintQuality.Ultra => 2.0,
+            _ => 1.4,
+        };
         using var dilateKernel = Cv2.GetStructuringElement(MorphShapes.Ellipse, new OpenCvSharp.Size(3, 3));
         using var dilated = new Mat();
         Cv2.Dilate(subMask, dilated, dilateKernel);
         using var feather = new Mat();
-        Cv2.GaussianBlur(dilated, feather, new OpenCvSharp.Size(3, 3), 1.0);
+        Cv2.GaussianBlur(dilated, feather, new OpenCvSharp.Size(fthK, fthK), fthSigma);
 
         byte[] patchBgra = new byte[pw * ph * 4];
         byte* skBase = (byte*)repaired.GetPixels();
@@ -670,10 +689,10 @@ public sealed class NeuralInpaintingService : IDisposable
         byte* pDst = (byte*)dstBgr.DataPointer;
         int dStep = (int)dstBgr.Step();
 
-        var pts = new List<(int x, int y, byte b, byte g, byte r)>(256);
+        var pts = new List<(int x, int y, byte b, byte g, byte r)>(512);
         int maskCount = 0;
 
-        void SampleMargin(int pad, out int sx0, out int sy0, out int sx1, out int sy1)
+        void SampleRing(int pad, int kernelSize, out int sx0, out int sy0, out int sx1, out int sy1)
         {
             pts.Clear();
             maskCount = 0;
@@ -681,28 +700,57 @@ public sealed class NeuralInpaintingService : IDisposable
             sy0 = Math.Max(0, box.Top - pad);
             sx1 = Math.Min(w, box.Right + pad);
             sy1 = Math.Min(h, box.Bottom + pad);
-            for (int y = sy0; y < sy1; y++)
+            int rw = sx1 - sx0;
+            int rh = sy1 - sy0;
+
+            using var localMask = new Mat(rh, rw, MatType.CV_8UC1, Scalar.Black);
+            byte* pLoc = (byte*)localMask.DataPointer;
+            int locStep = (int)localMask.Step();
+            for (int y = 0; y < rh; y++)
             {
-                for (int x = sx0; x < sx1; x++)
+                int gy = sy0 + y;
+                byte* mRow = pMsk + (long)gy * mStep;
+                byte* lRow = pLoc + (long)y * locStep;
+                for (int x = 0; x < rw; x++)
                 {
-                    if (pMsk[y * mStep + x] != 0)
+                    int gx = sx0 + x;
+                    if (mRow[gx] != 0)
                     {
-                        maskCount++;
+                        lRow[x] = 255;
+                        if (gx >= box.Left && gx < box.Right && gy >= box.Top && gy < box.Bottom)
+                            maskCount++;
                     }
-                    else
+                }
+            }
+
+            using var kDil = Cv2.GetStructuringElement(MorphShapes.Ellipse, new OpenCvSharp.Size(kernelSize, kernelSize));
+            using var dilated = new Mat();
+            Cv2.Dilate(localMask, dilated, kDil);
+            byte* pDil = (byte*)dilated.DataPointer;
+            int dilStep = (int)dilated.Step();
+
+            for (int y = 0; y < rh; y++)
+            {
+                int gy = sy0 + y;
+                byte* mRow = pMsk + (long)gy * mStep;
+                byte* dRow = pDil + (long)y * dilStep;
+                byte* sRow = pSrc + (long)gy * sStep;
+                for (int x = 0; x < rw; x++)
+                {
+                    int gx = sx0 + x;
+                    if (dRow[x] != 0 && mRow[gx] == 0)
                     {
-                        int px = y * sStep + x * 3;
-                        pts.Add((x, y, pSrc[px + 0], pSrc[px + 1], pSrc[px + 2]));
+                        int px = gx * 3;
+                        pts.Add((gx, gy, sRow[px + 0], sRow[px + 1], sRow[px + 2]));
                     }
                 }
             }
         }
 
-        // 先按紧贴 1px 采样（避免细边框胶囊如 TORONTO 越界采到外部背景）；不足 40 像素再放宽至 3px
-        SampleMargin(1, out int x0, out int y0, out int x1, out int y1);
+        // 紧贴实际掩膜外环 3px 采样（避免采到远处物体）；不足 40 像素再放宽至 5px
+        SampleRing(3, 7, out int x0, out int y0, out int x1, out int y1);
         if (pts.Count < 40)
-            SampleMargin(3, out x0, out y0, out x1, out y1);
-
+            SampleRing(5, 11, out x0, out y0, out x1, out y1);
         if (pts.Count < 40 || maskCount == 0) return false;
 
         double mB = 0, mG = 0, mR = 0;
@@ -719,7 +767,7 @@ public sealed class NeuralInpaintingService : IDisposable
         float maxStd = MathF.Max(
             MathF.Sqrt((float)(vB / pts.Count)),
             MathF.Max(MathF.Sqrt((float)(vG / pts.Count)), MathF.Sqrt((float)(vR / pts.Count))));
-        if (maxStd > 7.5f) return false;
+        if (maxStd > 26.0f) return false;
 
         float cx = (x0 + x1) * 0.5f, cy = (y0 + y1) * 0.5f;
         float[] cA = new float[3], cB = new float[3], cD = new float[3];
@@ -747,6 +795,27 @@ public sealed class NeuralInpaintingService : IDisposable
                 else
                 { cA[ch] = 0f; cB[ch] = 0f; cD[ch] = (float)(sVal[ch] / n); }
             }
+
+            // 以 2D 线性平面残差及离群率双重判定，确保柔和渐变墙面直出、而跨物体/边界区域严格交给 LaMa
+            double resB = 0, resG = 0, resR = 0;
+            int outlierCount = 0;
+            foreach (var p in pts)
+            {
+                float dx = p.x - cx, dy = p.y - cy;
+                float eb = p.b - (cA[0] * dx + cB[0] * dy + cD[0]);
+                float eg = p.g - (cA[1] * dx + cB[1] * dy + cD[1]);
+                float er = p.r - (cA[2] * dx + cB[2] * dy + cD[2]);
+                resB += eb * eb;
+                resG += eg * eg;
+                resR += er * er;
+                float maxErr = MathF.Max(MathF.Abs(eb), MathF.Max(MathF.Abs(eg), MathF.Abs(er)));
+                if (maxErr > 14.0f) outlierCount++;
+            }
+            float planeMaxStd = MathF.Max(
+                MathF.Sqrt((float)(resB / n)),
+                MathF.Max(MathF.Sqrt((float)(resG / n)), MathF.Sqrt((float)(resR / n))));
+            if (planeMaxStd > 5.0f || (float)outlierCount / pts.Count > 0.03f)
+                return false;
         }
 
         for (int y = box.Top; y < box.Bottom; y++)
@@ -784,120 +853,60 @@ public sealed class NeuralInpaintingService : IDisposable
         return true;
     }
 
-    private static unsafe Mat ApplyBoundaryColorMatch(Mat origBgr, Mat repairedBgr, Mat targetMask, Mat excludeMask, float damping, float maxShift)
-    {
-        int w = origBgr.Cols, h = origBgr.Rows;
-        var adjusted = repairedBgr.Clone();
-        using var labels = new Mat();
-        using var stats = new Mat();
-        using var centroids = new Mat();
-        int numLabels = Cv2.ConnectedComponentsWithStats(targetMask, labels, stats, centroids, PixelConnectivity.Connectivity8);
-        if (numLabels <= 1) return adjusted;
-
-        using var kIn = Cv2.GetStructuringElement(MorphShapes.Ellipse, new OpenCvSharp.Size(5, 5));
-        using var kOut = Cv2.GetStructuringElement(MorphShapes.Ellipse, new OpenCvSharp.Size(7, 7));
-        byte* pOrig = (byte*)origBgr.DataPointer;
-        int oStep = (int)origBgr.Step();
-        byte* pRep = (byte*)repairedBgr.DataPointer;
-        int rStep = (int)repairedBgr.Step();
-        byte* pAdj = (byte*)adjusted.DataPointer;
-        int aStep = (int)adjusted.Step();
-        int* pLbl = (int*)labels.DataPointer;
-        int lStep = (int)(labels.Step() / sizeof(int));
-        byte* pExcl = (byte*)excludeMask.DataPointer;
-        int exStep = (int)excludeMask.Step();
-
-        for (int id = 1; id < numLabels; id++)
-        {
-            int bx = stats.At<int>(id, (int)ConnectedComponentsTypes.Left);
-            int by = stats.At<int>(id, (int)ConnectedComponentsTypes.Top);
-            int bw = stats.At<int>(id, (int)ConnectedComponentsTypes.Width);
-            int bh = stats.At<int>(id, (int)ConnectedComponentsTypes.Height);
-            int x0 = Math.Max(0, bx - 5), y0 = Math.Max(0, by - 5);
-            int x1 = Math.Min(w, bx + bw + 5), y1 = Math.Min(h, by + bh + 5);
-            int rw = x1 - x0, rh = y1 - y0;
-
-            using var comp = new Mat(rh, rw, MatType.CV_8UC1, Scalar.Black);
-            byte* pComp = (byte*)comp.DataPointer;
-            int cStep = (int)comp.Step();
-            for (int y = 0; y < rh; y++)
-                for (int x = 0; x < rw; x++)
-                    if (pLbl[(y0 + y) * lStep + (x0 + x)] == id) pComp[y * cStep + x] = 255;
-
-            using var eroded = new Mat();
-            Cv2.Erode(comp, eroded, kIn);
-            using var dilated = new Mat();
-            Cv2.Dilate(comp, dilated, kOut);
-            byte* pEro = (byte*)eroded.DataPointer;
-            int eStep = (int)eroded.Step();
-            byte* pDil = (byte*)dilated.DataPointer;
-            int dStep = (int)dilated.Step();
-
-            double sOB = 0, sOG = 0, sOR = 0; int cO = 0;
-            double sRB = 0, sRG = 0, sRR = 0; int cR = 0;
-            for (int y = 0; y < rh; y++)
-            {
-                int gy = y0 + y;
-                for (int x = 0; x < rw; x++)
-                {
-                    int gx = x0 + x;
-                    byte cv = pComp[y * cStep + x];
-                    if (cv != 0 && pEro[y * eStep + x] == 0)
-                    {
-                        int px = gy * rStep + gx * 3;
-                        sRB += pRep[px]; sRG += pRep[px + 1]; sRR += pRep[px + 2]; cR++;
-                    }
-                    else if (cv == 0 && pDil[y * dStep + x] != 0 && pExcl[gy * exStep + gx] == 0)
-                    {
-                        int px = gy * oStep + gx * 3;
-                        sOB += pOrig[px]; sOG += pOrig[px + 1]; sOR += pOrig[px + 2]; cO++;
-                    }
-                }
-            }
-            if (cO < 6 || cR < 6) continue;
-            float dB = Math.Clamp((float)(sOB / cO - sRB / cR) * damping, -maxShift, maxShift);
-            float dG = Math.Clamp((float)(sOG / cO - sRG / cR) * damping, -maxShift, maxShift);
-            float dR = Math.Clamp((float)(sOR / cO - sRR / cR) * damping, -maxShift, maxShift);
-            for (int y = 0; y < rh; y++)
-            {
-                int gy = y0 + y;
-                for (int x = 0; x < rw; x++)
-                {
-                    if (pComp[y * cStep + x] == 0) continue;
-                    int px = gy * aStep + (x0 + x) * 3;
-                    pAdj[px + 0] = (byte)Math.Clamp(pAdj[px + 0] + dB, 0f, 255f);
-                    pAdj[px + 1] = (byte)Math.Clamp(pAdj[px + 1] + dG, 0f, 255f);
-                    pAdj[px + 2] = (byte)Math.Clamp(pAdj[px + 2] + dR, 0f, 255f);
-                }
-            }
-        }
-        return adjusted;
-    }
-
     private static unsafe Mat ApplySpatialBoundaryColorMatchFast(Mat origBgr, Mat repairedBgr, Mat targetMask, Mat excludeMask, double sigma, float maxShift)
     {
         int w = origBgr.Cols, h = origBgr.Rows;
         double safeSigma = Math.Max(4.0, sigma);
-        using var kOut = Cv2.GetStructuringElement(MorphShapes.Ellipse, new OpenCvSharp.Size(7, 7));
-        using var outerDil = new Mat();
-        Cv2.Dilate(targetMask, outerDil, kOut);
 
-        using var repBlur = new Mat();
-        Cv2.GaussianBlur(repairedBgr, repBlur, new OpenCvSharp.Size(5, 5), 1.5);
-
-        using var delta = new Mat(h, w, MatType.CV_32FC3, Scalar.All(0));
-        using var weight = new Mat(h, w, MatType.CV_32FC1, Scalar.All(0));
+        // 归一化卷积：先在掩膜外精确估计紧贴边界的原图色值，避免把未消除文字/背景均值混入色差
+        using var valid = new Mat(h, w, MatType.CV_32FC1, Scalar.All(0));
+        using var origMasked = new Mat(h, w, MatType.CV_32FC3, Scalar.All(0));
 
         byte* pM = (byte*)targetMask.DataPointer;
         int mS = (int)targetMask.Step();
         byte* pExcl = (byte*)excludeMask.DataPointer;
         int exS = (int)excludeMask.Step();
-        byte* pO = (byte*)outerDil.DataPointer;
-        int oDS = (int)outerDil.Step();
         byte* pOrig = (byte*)origBgr.DataPointer;
         int origS = (int)origBgr.Step();
-        byte* pRepB = (byte*)repBlur.DataPointer;
-        int repS = (int)repBlur.Step();
+        byte* pRep = (byte*)repairedBgr.DataPointer;
+        int repS = (int)repairedBgr.Step();
+        float* pVal = (float*)valid.DataPointer;
+        int valS = (int)(valid.Step() / sizeof(float));
+        float* pOm = (float*)origMasked.DataPointer;
+        int omS = (int)(origMasked.Step() / sizeof(float));
+
+        for (int y = 0; y < h; y++)
+        {
+            for (int x = 0; x < w; x++)
+            {
+                if (pExcl[y * exS + x] != 0) continue;
+                pVal[y * valS + x] = 1.0f;
+                int px = y * origS + x * 3;
+                int ox = y * omS + x * 3;
+                pOm[ox + 0] = pOrig[px + 0];
+                pOm[ox + 1] = pOrig[px + 1];
+                pOm[ox + 2] = pOrig[px + 2];
+            }
+        }
+
+        using var origNum = new Mat();
+        using var validDen = new Mat();
+        Cv2.GaussianBlur(origMasked, origNum, new OpenCvSharp.Size(0, 0), 2.0);
+        Cv2.GaussianBlur(valid, validDen, new OpenCvSharp.Size(0, 0), 2.0);
+
+        using var kIn = Cv2.GetStructuringElement(MorphShapes.Ellipse, new OpenCvSharp.Size(5, 5));
+        using var eroded = new Mat();
+        Cv2.Erode(targetMask, eroded, kIn);
+
+        using var delta = new Mat(h, w, MatType.CV_32FC3, Scalar.All(0));
+        using var weight = new Mat(h, w, MatType.CV_32FC1, Scalar.All(0));
+
+        byte* pEro = (byte*)eroded.DataPointer;
+        int eS = (int)eroded.Step();
+        float* pOn = (float*)origNum.DataPointer;
+        int onS = (int)(origNum.Step() / sizeof(float));
+        float* pVd = (float*)validDen.DataPointer;
+        int vdS = (int)(validDen.Step() / sizeof(float));
         float* pD = (float*)delta.DataPointer;
         int dS = (int)(delta.Step() / sizeof(float));
         float* pW = (float*)weight.DataPointer;
@@ -907,15 +916,18 @@ public sealed class NeuralInpaintingService : IDisposable
         {
             for (int x = 0; x < w; x++)
             {
-                if (pExcl[y * exS + x] == 0 && pO[y * oDS + x] != 0)
-                {
-                    int px = y * origS + x * 3;
-                    int rx = y * repS + x * 3;
-                    pD[y * dS + x * 3 + 0] = Math.Clamp(pOrig[px + 0] - pRepB[rx + 0], -maxShift, maxShift);
-                    pD[y * dS + x * 3 + 1] = Math.Clamp(pOrig[px + 1] - pRepB[rx + 1], -maxShift, maxShift);
-                    pD[y * dS + x * 3 + 2] = Math.Clamp(pOrig[px + 2] - pRepB[rx + 2], -maxShift, maxShift);
-                    pW[y * wS + x] = 1.0f;
-                }
+                if (pM[y * mS + x] == 0 || pEro[y * eS + x] != 0) continue;
+                float vd = pVd[y * vdS + x];
+                if (vd <= 0.12f) continue;
+
+                float invVd = 1.0f / vd;
+                int onx = y * onS + x * 3;
+                int rx = y * repS + x * 3;
+                int dx = y * dS + x * 3;
+                pD[dx + 0] = Math.Clamp(pOn[onx + 0] * invVd - pRep[rx + 0], -maxShift, maxShift);
+                pD[dx + 1] = Math.Clamp(pOn[onx + 1] * invVd - pRep[rx + 1], -maxShift, maxShift);
+                pD[dx + 2] = Math.Clamp(pOn[onx + 2] * invVd - pRep[rx + 2], -maxShift, maxShift);
+                pW[y * wS + x] = 1.0f;
             }
         }
 
@@ -1003,6 +1015,368 @@ public sealed class NeuralInpaintingService : IDisposable
             }
             return adjusted;
         }
+    }
+
+    /// <summary>
+    /// 仅精修档：从邻近无边缘、无掩膜的干净背景中提取多尺度真实肌理（原图 - 低频底色），
+    /// 按底色匹配度以 50% 重叠 Hann 窗平铺回 LaMa 大洞，避免回归模型抹平墙面/纸纹/布纹质感。
+    /// </summary>
+    private static unsafe Mat ApplyRealTextureTransferFast(Mat origBgr, Mat repairedBgr, Mat targetMask, Mat excludeMask)
+    {
+        int w = origBgr.Cols, h = origBgr.Rows;
+        var outBgr = repairedBgr.Clone();
+
+        using var labels = new Mat();
+        using var stats = new Mat();
+        using var centroids = new Mat();
+        int numLabels = Cv2.ConnectedComponentsWithStats(targetMask, labels, stats, centroids, PixelConnectivity.Connectivity8);
+        if (numLabels <= 1) return outBgr;
+
+        using var kExclDil = Cv2.GetStructuringElement(MorphShapes.Ellipse, new OpenCvSharp.Size(7, 7));
+        using var kEdgeDil = Cv2.GetStructuringElement(MorphShapes.Ellipse, new OpenCvSharp.Size(15, 15));
+
+        int* pLbl = (int*)labels.DataPointer;
+        int lStep = (int)(labels.Step() / sizeof(int));
+        byte* pExcl = (byte*)excludeMask.DataPointer;
+        int exStep = (int)excludeMask.Step();
+        byte* pOut = (byte*)outBgr.DataPointer;
+        int outStep = (int)outBgr.Step();
+
+        Span<int> topIdx = stackalloc int[8];
+        Span<float> topScore = stackalloc float[8];
+        var candidates = new List<(int sx, int sy, float b, float g, float r)>(256);
+
+        uint rngState = 0x9E3779B9u;
+        static uint NextRand(ref uint s)
+        {
+            s ^= s << 13;
+            s ^= s >> 17;
+            s ^= s << 5;
+            return s;
+        }
+
+        static float Luma(byte* p, int px) => 0.299f * p[px + 2] + 0.587f * p[px + 1] + 0.114f * p[px];
+        static float LumaF(float* p, int px) => 0.299f * p[px + 2] + 0.587f * p[px + 1] + 0.114f * p[px];
+
+        for (int id = 1; id < numLabels; id++)
+        {
+            int bx = stats.At<int>(id, (int)ConnectedComponentsTypes.Left);
+            int by = stats.At<int>(id, (int)ConnectedComponentsTypes.Top);
+            int bw = stats.At<int>(id, (int)ConnectedComponentsTypes.Width);
+            int bh = stats.At<int>(id, (int)ConnectedComponentsTypes.Height);
+            int area = stats.At<int>(id, (int)ConnectedComponentsTypes.Area);
+            if (bw < 24 || bh < 24 || area < 400) continue;
+
+            int pad = Math.Clamp(Math.Max(bw, bh) / 2, 64, 144);
+            int x0 = Math.Max(0, bx - pad), y0 = Math.Max(0, by - pad);
+            int x1 = Math.Min(w, bx + bw + pad), y1 = Math.Min(h, by + bh + pad);
+            int rw = x1 - x0, rh = y1 - y0;
+            var roi = new Rect(x0, y0, rw, rh);
+            int cbx = bx - x0, cby = by - y0;
+
+            using var origRoi = new Mat(origBgr, roi);
+            using var repRoi = new Mat(repairedBgr, roi);
+
+            using var comp = new Mat(rh, rw, MatType.CV_8UC1, Scalar.Black);
+            using var exclRoi = new Mat(rh, rw, MatType.CV_8UC1, Scalar.Black);
+            byte* pComp = (byte*)comp.DataPointer;
+            int cStep = (int)comp.Step();
+            byte* pExR = (byte*)exclRoi.DataPointer;
+            int exRStep = (int)exclRoi.Step();
+            for (int y = 0; y < rh; y++)
+            {
+                int gy = y0 + y;
+                for (int x = 0; x < rw; x++)
+                {
+                    int gx = x0 + x;
+                    if (pLbl[gy * lStep + gx] == id) pComp[y * cStep + x] = 255;
+                    if (pExcl[gy * exStep + gx] != 0) pExR[y * exRStep + x] = 255;
+                }
+            }
+
+            using var dilExcl = new Mat();
+            Cv2.Dilate(exclRoi, dilExcl, kExclDil);
+
+            using var origSmooth = new Mat();
+            Cv2.GaussianBlur(origRoi, origSmooth, new OpenCvSharp.Size(3, 3), 0.8);
+            using var edgeMask = new Mat(rh, rw, MatType.CV_8UC1, Scalar.Black);
+            byte* pOS = (byte*)origSmooth.DataPointer;
+            int osStep = (int)origSmooth.Step();
+            byte* pEdge = (byte*)edgeMask.DataPointer;
+            int edStep = (int)edgeMask.Step();
+            for (int y = 0; y < rh; y++)
+            {
+                for (int x = 0; x < rw; x++)
+                {
+                    if (x == 0 || y == 0 || x == rw - 1 || y == rh - 1)
+                    {
+                        pEdge[y * edStep + x] = 255;
+                        continue;
+                    }
+                    float gxDiff = MathF.Abs(Luma(pOS, y * osStep + (x + 1) * 3) - Luma(pOS, y * osStep + (x - 1) * 3));
+                    float gyDiff = MathF.Abs(Luma(pOS, (y + 1) * osStep + x * 3) - Luma(pOS, (y - 1) * osStep + x * 3));
+                    if (gxDiff > 20f || gyDiff > 20f)
+                        pEdge[y * edStep + x] = 255;
+                }
+            }
+
+            using var dilEdge = new Mat();
+            Cv2.Dilate(edgeMask, dilEdge, kEdgeDil);
+
+            using var cleanMask = new Mat(rh, rw, MatType.CV_8UC1, Scalar.Black);
+            byte* pDE = (byte*)dilExcl.DataPointer;
+            int deStep = (int)dilExcl.Step();
+            byte* pDG = (byte*)dilEdge.DataPointer;
+            int dgStep = (int)dilEdge.Step();
+            byte* pClean = (byte*)cleanMask.DataPointer;
+            int clStep = (int)cleanMask.Step();
+            for (int y = 0; y < rh; y++)
+                for (int x = 0; x < rw; x++)
+                    if (pDE[y * deStep + x] == 0 && pDG[y * dgStep + x] == 0)
+                        pClean[y * clStep + x] = 1;
+
+            using var origF = new Mat();
+            using var repF = new Mat();
+            origRoi.ConvertTo(origF, MatType.CV_32FC3);
+            repRoi.ConvertTo(repF, MatType.CV_32FC3);
+
+            using var origBaseF = new Mat();
+            using var repBaseF = new Mat();
+            Cv2.GaussianBlur(origF, origBaseF, new OpenCvSharp.Size(0, 0), 10.0);
+            Cv2.GaussianBlur(repF, repBaseF, new OpenCvSharp.Size(0, 0), 10.0);
+
+            float* pOF = (float*)origF.DataPointer;
+            int ofStep = (int)(origF.Step() / sizeof(float));
+            float* pOBF = (float*)origBaseF.DataPointer;
+            int obfStep = (int)(origBaseF.Step() / sizeof(float));
+            float* pRF = (float*)repF.DataPointer;
+            int rfStep = (int)(repF.Step() / sizeof(float));
+            float* pRBF = (float*)repBaseF.DataPointer;
+            int rbfStep = (int)(repBaseF.Step() / sizeof(float));
+
+            double origSum2 = 0, repSum2 = 0;
+            int cleanCnt = 0, compCnt = 0;
+            for (int y = 0; y < rh; y++)
+            {
+                for (int x = 0; x < rw; x++)
+                {
+                    if (pClean[y * clStep + x] != 0)
+                    {
+                        float l = LumaF(pOF, y * ofStep + x * 3) - LumaF(pOBF, y * obfStep + x * 3);
+                        if (MathF.Abs(l) <= 15f)
+                        {
+                            origSum2 += l * l;
+                            cleanCnt++;
+                        }
+                    }
+                    else if (pComp[y * cStep + x] != 0)
+                    {
+                        float l = LumaF(pRF, y * rfStep + x * 3) - LumaF(pRBF, y * rbfStep + x * 3);
+                        if (MathF.Abs(l) <= 15f)
+                        {
+                            repSum2 += l * l;
+                            compCnt++;
+                        }
+                    }
+                }
+            }
+            if (cleanCnt < 400 || compCnt < 200) continue;
+
+            float origTexStd = MathF.Sqrt((float)(origSum2 / cleanCnt));
+            float repTexStd = MathF.Sqrt((float)(repSum2 / compCnt));
+            if (origTexStd <= 0.45f || repTexStd >= origTexStd * 0.88f) continue;
+
+            using var integral = new Mat();
+            Cv2.Integral(cleanMask, integral, MatType.CV_32SC1);
+            int* pInt = (int*)integral.DataPointer;
+            int iStep = (int)(integral.Step() / sizeof(int));
+
+            void GatherCandidates(int ps)
+            {
+                candidates.Clear();
+                int step = Math.Max(6, ps / 6);
+                int minSum = ps * ps * 95 / 100;
+                int half = ps / 2;
+                for (int sy = 0; sy <= rh - ps; sy += step)
+                {
+                    for (int sx = 0; sx <= rw - ps; sx += step)
+                    {
+                        int sum = pInt[(sy + ps) * iStep + (sx + ps)]
+                                - pInt[sy * iStep + (sx + ps)]
+                                - pInt[(sy + ps) * iStep + sx]
+                                + pInt[sy * iStep + sx];
+                        if (sum >= minSum)
+                        {
+                            int bp = (sy + half) * obfStep + (sx + half) * 3;
+                            candidates.Add((sx, sy, pOBF[bp + 0], pOBF[bp + 1], pOBF[bp + 2]));
+                        }
+                    }
+                }
+            }
+
+            int patchSize = Math.Clamp(Math.Min(bw, bh) / 2, 32, 56) & ~1;
+            GatherCandidates(patchSize);
+            if (candidates.Count < 4)
+            {
+                patchSize = 24;
+                GatherCandidates(patchSize);
+                if (candidates.Count < 2) continue;
+            }
+
+            int stride = patchSize / 2;
+            float[] hann = new float[patchSize];
+            float invPs = 1.0f / patchSize;
+            for (int i = 0; i < patchSize; i++)
+            {
+                float s = MathF.Sin(MathF.PI * (i + 0.5f) * invPs);
+                hann[i] = s * s;
+            }
+
+            float[] acc = new float[bw * bh * 4];
+            int prevChosenIdx = -1;
+            const float maxColorDistSq = 36f * 36f;
+
+            for (int ty = -stride; ty < bh; ty += stride)
+            {
+                for (int tx = -stride; tx < bw; tx += stride)
+                {
+                    int ly0 = Math.Max(0, ty), ly1 = Math.Min(bh, ty + patchSize);
+                    int lx0 = Math.Max(0, tx), lx1 = Math.Min(bw, tx + patchSize);
+                    bool hasComp = false;
+                    for (int ly = ly0; ly < ly1 && !hasComp; ly++)
+                    {
+                        byte* cRow = pComp + (cby + ly) * cStep;
+                        for (int lx = lx0; lx < lx1; lx++)
+                        {
+                            if (cRow[cbx + lx] != 0) { hasComp = true; break; }
+                        }
+                    }
+                    if (!hasComp) continue;
+
+                    int tcx = Math.Clamp(cbx + tx + stride, 0, rw - 1);
+                    int tcy = Math.Clamp(cby + ty + stride, 0, rh - 1);
+                    int rbp = tcy * rbfStep + tcx * 3;
+                    float tb = pRBF[rbp + 0], tg = pRBF[rbp + 1], tr = pRBF[rbp + 2];
+
+                    int topCount = 0;
+                    for (int ci = 0; ci < candidates.Count; ci++)
+                    {
+                        var c = candidates[ci];
+                        float db = c.b - tb, dg = c.g - tg, dr = c.r - tr;
+                        float colSq = db * db + dg * dg + dr * dr;
+                        if (colSq > maxColorDistSq) continue;
+                        float ddx = (c.sx + stride) - tcx;
+                        float ddy = (c.sy + stride) - tcy;
+                        float score = colSq + 0.002f * (ddx * ddx + ddy * ddy);
+
+                        if (topCount < 8)
+                        {
+                            int pos = topCount++;
+                            while (pos > 0 && topScore[pos - 1] > score)
+                            {
+                                topScore[pos] = topScore[pos - 1];
+                                topIdx[pos] = topIdx[pos - 1];
+                                pos--;
+                            }
+                            topScore[pos] = score;
+                            topIdx[pos] = ci;
+                        }
+                        else if (score < topScore[7])
+                        {
+                            int pos = 7;
+                            while (pos > 0 && topScore[pos - 1] > score)
+                            {
+                                topScore[pos] = topScore[pos - 1];
+                                topIdx[pos] = topIdx[pos - 1];
+                                pos--;
+                            }
+                            topScore[pos] = score;
+                            topIdx[pos] = ci;
+                        }
+                    }
+                    if (topCount == 0) continue;
+
+                    int pickSlot = (int)(NextRand(ref rngState) % (uint)topCount);
+                    if (topCount >= 3 && topIdx[pickSlot] == prevChosenIdx)
+                        pickSlot = (pickSlot + 1) % topCount;
+                    int chosenIdx = topIdx[pickSlot];
+                    prevChosenIdx = chosenIdx;
+                    var chosen = candidates[chosenIdx];
+
+                    for (int ly = ly0; ly < ly1; ly++)
+                    {
+                        int v = ly - ty;
+                        float hv = hann[v];
+                        int sy = chosen.sy + v;
+                        float* oRow = pOF + sy * ofStep;
+                        float* obRow = pOBF + sy * obfStep;
+                        int accRow = ly * bw * 4;
+                        for (int lx = lx0; lx < lx1; lx++)
+                        {
+                            int u = lx - tx;
+                            float wgt = hv * hann[u];
+                            int sx3 = (chosen.sx + u) * 3;
+                            int ap = accRow + lx * 4;
+                            acc[ap + 0] += Math.Clamp(oRow[sx3 + 0] - obRow[sx3 + 0], -28f, 28f) * wgt;
+                            acc[ap + 1] += Math.Clamp(oRow[sx3 + 1] - obRow[sx3 + 1], -28f, 28f) * wgt;
+                            acc[ap + 2] += Math.Clamp(oRow[sx3 + 2] - obRow[sx3 + 2], -28f, 28f) * wgt;
+                            acc[ap + 3] += wgt;
+                        }
+                    }
+                }
+            }
+
+            using var distMat = new Mat();
+            Cv2.DistanceTransform(comp, distMat, DistanceTypes.L2, DistanceTransformMasks.Mask3);
+            float* pDist = (float*)distMat.DataPointer;
+            int distStep = (int)(distMat.Step() / sizeof(float));
+
+            float blendW = Math.Clamp(1.0f - (repTexStd / MathF.Max(origTexStd, 0.5f)) * 0.7f, 0.35f, 0.92f);
+            for (int ly = 0; ly < bh; ly++)
+            {
+                int ry = cby + ly;
+                int gy = by + ly;
+                byte* cRow = pComp + ry * cStep;
+                float* dRow = pDist + ry * distStep;
+                int accRow = ly * bw * 4;
+                for (int lx = 0; lx < bw; lx++)
+                {
+                    int rx = cbx + lx;
+                    if (cRow[rx] == 0) continue;
+                    int ap = accRow + lx * 4;
+                    float aw = acc[ap + 3];
+                    if (aw <= 1e-4f) continue;
+
+                    float distFade = Math.Clamp((dRow[rx] - 1.5f) / 10.0f, 0f, 1f);
+                    if (distFade <= 0f) continue;
+
+                    float edgeKeep = 1.0f;
+                    if (rx > 0 && rx < rw - 1 && ry > 0 && ry < rh - 1)
+                    {
+                        float rGx = MathF.Abs(LumaF(pRF, ry * rfStep + (rx + 1) * 3) - LumaF(pRF, ry * rfStep + (rx - 1) * 3));
+                        float rGy = MathF.Abs(LumaF(pRF, (ry + 1) * rfStep + rx * 3) - LumaF(pRF, (ry - 1) * rfStep + rx * 3));
+                        edgeKeep = 1.0f - Math.Clamp((MathF.Max(rGx, rGy) - 10f) / 16f, 0f, 1f);
+                        if (edgeKeep <= 0f) continue;
+                    }
+
+                    int rp = ry * rfStep + rx * 3;
+                    int rbp = ry * rbfStep + rx * 3;
+                    float lum = LumaF(pRF, rp);
+                    float clipScale = Math.Clamp(MathF.Min(lum, 255f - lum) / 12f, 0f, 1f);
+                    float alpha = blendW * distFade * edgeKeep * clipScale;
+                    if (alpha <= 0f) continue;
+
+                    float invAw = 1.0f / aw;
+                    float invA = 1.0f - alpha;
+                    int op = gy * outStep + (bx + lx) * 3;
+                    pOut[op + 0] = (byte)Math.Clamp(pRBF[rbp + 0] + (pRF[rp + 0] - pRBF[rbp + 0]) * invA + acc[ap + 0] * invAw * alpha, 0f, 255f);
+                    pOut[op + 1] = (byte)Math.Clamp(pRBF[rbp + 1] + (pRF[rp + 1] - pRBF[rbp + 1]) * invA + acc[ap + 1] * invAw * alpha, 0f, 255f);
+                    pOut[op + 2] = (byte)Math.Clamp(pRBF[rbp + 2] + (pRF[rp + 2] - pRBF[rbp + 2]) * invA + acc[ap + 2] * invAw * alpha, 0f, 255f);
+                }
+            }
+        }
+
+        return outBgr;
     }
 
     private static unsafe Mat ApplyLocalGrainTransferFast(Mat origBgr, Mat repairedBgr, Mat targetMask, Mat excludeMask)
