@@ -22,3 +22,6 @@ shortcuts.ini
 /yuSnip-*-Setup.exe
 /yuSnip-*-Portable.zip
 /yuSnip 开发版.lnk
+
+# Python bytecode cache
+__pycache__/
