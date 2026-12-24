@@ -89,6 +89,8 @@ public partial class AnnotationToolbar : UserControl
             RaiseStylePart(AnnotationStylePart.Thickness);
         };
         BlurOptions.Slider.ValueChanged += (_, _) => { ParametersChanged?.Invoke(); RaiseStylePart(AnnotationStylePart.BlurSettings); };
+        BlurOptions.EraseSettingsChanged += (_, _) => ParametersChanged?.Invoke();
+        BlurOptions.LayoutChanged += (_, _) => { ReflowBars(); LayoutChanged?.Invoke(); };
         CounterOptions.Slider.ValueChanged += (_, _) => { ParametersChanged?.Invoke(); RaiseStylePart(AnnotationStylePart.CounterRadius); };
         // 类型档会回头改已经画在图上的那些序号（与截图侧同一口径），故单独转一笔给宿主；
         // 面板里「起始」那一格只影响"下一个"，不发事件。
@@ -294,6 +296,17 @@ public partial class AnnotationToolbar : UserControl
     private static Color FromDrawing(System.Drawing.Color c) => Color.FromArgb(c.A, c.R, c.G, c.B);
 
     public BlurMode BlurMode => BlurOptions.Mode;
+    public bool IsEraseMode => BlurOptions.IsEraseMode;
+    public InpaintGestureMode EraseGestureMode => BlurOptions.EraseGestureMode;
+    public int EraseBrushSize => BlurOptions.EraseBrushSize;
+    public Core.Translation.InpaintQuality EraseQuality => BlurOptions.EraseQuality;
+    public Slider EraseBrushSizeSlider => BlurOptions.EraseBrushSizeSlider;
+    public void SetAllowEraseMode(bool allow) => BlurOptions.AllowEraseMode = allow;
+    public event Func<System.Threading.Tasks.Task<bool>>? BeforeEnterEraseModeAsync
+    {
+        add => BlurOptions.BeforeEnterEraseModeAsync += value;
+        remove => BlurOptions.BeforeEnterEraseModeAsync -= value;
+    }
     public BrushProfile Brush => new((float)(BrushOptions.Slider.Value / 100.0),
         (float)(SliderBrushTaper.Value / 100.0),
         (float)(SliderBrushSmoothing.Value / 100.0),
@@ -449,6 +462,10 @@ public partial class AnnotationToolbar : UserControl
         _shapeKind = ParseEnum(s.ShapeKind, ShapeAnnotationKind.Rectangle);
         BlurOptions.SyncMode(ParseEnum(s.BlurMode, BlurMode.Blur));
         BlurOptions.Slider.Value = Clamp(s.BlurUiLevel, BlurOptions.Slider.Minimum, BlurOptions.Slider.Maximum);
+        BlurOptions.SyncEraseSettings(
+            Core.AppSettings.ParseEraseGestureMode(s.EraseGestureMode),
+            s.EraseBrushSize,
+            Core.AppSettings.ParseEraseInpaintQuality(s.EraseInpaintQuality));
         SpotlightOptions.Darkness.Value = Clamp(s.SpotlightDarkness, SpotlightOptions.Darkness.Minimum, SpotlightOptions.Darkness.Maximum);
         SpotlightOptions.Stroke.Value = Clamp(s.SpotlightStrokeThickness, SpotlightOptions.Stroke.Minimum, SpotlightOptions.Stroke.Maximum);
         SyncSpotlightCornerRadius(s.SpotlightCornerRadius);
@@ -517,7 +534,7 @@ public partial class AnnotationToolbar : UserControl
             "brush" => "清除所有画笔",
             "arrow" => "清除所有箭头",
             "rectangle" => "清除所有形状",
-            "mosaic" => "清除所有马赛克/模糊效果",
+            "mosaic" => "清除所有马赛克/模糊/消除效果",
             "spotlight" => "清除所有聚光灯",
             "counter" => "清除所有序号",
             "text" => "清除所有文本",

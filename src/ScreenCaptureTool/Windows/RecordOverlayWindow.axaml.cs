@@ -771,6 +771,7 @@ public partial class RecordOverlayWindow : Window, IAnnotationEditHost
         // 参数条上"能回改已画好图元"的那九档与序号类型档：一档一事件，落到当前选中的那一个
         // （与贴图浮窗、截图遮罩共用同一张分派表 AnnotationStyleApplier，三处不可能判成两种结果）
         var optionsBar = _controlBarWindow.OptionsBar;
+        optionsBar.SetAllowEraseMode(false);
         optionsBar.ParametersChanged += () =>
         {
             UpdateAnnotationPointerFootprint();

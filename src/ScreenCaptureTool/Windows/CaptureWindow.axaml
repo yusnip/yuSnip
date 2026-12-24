@@ -659,13 +659,15 @@
                         </StackPanel>
 
                         <StackPanel x:Name="MosaicOptionsPanel" Orientation="Horizontal" IsVisible="False" VerticalAlignment="Center">
-                            <Button x:Name="BtnMosaicManual" Classes="tool" MinWidth="46" ToolTip.Tip="手动框选马赛克/模糊" Click="OnMosaicManualClick">
-                                <TextBlock Text="手动" FontSize="13" />
-                            </Button>
-                            <Button x:Name="BtnMosaicAuto" Classes="tool" MinWidth="46" ToolTip.Tip="自动识别文字区域" Click="OnMosaicAutoClick">
-                                <TextBlock x:Name="TxtMosaicAuto" Text="自动" FontSize="13" />
-                            </Button>
-                            <Border Width="1" Height="16" Background="{DynamicResource SctSeparatorBrush}" Margin="4,0" />
+                            <StackPanel x:Name="MosaicManualAutoPanel" Orientation="Horizontal" VerticalAlignment="Center">
+                                <Button x:Name="BtnMosaicManual" Classes="tool" MinWidth="46" ToolTip.Tip="手动框选马赛克/模糊" Click="OnMosaicManualClick">
+                                    <TextBlock Text="手动" FontSize="13" />
+                                </Button>
+                                <Button x:Name="BtnMosaicAuto" Classes="tool" MinWidth="46" ToolTip.Tip="自动识别文字区域" Click="OnMosaicAutoClick">
+                                    <TextBlock x:Name="TxtMosaicAuto" Text="自动" FontSize="13" />
+                                </Button>
+                                <Border Width="1" Height="16" Background="{DynamicResource SctSeparatorBrush}" Margin="4,0" />
+                            </StackPanel>
                             <controls:BlurIntensityControl x:Name="BlurIntensityOptions" ModeChanged="OnSharedBlurModeChanged" />
                         </StackPanel>
 

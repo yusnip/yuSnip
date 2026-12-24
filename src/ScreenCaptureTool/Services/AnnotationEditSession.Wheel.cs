@@ -42,9 +42,20 @@ internal sealed partial class AnnotationEditSession
         KeyModifiers mods = e.KeyModifiers;
         int dir = e.Delta.Y > 0 ? 1 : -1;
 
-        // ① 马赛克工具：选中模糊图元改该块强度并回灌滑杆；未选中时改工具默认强度（与画笔/文字/序号一致）
+        // ① 马赛克工具：消除态调画笔粗细；否则选中模糊图元改该块强度并回灌滑杆，未选中改默认强度
         if (tool == ToolMode.Blur)
         {
+            if (tb.IsEraseMode)
+            {
+                if (tb.EraseGestureMode == InpaintGestureMode.Brush)
+                {
+                    int nextSize = Math.Clamp(tb.EraseBrushSize + dir * 4, 8, 120);
+                    if (nextSize != tb.EraseBrushSize)
+                        tb.EraseBrushSizeSlider.Value = nextSize;
+                    return Consume("消除画笔粗细→" + nextSize);
+                }
+                return Consume("消除矩形模式");
+            }
             if (selected is BlurShape blur)
             {
                 int nextLevel = BlurIntensityMapper.ClampUiLevel(blur.UiLevel + dir);

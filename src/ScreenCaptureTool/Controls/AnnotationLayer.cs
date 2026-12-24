@@ -4,14 +4,18 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Media;
+using Avalonia.Platform;
 using Avalonia.Platform.Storage;
 using Avalonia.Media.Imaging;
+using Avalonia.Threading;
 using ScreenCaptureTool.Core.Capture;
 using ScreenCaptureTool.Core.Capture.Annotations;
 using DrawingBitmap = System.Drawing.Bitmap;
+using DrawingPointF = System.Drawing.PointF;
 using DrawingRectangle = System.Drawing.Rectangle;
 using DrawingRectangleF = System.Drawing.RectangleF;
 
@@ -140,6 +144,16 @@ public sealed class AnnotationLayer : Control
     private Rect _watermarkRegion;
     private readonly Dictionary<int, Bitmap> _mosaicDownscaledCache = new Dictionary<int, Bitmap>();
     private readonly Dictionary<int, Bitmap> _blurDownscaledCache = new Dictionary<int, Bitmap>();
+    private readonly Dictionary<Guid, WriteableBitmap> _inpaintBitmapCache = new Dictionary<Guid, WriteableBitmap>();
+
+    // 「消除」实时涂抹 / 闭环填充 / 后台计算脉冲遮罩状态
+    private IReadOnlyList<DrawingPointF>? _eraseBrushPoints;
+    private float _eraseBrushDiameter = 28f;
+    private DrawingPointF[]? _eraseClosedLoopPolygon;
+    private DrawingRectangleF? _eraseRectPreview;
+    private bool _erasePending;
+    private DispatcherTimer? _erasePulseTimer;
+    private double _erasePulsePhase;
 
     /// <summary>笔迹预览位图缓存的总字节预算（Bgra8888）。</summary>
     private const int StrokeViewBudgetBytes = 64 * 1024 * 1024;
@@ -362,9 +376,86 @@ public sealed class AnnotationLayer : Control
         _pointerVisual.InvalidateVisual();
     }
 
+    public void SetEraseBrushPreview(IReadOnlyList<DrawingPointF>? points, float diameter, DrawingPointF[]? closedLoopPolygon)
+    {
+        _erasePending = false;
+        StopErasePulseTimer();
+        _eraseBrushPoints = points;
+        _eraseBrushDiameter = Math.Max(2f, diameter);
+        _eraseClosedLoopPolygon = closedLoopPolygon;
+        _eraseRectPreview = null;
+        InvalidateVisual();
+    }
+
+    public void SetEraseRectPreview(DrawingRectangleF? rect)
+    {
+        _erasePending = false;
+        StopErasePulseTimer();
+        _eraseBrushPoints = null;
+        _eraseClosedLoopPolygon = null;
+        _eraseRectPreview = rect;
+        InvalidateVisual();
+    }
+
+    public void SetErasePendingOverlay(
+        IReadOnlyList<DrawingPointF>? brushPoints,
+        float diameter,
+        DrawingPointF[]? closedLoopPolygon,
+        DrawingRectangleF? rect)
+    {
+        _eraseBrushPoints = brushPoints;
+        _eraseBrushDiameter = Math.Max(2f, diameter);
+        _eraseClosedLoopPolygon = closedLoopPolygon;
+        _eraseRectPreview = rect;
+        _erasePending = true;
+        _erasePulsePhase = 0.0;
+        if (_erasePulseTimer == null)
+        {
+            _erasePulseTimer = new DispatcherTimer(DispatcherPriority.Render)
+            {
+                Interval = TimeSpan.FromMilliseconds(33)
+            };
+            _erasePulseTimer.Tick += (_, _) =>
+            {
+                if (!_erasePending)
+                {
+                    _erasePulseTimer?.Stop();
+                    return;
+                }
+                _erasePulsePhase += 0.28;
+                InvalidateVisual();
+            };
+        }
+        _erasePulseTimer.Start();
+        InvalidateVisual();
+    }
+
+    public void ClearErasePreviewAndPending()
+    {
+        _erasePending = false;
+        StopErasePulseTimer();
+        bool had = _eraseBrushPoints != null || _eraseClosedLoopPolygon != null || _eraseRectPreview != null;
+        _eraseBrushPoints = null;
+        _eraseClosedLoopPolygon = null;
+        _eraseRectPreview = null;
+        if (had) InvalidateVisual();
+    }
+
+    private void StopErasePulseTimer()
+    {
+        _erasePulseTimer?.Stop();
+    }
+
     private void ClearEffectCaches()
     {
         ReleaseLiveStroke();
+        StopErasePulseTimer();
+
+        foreach (WriteableBitmap bitmap in _inpaintBitmapCache.Values)
+        {
+            try { bitmap.Dispose(); } catch { }
+        }
+        _inpaintBitmapCache.Clear();
 
         foreach (Bitmap bitmap in _mosaicDownscaledCache.Values)
         {
@@ -420,6 +511,11 @@ public sealed class AnnotationLayer : Control
                     using (PushErasureClip(context, blur)) DrawBlurPreview(context, blur);
                     continue;
                 }
+                if (drawn is InpaintShape inpaint)
+                {
+                    using (PushErasureClip(context, inpaint)) DrawInpaintPreview(context, inpaint);
+                    continue;
+                }
                 if (drawn is SpotlightShape spotlight)
                 {
                     spotlights.Add(spotlight);
@@ -454,6 +550,7 @@ public sealed class AnnotationLayer : Control
             using (PushErasureClip(context, shape)) DrawShape(context, shape);
         }
         DrawAutoMosaicHighlights(context);
+        DrawEraseOverlay(context);
         DrawSelectedShapeHandles(context);
         DrawEraserRectanglePreview(context);
 
@@ -464,6 +561,90 @@ public sealed class AnnotationLayer : Control
             ProbeRenderTicks += renderTook;
             ProbeRenderCount++;
             if (renderTook > ProbeRenderMaxTicks) ProbeRenderMaxTicks = renderTook;
+        }
+    }
+
+    private void DrawInpaintPreview(DrawingContext context, InpaintShape shape)
+    {
+        if (!_inpaintBitmapCache.TryGetValue(shape.Id, out WriteableBitmap? bmp))
+        {
+            bmp = new WriteableBitmap(
+                new PixelSize(shape.PatchWidth, shape.PatchHeight),
+                new Vector(96, 96),
+                Avalonia.Platform.PixelFormat.Bgra8888,
+                AlphaFormat.Unpremul);
+            using (var fb = bmp.Lock())
+            {
+                int rowBytes = shape.PatchWidth * 4;
+                for (int y = 0; y < shape.PatchHeight; y++)
+                {
+                    Marshal.Copy(shape.PatchBgra, y * rowBytes, fb.Address + y * fb.RowBytes, rowBytes);
+                }
+            }
+            if (_inpaintBitmapCache.Count > 64)
+            {
+                foreach (var old in _inpaintBitmapCache.Values) { try { old.Dispose(); } catch { } }
+                _inpaintBitmapCache.Clear();
+            }
+            _inpaintBitmapCache[shape.Id] = bmp;
+        }
+
+        Rect dest = ToDip(shape.Rect);
+        if (dest.Width <= 0 || dest.Height <= 0) return;
+        RenderOptions.SetBitmapInterpolationMode(this, BitmapInterpolationMode.HighQuality);
+        context.DrawImage(bmp, dest);
+    }
+
+    private void DrawEraseOverlay(DrawingContext context)
+    {
+        if (_eraseBrushPoints == null && _eraseRectPreview == null && _eraseClosedLoopPolygon == null) return;
+
+        double pulse = _erasePending ? (0.55 + 0.45 * Math.Sin(_erasePulsePhase)) : 1.0;
+        byte strokeAlpha = (byte)Math.Clamp((int)Math.Round(150 * pulse), 48, 195);
+        byte fillAlpha = (byte)Math.Clamp((int)Math.Round((_erasePending ? 105 : 74) * pulse), 28, 145);
+        byte borderAlpha = (byte)Math.Clamp((int)Math.Round(215 * pulse), 90, 235);
+
+        var accent = Color.FromArgb(strokeAlpha, 121, 126, 254);
+        var fill = new SolidColorBrush(Color.FromArgb(fillAlpha, 121, 126, 254));
+        var borderPen = new Pen(new SolidColorBrush(Color.FromArgb(borderAlpha, 142, 147, 255)), 1.5);
+
+        if (_eraseClosedLoopPolygon is { Length: >= 3 } loop)
+        {
+            var loopGeo = new StreamGeometry();
+            using (var ctx = loopGeo.Open())
+            {
+                ctx.BeginFigure(ToDip(loop[0]), true);
+                for (int i = 1; i < loop.Length; i++) ctx.LineTo(ToDip(loop[i]));
+                ctx.EndFigure(true);
+            }
+            context.DrawGeometry(fill, borderPen, loopGeo);
+        }
+
+        if (_eraseBrushPoints is { Count: > 0 } pts)
+        {
+            double dipDiam = Math.Max(2.0, _eraseBrushDiameter * ScreenToDipScale);
+            if (pts.Count == 1)
+            {
+                Point p = ToDip(pts[0]);
+                context.DrawEllipse(new SolidColorBrush(accent), null, p, dipDiam * 0.5, dipDiam * 0.5);
+            }
+            else
+            {
+                var geo = new StreamGeometry();
+                using (var ctx = geo.Open())
+                {
+                    ctx.BeginFigure(ToDip(pts[0]), false);
+                    for (int i = 1; i < pts.Count; i++) ctx.LineTo(ToDip(pts[i]));
+                    ctx.EndFigure(false);
+                }
+                var brushPen = new Pen(new SolidColorBrush(accent), dipDiam, null, PenLineCap.Round, PenLineJoin.Round);
+                context.DrawGeometry(null, brushPen, geo);
+            }
+        }
+
+        if (_eraseRectPreview is DrawingRectangleF r && r.Width > 0 && r.Height > 0)
+        {
+            context.DrawRectangle(fill, borderPen, ToDip(r));
         }
     }
 

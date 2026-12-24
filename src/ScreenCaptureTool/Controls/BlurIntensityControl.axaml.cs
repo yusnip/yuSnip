@@ -1,39 +1,194 @@
 using System;
+using System.Threading.Tasks;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
 using ScreenCaptureTool.Core.Capture.Annotations;
+using ScreenCaptureTool.Core.Translation;
 
 namespace ScreenCaptureTool.Controls;
 
-/// <summary>截图与贴图的模糊/马赛克强度共用控件，物理强度换算仍由 BlurIntensityMapper 负责。</summary>
+/// <summary>截图与贴图的模糊/马赛克/消除共用参数控件；物理强度换算由 BlurIntensityMapper 负责，消除精度独立于翻译设置。</summary>
 public partial class BlurIntensityControl : UserControl
 {
+    private bool _allowEraseMode = true;
+    private bool _isEraseMode;
+    private bool _suppressEvents;
+    private bool _enteringErase;
+
     public Slider Slider => IntensitySlider;
     public TextBlock ValueText => IntensityText;
+    public Slider EraseBrushSizeSlider => EraseSizeSlider;
     public BlurMode Mode { get; private set; } = BlurMode.Mosaic;
+    public bool IsEraseMode => _allowEraseMode && _isEraseMode;
+    public InpaintGestureMode EraseGestureMode { get; private set; } = InpaintGestureMode.Brush;
+    public int EraseBrushSize => Math.Clamp((int)Math.Round(EraseSizeSlider.Value), 8, 120);
+    public InpaintQuality EraseQuality { get; private set; } = InpaintQuality.Standard;
+
+    public bool AllowEraseMode
+    {
+        get => _allowEraseMode;
+        set
+        {
+            if (_allowEraseMode == value) return;
+            _allowEraseMode = value;
+            EraseButton.IsVisible = value;
+            if (!value && _isEraseMode)
+            {
+                _isEraseMode = false;
+                UpdateVisuals();
+                LayoutChanged?.Invoke(this, EventArgs.Empty);
+            }
+        }
+    }
+
     public event EventHandler? ModeChanged;
+    public event EventHandler? EraseSettingsChanged;
+    public event EventHandler? LayoutChanged;
+    public event Func<Task<bool>>? BeforeEnterEraseModeAsync;
 
     public void SyncMode(BlurMode mode)
     {
         Mode = mode;
-        BlurButton.Classes.Set("active", mode == BlurMode.Blur);
-        MosaicButton.Classes.Set("active", mode == BlurMode.Mosaic);
+        UpdateVisuals();
     }
 
-    private void OnBlurClick(object? sender, RoutedEventArgs e) => Select(BlurMode.Blur, e);
-    private void OnMosaicClick(object? sender, RoutedEventArgs e) => Select(BlurMode.Mosaic, e);
-    private void Select(BlurMode mode, RoutedEventArgs e)
+    public void SyncEraseMode(bool isErase)
+    {
+        bool next = _allowEraseMode && isErase;
+        if (_isEraseMode == next)
+        {
+            UpdateVisuals();
+            return;
+        }
+        _isEraseMode = next;
+        UpdateVisuals();
+        LayoutChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    public void SyncEraseSettings(InpaintGestureMode gestureMode, int brushSize, InpaintQuality quality)
+    {
+        _suppressEvents = true;
+        try
+        {
+            EraseGestureMode = gestureMode;
+            EraseQuality = quality;
+            EraseSizeSlider.Value = Math.Clamp(brushSize, 8, 120);
+            EraseSizeText.Text = EraseBrushSize.ToString();
+            UpdateVisuals();
+        }
+        finally
+        {
+            _suppressEvents = false;
+        }
+    }
+
+    private void UpdateVisuals()
+    {
+        bool erase = IsEraseMode;
+        BlurButton.Classes.Set("active", !erase && Mode == BlurMode.Blur);
+        MosaicButton.Classes.Set("active", !erase && Mode == BlurMode.Mosaic);
+        EraseButton.Classes.Set("active", erase);
+        BlurStrengthPanel.IsVisible = !erase;
+        EraseOptionsPanel.IsVisible = erase;
+
+        EraseBrushButton.Classes.Set("active", EraseGestureMode == InpaintGestureMode.Brush);
+        EraseRectButton.Classes.Set("active", EraseGestureMode == InpaintGestureMode.Rectangle);
+        EraseBrushSizePanel.IsVisible = EraseGestureMode == InpaintGestureMode.Brush;
+
+        EraseQualityFastButton.Classes.Set("active", EraseQuality == InpaintQuality.Fast);
+        EraseQualityStandardButton.Classes.Set("active", EraseQuality == InpaintQuality.Standard);
+        EraseQualityUltraButton.Classes.Set("active", EraseQuality == InpaintQuality.Ultra);
+    }
+
+    private void OnBlurClick(object? sender, RoutedEventArgs e) => SelectBlurMode(BlurMode.Blur, e);
+    private void OnMosaicClick(object? sender, RoutedEventArgs e) => SelectBlurMode(BlurMode.Mosaic, e);
+
+    private void SelectBlurMode(BlurMode mode, RoutedEventArgs e)
     {
         e.Handled = true;
-        SyncMode(mode);
+        bool wasErase = _isEraseMode;
+        _isEraseMode = false;
+        Mode = mode;
+        UpdateVisuals();
+        if (wasErase) LayoutChanged?.Invoke(this, EventArgs.Empty);
         ModeChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    private async void OnEraseClick(object? sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        if (!_allowEraseMode || _enteringErase) return;
+        if (_isEraseMode) return;
+
+        if (BeforeEnterEraseModeAsync is { } guard)
+        {
+            _enteringErase = true;
+            bool ok;
+            try
+            {
+                ok = await guard();
+            }
+            catch
+            {
+                ok = false;
+            }
+            finally
+            {
+                _enteringErase = false;
+            }
+            if (!ok) return;
+        }
+
+        _isEraseMode = true;
+        UpdateVisuals();
+        LayoutChanged?.Invoke(this, EventArgs.Empty);
+        ModeChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    private void OnEraseBrushClick(object? sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        if (EraseGestureMode == InpaintGestureMode.Brush) return;
+        EraseGestureMode = InpaintGestureMode.Brush;
+        UpdateVisuals();
+        LayoutChanged?.Invoke(this, EventArgs.Empty);
+        EraseSettingsChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    private void OnEraseRectClick(object? sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        if (EraseGestureMode == InpaintGestureMode.Rectangle) return;
+        EraseGestureMode = InpaintGestureMode.Rectangle;
+        UpdateVisuals();
+        LayoutChanged?.Invoke(this, EventArgs.Empty);
+        EraseSettingsChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    private void OnEraseQualityFastClick(object? sender, RoutedEventArgs e) => SelectEraseQuality(InpaintQuality.Fast, e);
+    private void OnEraseQualityStandardClick(object? sender, RoutedEventArgs e) => SelectEraseQuality(InpaintQuality.Standard, e);
+    private void OnEraseQualityUltraClick(object? sender, RoutedEventArgs e) => SelectEraseQuality(InpaintQuality.Ultra, e);
+
+    private void SelectEraseQuality(InpaintQuality quality, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        if (EraseQuality == quality) return;
+        EraseQuality = quality;
+        UpdateVisuals();
+        EraseSettingsChanged?.Invoke(this, EventArgs.Empty);
     }
 
     public BlurIntensityControl()
     {
         InitializeComponent();
-        SyncMode(Mode);
+        UpdateVisuals();
         IntensitySlider.ValueChanged += (_, _) =>
             IntensityText.Text = Math.Round(IntensitySlider.Value).ToString();
+        EraseSizeSlider.ValueChanged += (_, _) =>
+        {
+            EraseSizeText.Text = EraseBrushSize.ToString();
+            if (!_suppressEvents)
+                EraseSettingsChanged?.Invoke(this, EventArgs.Empty);
+        };
     }
 }

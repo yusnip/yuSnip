@@ -113,6 +113,8 @@ public partial class CaptureWindow : Window
     public event EventHandler? ManualMosaicRequested;
     public event EventHandler? AutoMosaicRequested;
     public event EventHandler? BlurSettingsChanged;
+    public event EventHandler? EraseSettingsChanged;
+    public event EventHandler? EraseModeChanged;
     public event EventHandler? SpotlightSettingsChanged;
     /// <summary>参数条「取色」被用户改过：宿主只把<b>颜色</b>这一档落到当前选中的图元上。
     /// 原先它与粗细共用一支 <c>AnnotationCommonSettingsChanged</c>，于是"改个颜色"会顺手把选中图元的
@@ -763,6 +765,8 @@ public partial class CaptureWindow : Window
                 BlurSettingsChanged?.Invoke(this, EventArgs.Empty);
             }
         };
+        BlurIntensityOptions.EraseSettingsChanged += (_, _) => EraseSettingsChanged?.Invoke(this, EventArgs.Empty);
+        BlurIntensityOptions.LayoutChanged += (_, _) => LayoutOverlayStack();
         SliderSpotlightDarkness.ValueChanged += (_, _) =>
         {
             UpdateToolOptionLabels();
@@ -1462,6 +1466,16 @@ public partial class CaptureWindow : Window
 
     public bool IsAutoMosaicMode => _isAutoMosaicMode;
 
+    public bool IsEraseMode => BlurIntensityOptions?.IsEraseMode == true;
+
+    public InpaintGestureMode SelectedEraseGestureMode => BlurIntensityOptions?.EraseGestureMode ?? InpaintGestureMode.Brush;
+
+    public int SelectedEraseBrushSize => BlurIntensityOptions?.EraseBrushSize ?? 28;
+
+    public Core.Translation.InpaintQuality SelectedEraseInpaintQuality => BlurIntensityOptions?.EraseQuality ?? Core.Translation.InpaintQuality.Standard;
+
+    internal Controls.BlurIntensityControl BlurControl => BlurIntensityOptions;
+
     public void SyncBlurToolState(BlurMode mode, int uiLevel)
     {
         _suppressBlurSettingsEvent = true;
@@ -1469,6 +1483,7 @@ public partial class CaptureWindow : Window
         {
             _selectedBlurMode = mode;
             SliderMosaicBlockSize.Value = BlurIntensityMapper.ClampUiLevel(uiLevel);
+            BlurIntensityOptions.SyncEraseMode(false);
             UpdateMosaicModeVisuals();
             UpdateToolOptionLabels();
         }
@@ -2520,8 +2535,16 @@ public partial class CaptureWindow : Window
 
     private void OnSharedBlurModeChanged(object? sender, EventArgs e)
     {
+        if (BlurIntensityOptions.IsEraseMode)
+        {
+            _isAutoMosaicMode = false;
+            UpdateMosaicModeVisuals();
+            EraseModeChanged?.Invoke(this, EventArgs.Empty);
+            return;
+        }
         _selectedBlurMode = BlurIntensityOptions.Mode;
         UpdateMosaicModeVisuals();
+        EraseModeChanged?.Invoke(this, EventArgs.Empty);
         BlurSettingsChanged?.Invoke(this, EventArgs.Empty);
     }
 
@@ -2625,7 +2648,10 @@ public partial class CaptureWindow : Window
     {
         if (BtnMosaicManual == null || BtnMosaicAuto == null || BlurIntensityOptions == null) return;
 
-        if (_isAutoMosaicMode)
+        bool erase = BlurIntensityOptions.IsEraseMode;
+        if (MosaicManualAutoPanel != null) MosaicManualAutoPanel.IsVisible = !erase;
+
+        if (!erase && _isAutoMosaicMode)
         {
             BtnMosaicAuto.Classes.Add("active");
             BtnMosaicManual.Classes.Remove("active");
@@ -3782,11 +3808,15 @@ public partial class CaptureWindow : Window
         if (Enum.TryParse<AnnotationLineStyle>(s.ShapeLineStyle, true, out var sls))
             _selectedShapeLineStyle = sls;
 
-        // 模糊/马赛克
+        // 模糊/马赛克/消除（消除参数独立于翻译修复设置）
         if (Enum.TryParse<BlurMode>(s.BlurMode, true, out var bm))
             _selectedBlurMode = bm;
         if (SliderMosaicBlockSize != null)
             SliderMosaicBlockSize.Value = Math.Clamp(s.BlurUiLevel, SliderMosaicBlockSize.Minimum, SliderMosaicBlockSize.Maximum);
+        BlurIntensityOptions?.SyncEraseSettings(
+            AppSettings.ParseEraseGestureMode(s.EraseGestureMode),
+            s.EraseBrushSize,
+            AppSettings.ParseEraseInpaintQuality(s.EraseInpaintQuality));
 
         // 聚光灯
         if (SliderSpotlightDarkness != null)
@@ -3835,6 +3865,9 @@ public partial class CaptureWindow : Window
         s.ShapeLineStyle = _selectedShapeLineStyle.ToString();
         s.BlurMode = _selectedBlurMode.ToString();
         s.BlurUiLevel = SelectedBlurUiLevel;
+        s.EraseGestureMode = SelectedEraseGestureMode.ToString();
+        s.EraseBrushSize = SelectedEraseBrushSize;
+        s.EraseInpaintQuality = SelectedEraseInpaintQuality.ToString();
         s.SpotlightDarkness = SliderSpotlightDarkness?.Value ?? 55;
         s.SpotlightStrokeThickness = SliderSpotlightStrokeThickness?.Value ?? 3;
         s.SpotlightCornerRadius = SelectedSpotlightCornerRadius;

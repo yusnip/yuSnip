@@ -348,6 +348,105 @@ public sealed class NeuralInpaintingService : IDisposable
         }
     }
 
+    /// <summary>局部背景消除补丁结果（坐标为源图坐标系，像素为直通 BGRA32）。</summary>
+    public sealed record InpaintPatchResult(
+        Rectangle PatchRectInSource,
+        int Width,
+        int Height,
+        byte[] PatchBgra);
+
+    /// <summary>
+    /// 对局部 ROI 位图执行背景修复（自动复用 Stage A 纯色渐变直出与 Stage B LaMa 归一化），
+    /// 返回紧密裁剪且带柔和外羽化 Alpha 通道的 BGRA32 补丁。
+    /// </summary>
+    public unsafe InpaintPatchResult InpaintLocalRoi(
+        Bitmap compositedRoi,
+        Rectangle roiInSource,
+        byte[] roiMask,
+        Rectangle maskRectInRoi,
+        InpaintQuality quality = InpaintQuality.Standard,
+        CancellationToken ct = default)
+    {
+        if (compositedRoi == null) throw new ArgumentNullException(nameof(compositedRoi));
+        int roiW = compositedRoi.Width;
+        int roiH = compositedRoi.Height;
+        if (roiMask.Length != roiW * roiH)
+            throw new ArgumentException("ROI 掩膜尺寸与位图不匹配。", nameof(roiMask));
+
+        var roiBounds = new Rectangle(0, 0, roiW, roiH);
+        var clippedMaskBox = Rectangle.Intersect(maskRectInRoi, roiBounds);
+        if (clippedMaskBox.Width <= 0 || clippedMaskBox.Height <= 0)
+            throw new ArgumentException("ROI 掩膜区域为空。", nameof(maskRectInRoi));
+
+        using SKBitmap repaired = InpaintToSkBitmap(compositedRoi, roiMask, new[] { clippedMaskBox }, quality, ct);
+        ct.ThrowIfCancellationRequested();
+
+        var patchInRoi = Rectangle.Intersect(Rectangle.Inflate(clippedMaskBox, 4, 4), roiBounds);
+        int pw = patchInRoi.Width;
+        int ph = patchInRoi.Height;
+
+        using var subMask = new Mat(ph, pw, MatType.CV_8UC1);
+        byte* subPtr = (byte*)subMask.DataPointer;
+        int subStep = (int)subMask.Step();
+        for (int y = 0; y < ph; y++)
+        {
+            int sy = patchInRoi.Y + y;
+            int srcRow = sy * roiW + patchInRoi.X;
+            byte* dstRow = subPtr + (long)y * subStep;
+            for (int x = 0; x < pw; x++)
+                dstRow[x] = roiMask[srcRow + x];
+        }
+
+        using var dilateKernel = Cv2.GetStructuringElement(MorphShapes.Ellipse, new OpenCvSharp.Size(3, 3));
+        using var dilated = new Mat();
+        Cv2.Dilate(subMask, dilated, dilateKernel);
+        using var feather = new Mat();
+        Cv2.GaussianBlur(dilated, feather, new OpenCvSharp.Size(3, 3), 1.0);
+
+        byte[] patchBgra = new byte[pw * ph * 4];
+        byte* skBase = (byte*)repaired.GetPixels();
+        int skStride = repaired.RowBytes;
+        byte* rawPtr = (byte*)subMask.DataPointer;
+        int rawStep = (int)subMask.Step();
+        byte* fthPtr = (byte*)feather.DataPointer;
+        int fthStep = (int)feather.Step();
+
+        for (int y = 0; y < ph; y++)
+        {
+            byte* skRow = skBase + (long)(patchInRoi.Y + y) * skStride;
+            byte* rmRow = rawPtr + (long)y * rawStep;
+            byte* fRow = fthPtr + (long)y * fthStep;
+            int dstRow = y * pw * 4;
+            for (int x = 0; x < pw; x++)
+            {
+                byte rawA = rmRow[x];
+                byte a = rawA > 127 ? (byte)255 : fRow[x];
+                if (a == 0) continue;
+
+                int skPx = (patchInRoi.X + x) * 4;
+                byte sa = skRow[skPx + 3];
+                byte b = skRow[skPx + 0];
+                byte g = skRow[skPx + 1];
+                byte r = skRow[skPx + 2];
+                // SKBitmap 为预乘 BGRA；还原直通色彩供后续通用 Alpha 混合
+                if (sa > 0 && sa < 255)
+                {
+                    b = (byte)Math.Clamp(b * 255 / sa, 0, 255);
+                    g = (byte)Math.Clamp(g * 255 / sa, 0, 255);
+                    r = (byte)Math.Clamp(r * 255 / sa, 0, 255);
+                }
+                int dstPx = dstRow + x * 4;
+                patchBgra[dstPx + 0] = b;
+                patchBgra[dstPx + 1] = g;
+                patchBgra[dstPx + 2] = r;
+                patchBgra[dstPx + 3] = a;
+            }
+        }
+
+        var patchInSource = new Rectangle(roiInSource.X + patchInRoi.X, roiInSource.Y + patchInRoi.Y, pw, ph);
+        return new InpaintPatchResult(patchInSource, pw, ph, patchBgra);
+    }
+
     private sealed record AtlasPlacement(Rectangle SrcRect, int AtlasX, int AtlasY, List<Rectangle> Members);
 
     private (int MacroCount, int AtlasCount) RunAdaptiveMultiScale(

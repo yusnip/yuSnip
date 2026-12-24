@@ -9,6 +9,7 @@ public enum AnnotationShapeKind
     Arrow,
     Rectangle,
     Blur,
+    Inpaint,
     Spotlight,
     Counter,
     Erasure,
@@ -36,5 +37,9 @@ public static class AnnotationToolShapes
     };
 
     public static bool MatchesTool(AnnotationShape shape, ToolMode tool)
-        => KindOfTool(tool) is { } kind && shape.Kind == kind;
+    {
+        if (tool == ToolMode.Blur)
+            return shape.Kind is AnnotationShapeKind.Blur or AnnotationShapeKind.Inpaint;
+        return KindOfTool(tool) is { } kind && shape.Kind == kind;
+    }
 }

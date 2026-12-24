@@ -480,6 +480,12 @@ namespace ScreenCaptureTool.Core
         public string BlurMode = "Blur";
         /// <summary>模糊/马赛克强度 UI 等级 1-30（默认 10）。</summary>
         public int BlurUiLevel = 10;
+        /// <summary>「消除」工具手势模式：Brush / Rectangle（独立于翻译修复设置）。</summary>
+        public string EraseGestureMode = "Brush";
+        /// <summary>「消除」工具画笔粗细 8-120（默认 28）。</summary>
+        public int EraseBrushSize = 28;
+        /// <summary>「消除」工具独立背景修复精度：Fast / Standard / Ultra（与 TranslateInpaintQuality 完全独立）。</summary>
+        public string EraseInpaintQuality = "Standard";
         /// <summary>聚光灯暗幕透明度百分比 0-100（默认 55）。</summary>
         public double SpotlightDarkness = 55;
         /// <summary>聚光灯描边粗细（默认 3）。</summary>
@@ -1272,6 +1278,9 @@ namespace ScreenCaptureTool.Core
             lines.Add("ShapeFillOpacity=" + ShapeFillOpacity.ToString(System.Globalization.CultureInfo.InvariantCulture));
             lines.Add("BlurMode=" + (BlurMode ?? "Blur"));
             lines.Add("BlurUiLevel=" + BlurUiLevel.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            lines.Add("EraseGestureMode=" + NormalizeEraseGestureMode(EraseGestureMode));
+            lines.Add("EraseBrushSize=" + Math.Clamp(EraseBrushSize, 8, 120).ToString(System.Globalization.CultureInfo.InvariantCulture));
+            lines.Add("EraseInpaintQuality=" + NormalizeEraseInpaintQuality(EraseInpaintQuality));
             lines.Add("SpotlightDarkness=" + SpotlightDarkness.ToString(System.Globalization.CultureInfo.InvariantCulture));
             lines.Add("SpotlightStrokeThickness=" + SpotlightStrokeThickness.ToString(System.Globalization.CultureInfo.InvariantCulture));
             lines.Add("SpotlightCornerRadius=" + SpotlightCornerRadius.ToString(System.Globalization.CultureInfo.InvariantCulture));
@@ -1528,6 +1537,9 @@ namespace ScreenCaptureTool.Core
             ShapeFillOpacity = other.ShapeFillOpacity;
             BlurMode = other.BlurMode;
             BlurUiLevel = other.BlurUiLevel;
+            EraseGestureMode = NormalizeEraseGestureMode(other.EraseGestureMode);
+            EraseBrushSize = Math.Clamp(other.EraseBrushSize, 8, 120);
+            EraseInpaintQuality = NormalizeEraseInpaintQuality(other.EraseInpaintQuality);
             SpotlightDarkness = other.SpotlightDarkness;
             SpotlightStrokeThickness = other.SpotlightStrokeThickness;
             // 聚光灯圆角必须一起复制。加一个设置键有**三处各自独立**的落点：字段声明 / Save 写出口 /
@@ -2088,6 +2100,12 @@ namespace ScreenCaptureTool.Core
             {
                 int v; if (int.TryParse(value, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out v)) BlurUiLevel = v;
             }
+            else if (string.Equals(key, "EraseGestureMode", StringComparison.OrdinalIgnoreCase)) EraseGestureMode = NormalizeEraseGestureMode(value);
+            else if (string.Equals(key, "EraseBrushSize", StringComparison.OrdinalIgnoreCase))
+            {
+                int v; if (int.TryParse(value, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out v)) EraseBrushSize = Math.Clamp(v, 8, 120);
+            }
+            else if (string.Equals(key, "EraseInpaintQuality", StringComparison.OrdinalIgnoreCase)) EraseInpaintQuality = NormalizeEraseInpaintQuality(value);
             else if (string.Equals(key, "SpotlightDarkness", StringComparison.OrdinalIgnoreCase))
             {
                 double v; if (double.TryParse(value, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out v)) SpotlightDarkness = v;
@@ -2617,6 +2635,34 @@ namespace ScreenCaptureTool.Core
 
         /// <summary>将背景修复精细度字符串解析为枚举。</summary>
         public static Translation.InpaintQuality ParseTranslateInpaintQuality(string value) => NormalizeTranslateInpaintQuality(value) switch
+        {
+            "Fast" => Translation.InpaintQuality.Fast,
+            "Ultra" => Translation.InpaintQuality.Ultra,
+            _ => Translation.InpaintQuality.Standard,
+        };
+
+        /// <summary>规范化「消除」工具的手势模式字符串。</summary>
+        public static string NormalizeEraseGestureMode(string value) =>
+            string.Equals(value?.Trim(), "Rectangle", StringComparison.OrdinalIgnoreCase) ? "Rectangle" : "Brush";
+
+        /// <summary>解析「消除」工具的手势模式枚举。</summary>
+        public static Capture.Annotations.InpaintGestureMode ParseEraseGestureMode(string value) =>
+            NormalizeEraseGestureMode(value) == "Rectangle"
+                ? Capture.Annotations.InpaintGestureMode.Rectangle
+                : Capture.Annotations.InpaintGestureMode.Brush;
+
+        /// <summary>规范化「消除」工具独立的背景修复精度字符串（不与翻译修复设置共享）。</summary>
+        public static string NormalizeEraseInpaintQuality(string value)
+        {
+            if (string.IsNullOrWhiteSpace(value)) return "Standard";
+            string v = value.Trim();
+            if (string.Equals(v, "Fast", StringComparison.OrdinalIgnoreCase) || string.Equals(v, "极速", StringComparison.OrdinalIgnoreCase)) return "Fast";
+            if (string.Equals(v, "Ultra", StringComparison.OrdinalIgnoreCase) || string.Equals(v, "精修", StringComparison.OrdinalIgnoreCase)) return "Ultra";
+            return "Standard";
+        }
+
+        /// <summary>解析「消除」工具独立的背景修复精度枚举。</summary>
+        public static Translation.InpaintQuality ParseEraseInpaintQuality(string value) => NormalizeEraseInpaintQuality(value) switch
         {
             "Fast" => Translation.InpaintQuality.Fast,
             "Ultra" => Translation.InpaintQuality.Ultra,

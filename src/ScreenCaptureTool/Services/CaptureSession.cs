@@ -973,6 +973,14 @@ public sealed class CaptureSession
         bool drawingArrow = false;
         bool drawingRectangle = false;
         bool drawingMosaic = false;
+        bool drawingEraseInpaint = false;
+        var eraseBrushPoints = new List<PointF>();
+        PointF[]? eraseClosedLoopPolygon = null;
+        PointF eraseRectStart = default;
+        PointF eraseRectEnd = default;
+        Task? eraseInpaintTask = null;
+        CancellationTokenSource? eraseInpaintCts = null;
+        bool completingAfterErase = false;
         bool drawingSpotlight = false;
         bool drawingEraser = false;
         EraserGestureMode eraserGestureMode = EraserGestureMode.Rectangle;
@@ -1003,7 +1011,7 @@ public sealed class CaptureSession
         // 空手按一下则是"切放大镜色值格式"——同一个按键只能靠"当时有没有在拖"分流。
         // 2026-09-20 形状/箭头/序号引线也开始吃 Shift，判据从原先的"只认画笔"扩成这一份。
         bool ShapeGestureInFlight() => drawingStroke || drawingArrow || drawingRectangle
-            || drawingMosaic || drawingSpotlight || draggingCounterTail;
+            || drawingMosaic || drawingEraseInpaint || drawingSpotlight || draggingCounterTail;
         // 画笔输入整形（One-Euro 平滑 + 最小点距）：与贴图标注共用 Core 那一份实现
         BrushInputSmoother brushSmoother = new();
         long lastBrushPreviewTick = 0;
@@ -1291,6 +1299,13 @@ public sealed class CaptureSession
 
         void CompleteCurrentSelection(CaptureCompletionAction action, MattingModelType? mattingModelType = null, Rectangle? overrideRect = null)
         {
+            if (eraseInpaintTask is { IsCompleted: false } pendingErase)
+            {
+                if (completingAfterErase) return;
+                completingAfterErase = true;
+                _ = WaitEraseThenCompleteAsync(pendingErase, action, mattingModelType, overrideRect);
+                return;
+            }
             Rectangle? final = overrideRect ?? ResolveFinalRect();
             if (final.HasValue)
             {
@@ -1306,6 +1321,14 @@ public sealed class CaptureSession
                 window.Annotation.ClearPreviewShape();
                 SettleSuccess(new CaptureCompletion(final.Value, action, mattingModelType: mattingModelType));
             }
+        }
+
+        async Task WaitEraseThenCompleteAsync(Task pendingErase, CaptureCompletionAction action, MattingModelType? mattingModelType, Rectangle? overrideRect)
+        {
+            try { await Task.WhenAny(pendingErase, Task.Delay(5000)); } catch { }
+            completingAfterErase = false;
+            if (tcs.Task.IsCompleted) return;
+            CompleteCurrentSelection(action, mattingModelType, overrideRect);
         }
 
         /// <param name="forceMode">输出模式强制覆盖："Window"=弹结果窗，"Toast"=写剪贴板+提示条；null=跟随设置。</param>
@@ -2265,8 +2288,123 @@ public sealed class CaptureSession
             CompleteCurrentSelection(CaptureCompletionAction.Matting, mattingModelType: modelType, overrideRect: final);
         }
 
+        void CancelEraseInpaint()
+        {
+            try { eraseInpaintCts?.Cancel(); } catch { }
+            eraseInpaintCts = null;
+            eraseInpaintTask = null;
+            drawingEraseInpaint = false;
+            eraseBrushPoints.Clear();
+            eraseClosedLoopPolygon = null;
+            window.Annotation.ClearErasePreviewAndPending();
+        }
+
+        async void StartEraseInpaintJob(InpaintRoiMaskResult maskRes, IReadOnlyList<PointF>? previewPoints, float brushDiam, PointF[]? loopPoly, RectangleF? previewRect)
+        {
+            if (frame == null) return;
+            var quality = window.SelectedEraseInpaintQuality;
+            // 在 UI 线程同步裁剪局部 ROI（400×300 小图 < 1ms），避免后台线程访问 frame.FullScreen 引发跨线程释放竞态
+            Bitmap roiBmp = CompositeRegionForInpaint(frame.FullScreen, frame.VirtualScreenRect, annotations, maskRes.RoiInSource);
+
+            window.Annotation.SetErasePendingOverlay(previewPoints, brushDiam, loopPoly, previewRect);
+            var cts = new CancellationTokenSource();
+            eraseInpaintCts = cts;
+            var task = Task.Run(() =>
+            {
+                using (roiBmp)
+                {
+                    return ScreenCaptureTool.Core.Translation.NeuralInpaintingService.Instance.InpaintLocalRoi(
+                        roiBmp, maskRes.RoiInSource, maskRes.RoiMask, maskRes.MaskRectInRoi, quality, cts.Token);
+                }
+            }, cts.Token);
+            eraseInpaintTask = task;
+
+            try
+            {
+                var patch = await task;
+                if (cts.IsCancellationRequested || tcs.Task.IsCompleted) return;
+                var shape = new InpaintShape(
+                    new RectangleF(patch.PatchRectInSource.X, patch.PatchRectInSource.Y, patch.PatchRectInSource.Width, patch.PatchRectInSource.Height),
+                    patch.Width, patch.Height, patch.PatchBgra);
+                captureHistory.CommitSnapshot();
+                annotations.AddShape(shape);
+                if (AppLogger.DetailedLoggingEnabled)
+                    AppLogger.Debug($"CaptureSession.EraseInpaint: 已消除 rect={shape.Rect} 闭环填充={maskRes.ClosedLoopFilled} 档位={quality}");
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception ex)
+            {
+                AppLogger.Error("CaptureSession.EraseInpaint 失败", ex);
+                StickerToastWindow.ShowAtTop("消除失败: " + ex.Message);
+            }
+            finally
+            {
+                if (ReferenceEquals(eraseInpaintCts, cts))
+                {
+                    eraseInpaintCts = null;
+                    eraseInpaintTask = null;
+                    window.Annotation.ClearErasePreviewAndPending();
+                }
+                cts.Dispose();
+            }
+        }
+
+        void FinishEraseInpaint(PointF endPt, bool forceSquare)
+        {
+            drawingEraseInpaint = false;
+            if (frame == null)
+            {
+                eraseBrushPoints.Clear();
+                eraseClosedLoopPolygon = null;
+                window.Annotation.ClearErasePreviewAndPending();
+                return;
+            }
+
+            if (window.SelectedEraseGestureMode == InpaintGestureMode.Rectangle)
+            {
+                RectangleF rect = CreateDrawRect(eraseRectStart, endPt, forceSquare);
+                if (rect.Width < DragThresholdPx || rect.Height < DragThresholdPx)
+                {
+                    window.Annotation.ClearErasePreviewAndPending();
+                    return;
+                }
+                var maskRes = InpaintMaskBuilder.BuildRectangleRoiMask(rect, frame.VirtualScreenRect);
+                if (maskRes == null)
+                {
+                    window.Annotation.ClearErasePreviewAndPending();
+                    return;
+                }
+                StartEraseInpaintJob(maskRes, null, 0f, null, rect);
+            }
+            else
+            {
+                if (eraseBrushPoints.Count == 0)
+                {
+                    window.Annotation.ClearErasePreviewAndPending();
+                    return;
+                }
+                if (MathF.Abs(endPt.X - eraseBrushPoints[^1].X) >= 1f || MathF.Abs(endPt.Y - eraseBrushPoints[^1].Y) >= 1f)
+                    eraseBrushPoints.Add(endPt);
+
+                var pointsCopy = eraseBrushPoints.ToArray();
+                float diam = window.SelectedEraseBrushSize;
+                eraseBrushPoints.Clear();
+                eraseClosedLoopPolygon = null;
+
+                var maskRes = InpaintMaskBuilder.BuildBrushRoiMask(pointsCopy, diam, frame.VirtualScreenRect);
+                if (maskRes == null)
+                {
+                    window.Annotation.ClearErasePreviewAndPending();
+                    return;
+                }
+                InpaintMaskBuilder.TryDetectClosedLoopPolygon(pointsCopy, diam, out PointF[]? loopPoly);
+                StartEraseInpaintJob(maskRes, pointsCopy, diam, loopPoly, null);
+            }
+        }
+
         void CancelCapture()
         {
+            CancelEraseInpaint();
             // 全局拖框的 Esc／不足阈值松手先撤遮罩，参数落盘与窗口清理随后按原流程完成。
             if (MouseGesture != null) HideCaptureWindowForCompletion(window);
             StopAutoHoverAnimation();
@@ -3364,7 +3502,7 @@ public sealed class CaptureSession
                 AnnotationTool.Brush => shape is StrokeShape,
                 AnnotationTool.Arrow => shape is ArrowShape,
                 AnnotationTool.Rectangle => shape is RectangleShape,
-                AnnotationTool.Mosaic => shape is BlurShape,
+                AnnotationTool.Mosaic => shape is BlurShape or InpaintShape,
                 AnnotationTool.Spotlight => shape is SpotlightShape,
                 AnnotationTool.Counter => shape is CounterShape,
                 _ => false,
@@ -3800,17 +3938,34 @@ public sealed class CaptureSession
             bool isBrush = activeAnnotationTool == AnnotationTool.Brush;
             bool isEraser = activeAnnotationTool == AnnotationTool.Eraser
                 && window.SelectedEraserMode == EraserGestureMode.Brush;
-            if (!brushPointerDip.HasValue || (!isBrush && !isEraser))
+            bool isEraseInpaintBrush = activeAnnotationTool == AnnotationTool.Mosaic
+                && window.IsEraseMode
+                && window.SelectedEraseGestureMode == InpaintGestureMode.Brush;
+            if (!brushPointerDip.HasValue || (!isBrush && !isEraser && !isEraseInpaintBrush))
             {
                 window.Annotation.SetPointerFootprint(null, 0);
                 return;
             }
-            double size = isBrush ? window.SelectedStrokeThickness : window.SelectedEraserDiameter;
+            double size = isBrush ? window.SelectedStrokeThickness
+                : isEraseInpaintBrush ? window.SelectedEraseBrushSize
+                : window.SelectedEraserDiameter;
             window.Annotation.SetPointerFootprint(brushPointerDip,
                 size * window.Annotation.ScreenToDipScale);
         }
         window.AnnotationThicknessChanged += (_, _) => UpdateBrushPointerFootprint();
         window.EraserSizeChanged += (_, _) => UpdateBrushPointerFootprint();
+        window.EraseSettingsChanged += (_, _) => UpdateBrushPointerFootprint();
+        window.EraseModeChanged += (_, _) =>
+        {
+            autoMosaicHighlights.Clear();
+            window.Annotation.ClearAutoMosaicHighlights();
+            UpdateBrushPointerFootprint();
+        };
+        window.BlurControl.BeforeEnterEraseModeAsync += async () =>
+        {
+            if (Core.Deps.DependencyManager.IsReady(Core.Deps.DepIds.Inpaint)) return true;
+            return await EnsureDependencyOnCaptureWindowAsync(window, Core.Deps.DepIds.Inpaint, "背景修复组件未就绪，已取消切换");
+        };
         window.EraserModeChanged += (_, _) =>
         {
             UpdateBrushPointerFootprint();
@@ -4214,6 +4369,7 @@ public sealed class CaptureSession
                 || drawingArrow
                 || drawingRectangle
                 || drawingMosaic
+                || drawingEraseInpaint
                 || drawingSpotlight
                 || drawingEraser
                 || draggingCounterTail
@@ -4244,7 +4400,10 @@ public sealed class CaptureSession
                 && IsPointInsideManualSelection(screenPt)
                 && (activeAnnotationTool == AnnotationTool.Brush
                     || activeAnnotationTool == AnnotationTool.Eraser
-                        && window.SelectedEraserMode == EraserGestureMode.Brush)
+                        && window.SelectedEraserMode == EraserGestureMode.Brush
+                    || activeAnnotationTool == AnnotationTool.Mosaic
+                        && window.IsEraseMode
+                        && window.SelectedEraseGestureMode == InpaintGestureMode.Brush)
                 ? dip : null;
             UpdateBrushPointerFootprint();
             bool brushCursorActive = brushPointerDip.HasValue && mode != InteractionMode.ResizingHandle;
@@ -4358,6 +4517,34 @@ public sealed class CaptureSession
                     window.SelectedShapeLineStyle,
                     window.SelectedShapeCornerRadius,
                     window.SelectedShapeFillOpacity));
+                e.Handled = true;
+                return;
+            }
+
+            if (activeAnnotationTool == AnnotationTool.Mosaic && drawingEraseInpaint)
+            {
+                var pt = new PointF(screenPt.X, screenPt.Y);
+                if (window.SelectedEraseGestureMode == InpaintGestureMode.Rectangle)
+                {
+                    eraseRectEnd = pt;
+                    RectangleF rect = CreateDrawRect(eraseRectStart, eraseRectEnd, e.KeyModifiers.HasFlag(KeyModifiers.Shift));
+                    window.Annotation.SetEraseRectPreview(rect);
+                }
+                else
+                {
+                    if (eraseBrushPoints.Count == 0)
+                    {
+                        eraseBrushPoints.Add(pt);
+                    }
+                    else
+                    {
+                        var last = eraseBrushPoints[^1];
+                        float dx = pt.X - last.X, dy = pt.Y - last.Y;
+                        if (dx * dx + dy * dy >= 4f) eraseBrushPoints.Add(pt);
+                    }
+                    InpaintMaskBuilder.TryDetectClosedLoopPolygon(eraseBrushPoints, window.SelectedEraseBrushSize, out eraseClosedLoopPolygon);
+                    window.Annotation.SetEraseBrushPreview(eraseBrushPoints.ToArray(), window.SelectedEraseBrushSize, eraseClosedLoopPolygon);
+                }
                 e.Handled = true;
                 return;
             }
@@ -4829,7 +5016,8 @@ public sealed class CaptureSession
                 if (IsPointInsideManualSelection(screenPt))
                 {
                     if (activeAnnotationTool == AnnotationTool.Brush
-                        || activeAnnotationTool == AnnotationTool.Eraser && window.SelectedEraserMode == EraserGestureMode.Brush)
+                        || activeAnnotationTool == AnnotationTool.Eraser && window.SelectedEraserMode == EraserGestureMode.Brush
+                        || activeAnnotationTool == AnnotationTool.Mosaic && window.IsEraseMode && window.SelectedEraseGestureMode == InpaintGestureMode.Brush)
                     {
                         // 起笔也由笔触圈接管，避免按下瞬间闪回箭头，或切工具后未移动就起笔时漏掉接管。
                         brushPointerDip = e.GetPosition(window);
@@ -4913,6 +5101,29 @@ public sealed class CaptureSession
                     else if (activeAnnotationTool == AnnotationTool.Mosaic)
                     {
                         PointF pt = new PointF(screenPt.X, screenPt.Y);
+                        if (window.IsEraseMode)
+                        {
+                            if (eraseInpaintTask != null && !eraseInpaintTask.IsCompleted)
+                            {
+                                e.Handled = true;
+                                return;
+                            }
+                            SelectBlurShape(null);
+                            drawingEraseInpaint = true;
+                            if (window.SelectedEraseGestureMode == InpaintGestureMode.Rectangle)
+                            {
+                                eraseRectStart = eraseRectEnd = pt;
+                                window.Annotation.SetEraseRectPreview(new RectangleF(pt.X, pt.Y, 0, 0));
+                            }
+                            else
+                            {
+                                eraseBrushPoints.Clear();
+                                eraseClosedLoopPolygon = null;
+                                eraseBrushPoints.Add(pt);
+                                window.Annotation.SetEraseBrushPreview(eraseBrushPoints.ToArray(), window.SelectedEraseBrushSize, null);
+                            }
+                            return;
+                        }
 
                         int autoIndex = autoMosaicHighlights.FindIndex(r => Contains(r, pt));
                         if (autoIndex >= 0)
@@ -5180,6 +5391,10 @@ public sealed class CaptureSession
                 {
                     FinishRectangle(new PointF(screenPt.X, screenPt.Y), e.KeyModifiers.HasFlag(KeyModifiers.Shift));
                 }
+                else if (activeAnnotationTool == AnnotationTool.Mosaic && drawingEraseInpaint)
+                {
+                    FinishEraseInpaint(new PointF(screenPt.X, screenPt.Y), e.KeyModifiers.HasFlag(KeyModifiers.Shift));
+                }
                 else if (activeAnnotationTool == AnnotationTool.Mosaic && drawingMosaic)
                 {
                     FinishMosaic(new PointF(screenPt.X, screenPt.Y), e.KeyModifiers.HasFlag(KeyModifiers.Shift));
@@ -5313,8 +5528,20 @@ public sealed class CaptureSession
             if (mode != InteractionMode.Idle) return;
             if (longScrollStarting) return;
 
-            if (activeAnnotationTool == AnnotationTool.Mosaic && !drawingMosaic)
+            if (activeAnnotationTool == AnnotationTool.Mosaic && !drawingMosaic && !drawingEraseInpaint)
             {
+                if (window.IsEraseMode)
+                {
+                    if (window.SelectedEraseGestureMode == InpaintGestureMode.Brush)
+                    {
+                        int brushDelta = e.Delta.Y > 0 ? 4 : -4;
+                        int nextSize = Math.Clamp(window.SelectedEraseBrushSize + brushDelta, 8, 120);
+                        window.BlurControl.EraseBrushSizeSlider.Value = nextSize;
+                        UpdateBrushPointerFootprint();
+                    }
+                    e.Handled = true;
+                    return;
+                }
                 int deltaLevel = e.Delta.Y > 0 ? 1 : -1;
                 if (GetSelectedBlurShape() is BlurShape selectedBlur)
                 {
@@ -6971,6 +7198,9 @@ public sealed class CaptureSession
             CounterShape counter => counter.Translated(dx - selectedScreenRect.X, dy - selectedScreenRect.Y),
             BlurShape blur => blur.WithRect(new RectangleF(
                 blur.Rect.X - selectedScreenRect.X + dx, blur.Rect.Y - selectedScreenRect.Y + dy, blur.Rect.Width, blur.Rect.Height)),
+            InpaintShape inpaint => inpaint.WithRect(new RectangleF(
+                inpaint.Rect.X - selectedScreenRect.X + dx, inpaint.Rect.Y - selectedScreenRect.Y + dy,
+                inpaint.Rect.Width, inpaint.Rect.Height)),
             SpotlightShape spotlight => spotlight.WithRect(new RectangleF(
                 spotlight.Rect.X - selectedScreenRect.X + dx, spotlight.Rect.Y - selectedScreenRect.Y + dy,
                 spotlight.Rect.Width, spotlight.Rect.Height)),
@@ -7070,7 +7300,7 @@ public sealed class CaptureSession
         if (bitmap == null || annotations == null || annotations.Count == 0) return;
         ErasureShape[] erasures = annotations.Shapes.OfType<ErasureShape>().ToArray();
 
-        // 叠放顺序与截图预览一致：模糊/马赛克 → 聚光灯暗幕与边框 → 线条/箭头/形状/序号。
+        // 叠放顺序与截图预览一致：模糊/马赛克/消除 → 聚光灯暗幕与边框 → 线条/箭头/形状/序号。
         foreach (AnnotationShape shape in annotations.Shapes)
         {
             if (shape is BlurShape blur)
@@ -7078,6 +7308,13 @@ public sealed class CaptureSession
                 ErasureMark[] marks = ErasureMarksFor(erasures, blur.Id, blur.Bounds);
                 using Bitmap? before = marks.Length > 0 ? (Bitmap)bitmap.Clone() : null;
                 ApplyBlurShape(bitmap, selectedScreenRect, virtualScreenRect, blur);
+                if (before != null) RestoreErasedPixels(bitmap, before, selectedScreenRect, marks);
+            }
+            else if (shape is InpaintShape inpaint)
+            {
+                ErasureMark[] marks = ErasureMarksFor(erasures, inpaint.Id, inpaint.Bounds);
+                using Bitmap? before = marks.Length > 0 ? (Bitmap)bitmap.Clone() : null;
+                ApplyInpaintShape(bitmap, selectedScreenRect, inpaint);
                 if (before != null) RestoreErasedPixels(bitmap, before, selectedScreenRect, marks);
             }
         }
@@ -7825,6 +8062,90 @@ public sealed class CaptureSession
     private static void ApplyScaledBlurShape(Bitmap bitmap, Rectangle local, BlurShape shape)
     {
         GaussianBlurHelper.ApplyGaussianBlur(bitmap, local, shape.Intensity);
+    }
+
+    internal static unsafe void ApplyInpaintShape(Bitmap bitmap, Rectangle selectedScreenRect, InpaintShape shape)
+    {
+        int dstX = (int)MathF.Round(shape.Rect.X) - selectedScreenRect.X;
+        int dstY = (int)MathF.Round(shape.Rect.Y) - selectedScreenRect.Y;
+        var patchRect = new Rectangle(dstX, dstY, shape.PatchWidth, shape.PatchHeight);
+        var clipped = Rectangle.Intersect(patchRect, new Rectangle(0, 0, bitmap.Width, bitmap.Height));
+        if (clipped.Width <= 0 || clipped.Height <= 0) return;
+
+        int srcOffX = clipped.X - dstX;
+        int srcOffY = clipped.Y - dstY;
+        int patchStride = shape.PatchWidth * 4;
+
+        var data = bitmap.LockBits(clipped, ImageLockMode.ReadWrite, PixelFormat.Format32bppArgb);
+        try
+        {
+            byte* dstBase = (byte*)data.Scan0;
+            for (int y = 0; y < clipped.Height; y++)
+            {
+                byte* dstRow = dstBase + (long)y * data.Stride;
+                int srcRow = (srcOffY + y) * patchStride + srcOffX * 4;
+                for (int x = 0; x < clipped.Width; x++)
+                {
+                    int sp = srcRow + x * 4;
+                    byte sa = shape.PatchBgra[sp + 3];
+                    if (sa == 0) continue;
+
+                    int dp = x * 4;
+                    if (sa == 255)
+                    {
+                        dstRow[dp + 0] = shape.PatchBgra[sp + 0];
+                        dstRow[dp + 1] = shape.PatchBgra[sp + 1];
+                        dstRow[dp + 2] = shape.PatchBgra[sp + 2];
+                        dstRow[dp + 3] = 255;
+                    }
+                    else
+                    {
+                        int inv = 255 - sa;
+                        dstRow[dp + 0] = (byte)((shape.PatchBgra[sp + 0] * sa + dstRow[dp + 0] * inv + 127) / 255);
+                        dstRow[dp + 1] = (byte)((shape.PatchBgra[sp + 1] * sa + dstRow[dp + 1] * inv + 127) / 255);
+                        dstRow[dp + 2] = (byte)((shape.PatchBgra[sp + 2] * sa + dstRow[dp + 2] * inv + 127) / 255);
+                        dstRow[dp + 3] = (byte)Math.Min(255, sa + (dstRow[dp + 3] * inv + 127) / 255);
+                    }
+                }
+            }
+        }
+        finally
+        {
+            bitmap.UnlockBits(data);
+        }
+    }
+
+    /// <summary>
+    /// 裁剪局部底图并按顺序烘焙已有的马赛克/模糊/消除图元（支持连续重叠消除无缝叠加）。
+    /// </summary>
+    internal static Bitmap CompositeRegionForInpaint(
+        Bitmap sourceBitmap,
+        Rectangle sourceScreenRect,
+        AnnotationDocument annotations,
+        Rectangle roiScreen)
+    {
+        var srcLocal = new Rectangle(
+            roiScreen.X - sourceScreenRect.X,
+            roiScreen.Y - sourceScreenRect.Y,
+            roiScreen.Width,
+            roiScreen.Height);
+        srcLocal.Intersect(new Rectangle(0, 0, sourceBitmap.Width, sourceBitmap.Height));
+        Bitmap roi = sourceBitmap.Clone(srcLocal, PixelFormat.Format32bppArgb);
+        if (annotations == null || annotations.Count == 0) return roi;
+
+        var roiRect = new Rectangle(
+            sourceScreenRect.X + srcLocal.X,
+            sourceScreenRect.Y + srcLocal.Y,
+            srcLocal.Width,
+            srcLocal.Height);
+        foreach (AnnotationShape shape in annotations.Shapes)
+        {
+            if (shape is BlurShape blur && blur.Bounds.IntersectsWith(roiRect))
+                ApplyBlurShape(roi, roiRect, sourceScreenRect, blur);
+            else if (shape is InpaintShape inpaint && inpaint.Bounds.IntersectsWith(roiRect))
+                ApplyInpaintShape(roi, roiRect, inpaint);
+        }
+        return roi;
     }
 
     private static PointF ToLocalPoint(PointF screenPoint, Rectangle selectedScreenRect)

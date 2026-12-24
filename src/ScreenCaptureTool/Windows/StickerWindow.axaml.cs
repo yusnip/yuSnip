@@ -40,11 +40,23 @@ public partial class StickerWindow : Window, ScreenCaptureTool.Services.IAnnotat
     private static readonly Cursor HiddenAnnotationCursor = new(StandardCursorType.None);
     private static readonly Cursor RectangleEraserCursor = new(StandardCursorType.Cross);
     private Avalonia.Point? _annotationPointerDip;
+    private bool _drawingStickerEraseInpaint;
+    private readonly List<System.Drawing.PointF> _stickerEraseBrushPoints = new();
+    private System.Drawing.PointF[]? _stickerEraseClosedLoop;
+    private System.Drawing.PointF _stickerEraseRectStart;
+    private System.Drawing.PointF _stickerEraseRectEnd;
+    private System.Threading.Tasks.Task? _stickerEraseInpaintTask;
+    private System.Threading.CancellationTokenSource? _stickerEraseInpaintCts;
+
+    private bool IsStickerEraseBrushActive =>
+        _activeAnnotationTool == ToolMode.Blur
+        && _annotationPalette?.ToolbarControl.IsEraseMode == true
+        && _annotationPalette.ToolbarControl.EraseGestureMode == Annotations.InpaintGestureMode.Brush;
 
     private void UpdateAnnotationPointerFootprint()
     {
         if (!_isAnnotating || _annotationPointerDip is not Avalonia.Point position
-            || _activeAnnotationTool is not (ToolMode.Brush or ToolMode.Eraser)
+            || (_activeAnnotationTool is not (ToolMode.Brush or ToolMode.Eraser) && !IsStickerEraseBrushActive)
             || StickerAnnotationLayer == null)
         {
             StickerAnnotationLayer?.SetPointerFootprint(null, 0);
@@ -53,9 +65,92 @@ public partial class StickerWindow : Window, ScreenCaptureTool.Services.IAnnotat
         var toolbar = _annotationPalette?.ToolbarControl;
         double size = _activeAnnotationTool == ToolMode.Brush
             ? (toolbar?.StrokeThickness ?? 1)
-            : (toolbar?.EraserDiameter ?? 1);
+            : IsStickerEraseBrushActive
+                ? (toolbar?.EraseBrushSize ?? 28)
+                : (toolbar?.EraserDiameter ?? 1);
         StickerAnnotationLayer.SetPointerFootprint(position,
             size * StickerAnnotationLayer.ScreenToDipScale);
+    }
+
+    private void CancelStickerEraseInpaint()
+    {
+        try { _stickerEraseInpaintCts?.Cancel(); } catch { }
+        _stickerEraseInpaintCts = null;
+        _stickerEraseInpaintTask = null;
+        _drawingStickerEraseInpaint = false;
+        _stickerEraseBrushPoints.Clear();
+        _stickerEraseClosedLoop = null;
+        StickerAnnotationLayer?.ClearErasePreviewAndPending();
+    }
+
+    private static System.Drawing.RectangleF CreateStickerEraseRect(System.Drawing.PointF a, System.Drawing.PointF b, bool forceSquare)
+    {
+        float dx = b.X - a.X, dy = b.Y - a.Y;
+        if (forceSquare)
+        {
+            float side = MathF.Min(MathF.Abs(dx), MathF.Abs(dy));
+            dx = MathF.Sign(dx) * side;
+            dy = MathF.Sign(dy) * side;
+        }
+        float x0 = MathF.Min(a.X, a.X + dx);
+        float y0 = MathF.Min(a.Y, a.Y + dy);
+        return new System.Drawing.RectangleF(x0, y0, MathF.Abs(dx), MathF.Abs(dy));
+    }
+
+    private async void StartStickerEraseInpaintJob(
+        Annotations.InpaintRoiMaskResult maskRes,
+        IReadOnlyList<System.Drawing.PointF>? previewPoints,
+        float brushDiam,
+        System.Drawing.PointF[]? loopPoly,
+        System.Drawing.RectangleF? previewRect)
+    {
+        if (_annotationCleanSource == null || _annotationSession == null || StickerAnnotationLayer == null) return;
+        var toolbar = _annotationPalette?.ToolbarControl;
+        var quality = toolbar?.EraseQuality ?? Core.Translation.InpaintQuality.Standard;
+        var sourceBounds = new System.Drawing.Rectangle(0, 0, _annotationCleanSource.Width, _annotationCleanSource.Height);
+        // UI 线程同步裁剪并烘焙局部 ROI，后台线程仅独占处理该小图
+        System.Drawing.Bitmap roiBmp = CaptureSession.CompositeRegionForInpaint(
+            _annotationCleanSource, sourceBounds, _annotationSession.Document, maskRes.RoiInSource);
+
+        StickerAnnotationLayer.SetErasePendingOverlay(previewPoints, brushDiam, loopPoly, previewRect);
+        var cts = new System.Threading.CancellationTokenSource();
+        _stickerEraseInpaintCts = cts;
+        var task = System.Threading.Tasks.Task.Run(() =>
+        {
+            using (roiBmp)
+            {
+                return Core.Translation.NeuralInpaintingService.Instance.InpaintLocalRoi(
+                    roiBmp, maskRes.RoiInSource, maskRes.RoiMask, maskRes.MaskRectInRoi, quality, cts.Token);
+            }
+        }, cts.Token);
+        _stickerEraseInpaintTask = task;
+
+        try
+        {
+            var patch = await task;
+            if (cts.IsCancellationRequested || !_isAnnotating || _annotationSession == null) return;
+            var shape = new Annotations.InpaintShape(
+                new System.Drawing.RectangleF(patch.PatchRectInSource.X, patch.PatchRectInSource.Y, patch.PatchRectInSource.Width, patch.PatchRectInSource.Height),
+                patch.Width, patch.Height, patch.PatchBgra);
+            _annotationSession.Document.AddShape(shape);
+            CommitAnnotationChange();
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            AppLogger.Error("StickerWindow.EraseInpaint 失败", ex);
+            StickerToastWindow.ShowAtTop("消除失败: " + ex.Message);
+        }
+        finally
+        {
+            if (ReferenceEquals(_stickerEraseInpaintCts, cts))
+            {
+                _stickerEraseInpaintCts = null;
+                _stickerEraseInpaintTask = null;
+                StickerAnnotationLayer?.ClearErasePreviewAndPending();
+            }
+            cts.Dispose();
+        }
     }
     private ScreenCaptureTool.Core.Capture.ToolMode _activeAnnotationTool = ScreenCaptureTool.Core.Capture.ToolMode.None;
     /// <summary>当前选中工具的浮窗键名（与 AnnotationToolbar 的 ToolKey 同一口径），null=未选工具。</summary>
@@ -695,6 +790,11 @@ public partial class StickerWindow : Window, ScreenCaptureTool.Services.IAnnotat
             _annotationPalette.ToolbarControl.StylePartChanged += ApplyToolbarStyleToSelection;
             // 序号类型档（123 / ABC / ⅠⅡⅢ / 一二三）：与其余样式档不同，它要回改图上已有序号（截图侧同一口径）
             _annotationPalette.ToolbarControl.CounterSerialKindChanged += ApplyCounterSerialKindToAll;
+            _annotationPalette.ToolbarControl.BeforeEnterEraseModeAsync += async () =>
+            {
+                if (Core.Deps.DependencyManager.IsReady(Core.Deps.DepIds.Inpaint)) return true;
+                return await DependencyGate.EnsureAsync(Core.Deps.DepIds.Inpaint);
+            };
             // 参数条出现/消失会改变浮窗宽高，浮窗要重新以贴图居中
             _annotationPalette.ToolbarLayoutChanged += UpdateAnnotationPalettePosition;
             // 先注入再 ApplyDefaults：文本那 12 个 Text* 键由控制器读取，注入晚了浮窗起点就会与截图不一致
@@ -756,6 +856,7 @@ public partial class StickerWindow : Window, ScreenCaptureTool.Services.IAnnotat
         // 更直接——它就是"松手把浮条贴回新位置"那一句），先藏后贴＝退出标注后留下一条挂在画面上的浮条。
         HideSpotlightRadiusPill();
         HideCounterPill();
+        CancelStickerEraseInpaint();
         _annotationController?.Cancel();
         // 编辑中直接退出：先把在输入的字收进活树状态，随后 CreateTextSnapshot 才拿得到它
         TextTool.EndActiveTextEditing(caller);
@@ -3554,6 +3655,34 @@ _sourcePixelHeight = _bitmap.Height;
                     return;
                 }
             }
+            if (_activeAnnotationTool == ToolMode.Blur
+                && _annotationPalette?.ToolbarControl.IsEraseMode == true
+                && _annotationCleanSource != null
+                && ((IAnnotationHost)this).TryGetAnnotationPoint(winPos, out Avalonia.Point contentPt))
+            {
+                if (_stickerEraseInpaintTask != null && !_stickerEraseInpaintTask.IsCompleted)
+                {
+                    e.Handled = true;
+                    return;
+                }
+                var pt = new System.Drawing.PointF((float)contentPt.X, (float)contentPt.Y);
+                ClearAllAnnotationSelections();
+                _drawingStickerEraseInpaint = true;
+                if (_annotationPalette.ToolbarControl.EraseGestureMode == Annotations.InpaintGestureMode.Rectangle)
+                {
+                    _stickerEraseRectStart = _stickerEraseRectEnd = pt;
+                    StickerAnnotationLayer?.SetEraseRectPreview(new System.Drawing.RectangleF(pt.X, pt.Y, 0, 0));
+                }
+                else
+                {
+                    _stickerEraseBrushPoints.Clear();
+                    _stickerEraseClosedLoop = null;
+                    _stickerEraseBrushPoints.Add(pt);
+                    StickerAnnotationLayer?.SetEraseBrushPreview(_stickerEraseBrushPoints.ToArray(), _annotationPalette.ToolbarControl.EraseBrushSize, null);
+                }
+                e.Handled = true;
+                return;
+            }
             var settings = CreateGestureSettings(Anno.ArrowScale);
             if (_annotationController.Begin(winPos, settings))
             {
@@ -3798,6 +3927,7 @@ _sourcePixelHeight = _bitmap.Height;
     {
         if (HandleCanvasMoved(e)) return;
         if (_isAnnotating && (_activeAnnotationTool == ToolMode.Brush
+            || IsStickerEraseBrushActive
             || _activeAnnotationTool == ToolMode.Eraser
                 && _annotationPalette?.ToolbarControl.EraserMode == ScreenCaptureTool.Core.Capture.Annotations.EraserGestureMode.Brush)
             && StickerAnnotationLayer is { IsVisible: true } layer)
@@ -3837,6 +3967,36 @@ _sourcePixelHeight = _bitmap.Height;
                 RequestAnnotationShapeMove(e.GetPosition(this));
             else
                 EndAnnotationShapeMove(_annoPointer);
+            e.Handled = true;
+            return;
+        }
+
+        if (_isAnnotating && _drawingStickerEraseInpaint)
+        {
+            if (((IAnnotationHost)this).TryGetAnnotationPoint(e.GetPosition(this), out Avalonia.Point contentPt))
+            {
+                var pt = new System.Drawing.PointF((float)contentPt.X, (float)contentPt.Y);
+                var tb = _annotationPalette?.ToolbarControl;
+                if (tb?.EraseGestureMode == Annotations.InpaintGestureMode.Rectangle)
+                {
+                    _stickerEraseRectEnd = pt;
+                    var rect = CreateStickerEraseRect(_stickerEraseRectStart, _stickerEraseRectEnd, e.KeyModifiers.HasFlag(Avalonia.Input.KeyModifiers.Shift));
+                    StickerAnnotationLayer?.SetEraseRectPreview(rect);
+                }
+                else
+                {
+                    float diam = tb?.EraseBrushSize ?? 28f;
+                    if (_stickerEraseBrushPoints.Count == 0) _stickerEraseBrushPoints.Add(pt);
+                    else
+                    {
+                        var last = _stickerEraseBrushPoints[^1];
+                        float dx = pt.X - last.X, dy = pt.Y - last.Y;
+                        if (dx * dx + dy * dy >= 4f) _stickerEraseBrushPoints.Add(pt);
+                    }
+                    Annotations.InpaintMaskBuilder.TryDetectClosedLoopPolygon(_stickerEraseBrushPoints, diam, out _stickerEraseClosedLoop);
+                    StickerAnnotationLayer?.SetEraseBrushPreview(_stickerEraseBrushPoints.ToArray(), diam, _stickerEraseClosedLoop);
+                }
+            }
             e.Handled = true;
             return;
         }
@@ -4583,6 +4743,56 @@ _sourcePixelHeight = _bitmap.Height;
         if (Anno.IsEditingShape)
         {
             EndAnnotationShapeMove(e.Pointer);
+            e.Handled = true;
+            return;
+        }
+
+        if (_isAnnotating && _drawingStickerEraseInpaint)
+        {
+            _drawingStickerEraseInpaint = false;
+            var tb = _annotationPalette?.ToolbarControl;
+            if (_annotationCleanSource == null || tb == null
+                || !((IAnnotationHost)this).TryGetAnnotationPoint(e.GetPosition(this), out Avalonia.Point contentPt))
+            {
+                _stickerEraseBrushPoints.Clear();
+                _stickerEraseClosedLoop = null;
+                StickerAnnotationLayer?.ClearErasePreviewAndPending();
+                e.Handled = true;
+                return;
+            }
+            var endPt = new System.Drawing.PointF((float)contentPt.X, (float)contentPt.Y);
+            var srcBounds = new System.Drawing.Rectangle(0, 0, _annotationCleanSource.Width, _annotationCleanSource.Height);
+            if (tb.EraseGestureMode == Annotations.InpaintGestureMode.Rectangle)
+            {
+                var rect = CreateStickerEraseRect(_stickerEraseRectStart, endPt, e.KeyModifiers.HasFlag(Avalonia.Input.KeyModifiers.Shift));
+                var maskRes = rect.Width >= CaptureSession.DragThresholdPx && rect.Height >= CaptureSession.DragThresholdPx
+                    ? Annotations.InpaintMaskBuilder.BuildRectangleRoiMask(rect, srcBounds)
+                    : null;
+                if (maskRes == null) StickerAnnotationLayer?.ClearErasePreviewAndPending();
+                else StartStickerEraseInpaintJob(maskRes, null, 0f, null, rect);
+            }
+            else
+            {
+                if (_stickerEraseBrushPoints.Count == 0)
+                {
+                    StickerAnnotationLayer?.ClearErasePreviewAndPending();
+                    e.Handled = true;
+                    return;
+                }
+                if (MathF.Abs(endPt.X - _stickerEraseBrushPoints[^1].X) >= 1f || MathF.Abs(endPt.Y - _stickerEraseBrushPoints[^1].Y) >= 1f)
+                    _stickerEraseBrushPoints.Add(endPt);
+                var ptsCopy = _stickerEraseBrushPoints.ToArray();
+                float diam = tb.EraseBrushSize;
+                _stickerEraseBrushPoints.Clear();
+                _stickerEraseClosedLoop = null;
+                var maskRes = Annotations.InpaintMaskBuilder.BuildBrushRoiMask(ptsCopy, diam, srcBounds);
+                if (maskRes == null) StickerAnnotationLayer?.ClearErasePreviewAndPending();
+                else
+                {
+                    Annotations.InpaintMaskBuilder.TryDetectClosedLoopPolygon(ptsCopy, diam, out var loopPoly);
+                    StartStickerEraseInpaintJob(maskRes, ptsCopy, diam, loopPoly, null);
+                }
+            }
             e.Handled = true;
             return;
         }

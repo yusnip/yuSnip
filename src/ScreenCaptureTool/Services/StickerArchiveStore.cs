@@ -517,6 +517,17 @@ public static class StickerArchiveStore
                 w.WriteEndObject();
                 break;
 
+            case Annotations.InpaintShape ip:
+                w.WriteStartObject();
+                w.WriteString("kind", "inpaint");
+                WriteGuid(w, ip.Id);
+                WriteRect(w, "rect", ip.Rect);
+                w.WriteNumber("pw", ip.PatchWidth);
+                w.WriteNumber("ph", ip.PatchHeight);
+                w.WriteString("patchPng", EncodeInpaintPatchPngBase64(ip));
+                w.WriteEndObject();
+                break;
+
             default:
                 AppLogger.Warn("StickerArchive: 未登记的标注类型，跳过存档。" + shape.GetType().Name);
                 break;
@@ -761,6 +772,16 @@ public static class StickerArchiveStore
                     ReadRect(e, "rect"), EnumOr(e, "mode", Annotations.BlurMode.Blur),
                     GetInt(e, "uiLevel", 5), id);
 
+            case "inpaint":
+                {
+                    int pw = GetInt(e, "pw", 0);
+                    int ph = GetInt(e, "ph", 0);
+                    string b64 = GetString(e, "patchPng", "");
+                    byte[]? bgra = DecodeInpaintPatchPngBase64(b64, pw, ph);
+                    if (bgra == null) return null;
+                    return new Annotations.InpaintShape(ReadRect(e, "rect"), pw, ph, bgra, id);
+                }
+
             default:
                 AppLogger.Warn("StickerArchive: 存档里有未登记的图元类型，跳过。kind=" + kind);
                 return null;
@@ -878,5 +899,66 @@ public static class StickerArchiveStore
         }
         catch { }
         return fallback;
+    }
+
+    private static unsafe string EncodeInpaintPatchPngBase64(Annotations.InpaintShape ip)
+    {
+        using var bmp = new System.Drawing.Bitmap(ip.PatchWidth, ip.PatchHeight, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+        var data = bmp.LockBits(
+            new System.Drawing.Rectangle(0, 0, ip.PatchWidth, ip.PatchHeight),
+            System.Drawing.Imaging.ImageLockMode.WriteOnly,
+            System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+        try
+        {
+            int rowBytes = ip.PatchWidth * 4;
+            for (int y = 0; y < ip.PatchHeight; y++)
+            {
+                System.Runtime.InteropServices.Marshal.Copy(ip.PatchBgra, y * rowBytes, data.Scan0 + y * data.Stride, rowBytes);
+            }
+        }
+        finally { bmp.UnlockBits(data); }
+        using var ms = new MemoryStream();
+        bmp.Save(ms, System.Drawing.Imaging.ImageFormat.Png);
+        return Convert.ToBase64String(ms.ToArray());
+    }
+
+    private static unsafe byte[]? DecodeInpaintPatchPngBase64(string base64, int expectedW, int expectedH)
+    {
+        if (string.IsNullOrEmpty(base64) || expectedW <= 0 || expectedH <= 0) return null;
+        try
+        {
+            byte[] png = Convert.FromBase64String(base64);
+            using var ms = new MemoryStream(png);
+            using var loaded = new System.Drawing.Bitmap(ms);
+            if (loaded.Width != expectedW || loaded.Height != expectedH) return null;
+            using var argb = loaded.PixelFormat == System.Drawing.Imaging.PixelFormat.Format32bppArgb
+                ? loaded.Clone(new System.Drawing.Rectangle(0, 0, expectedW, expectedH), System.Drawing.Imaging.PixelFormat.Format32bppArgb)
+                : new System.Drawing.Bitmap(expectedW, expectedH, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+            if (loaded.PixelFormat != System.Drawing.Imaging.PixelFormat.Format32bppArgb)
+            {
+                using var g = System.Drawing.Graphics.FromImage(argb);
+                g.DrawImageUnscaled(loaded, 0, 0);
+            }
+            byte[] buf = new byte[expectedW * expectedH * 4];
+            var data = argb.LockBits(
+                new System.Drawing.Rectangle(0, 0, expectedW, expectedH),
+                System.Drawing.Imaging.ImageLockMode.ReadOnly,
+                System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+            try
+            {
+                int rowBytes = expectedW * 4;
+                for (int y = 0; y < expectedH; y++)
+                {
+                    System.Runtime.InteropServices.Marshal.Copy(data.Scan0 + y * data.Stride, buf, y * rowBytes, rowBytes);
+                }
+            }
+            finally { argb.UnlockBits(data); }
+            return buf;
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("StickerArchive: 解码消除补丁失败: " + ex.Message);
+            return null;
+        }
     }
 }

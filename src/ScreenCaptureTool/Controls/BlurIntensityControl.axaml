@@ -8,11 +8,52 @@
         <Button x:Name="MosaicButton" Classes="toolIcon" ToolTip.Tip="马赛克" Click="OnMosaicClick">
             <Path Fill="{DynamicResource SctIconBrush}" Stretch="Uniform" Width="16" Height="16" Data="M725.333333 78.933333A219.733333 219.733333 0 0 1 945.066667 298.666667v426.666666A219.733333 219.733333 0 0 1 725.333333 945.066667H298.666667A219.733333 219.733333 0 0 1 78.933333 725.333333V298.666667A219.733333 219.733333 0 0 1 298.666667 78.933333h426.666666z m-213.333333 98.090667L298.666667 177.066667A121.6 121.6 0 0 0 177.066667 298.666667l-0.042667 213.333333H512l-0.042667 334.933333H725.333333A121.6 121.6 0 0 0 846.933333 725.333333v-213.333333H512V177.024z" />
         </Button>
+        <Button x:Name="EraseButton" Classes="toolIcon" ToolTip.Tip="消除（涂抹或圈选智能移除背景）" Click="OnEraseClick">
+            <Path Fill="{DynamicResource SctIconBrush}" Stretch="Uniform" Width="16" Height="16"
+                  Data="M 12 2.5 L 13.85 8.15 L 19.5 10 L 13.85 11.85 L 12 17.5 L 10.15 11.85 L 4.5 10 L 10.15 8.15 Z M 18.5 15 L 19.35 17.65 L 22 18.5 L 19.35 19.35 L 18.5 22 L 17.65 19.35 L 15 18.5 L 17.65 17.65 Z M 5.5 3.5 L 6.1 5.4 L 8 6 L 6.1 6.6 L 5.5 8.5 L 4.9 6.6 L 3 6 L 4.9 5.4 Z" />
+        </Button>
         <Border Width="1" Height="16" Background="{DynamicResource SctSeparatorBrush}" Margin="4,0" />
-        <TextBlock Text="强度" VerticalAlignment="Center" Classes="secondary" Margin="1,0,3,0" />
-        <Slider x:Name="IntensitySlider" Classes="compactSlider" Width="76" Minimum="1" Maximum="30" Value="10"
-                TickFrequency="1" IsSnapToTickEnabled="True" />
-        <TextBlock x:Name="IntensityText" Text="10" Width="24" Height="28" LineHeight="28"
-                   TextAlignment="Center" VerticalAlignment="Center" FontWeight="SemiBold" />
+
+        <!-- 模糊 / 马赛克：强度 -->
+        <StackPanel x:Name="BlurStrengthPanel" Orientation="Horizontal" VerticalAlignment="Center">
+            <TextBlock Text="强度" VerticalAlignment="Center" Classes="secondary" Margin="1,0,3,0" />
+            <Slider x:Name="IntensitySlider" Classes="compactSlider" Width="76" Minimum="1" Maximum="30" Value="10"
+                    TickFrequency="1" IsSnapToTickEnabled="True" />
+            <TextBlock x:Name="IntensityText" Text="10" Width="24" Height="28" LineHeight="28"
+                       TextAlignment="Center" VerticalAlignment="Center" FontWeight="SemiBold" />
+        </StackPanel>
+
+        <!-- 消除：手势方式 + 笔刷粗细 + 独立修复精度 -->
+        <StackPanel x:Name="EraseOptionsPanel" Orientation="Horizontal" VerticalAlignment="Center" IsVisible="False" Spacing="2">
+            <Button x:Name="EraseBrushButton" Classes="toolIcon" ToolTip.Tip="画笔涂抹（闭合圈选自动填满内部）" Click="OnEraseBrushClick">
+                <Path Fill="Transparent" Stroke="{DynamicResource SctIconBrush}" StrokeThickness="1.8"
+                      StrokeLineCap="Round" StrokeJoin="Round" Width="16" Height="16" Stretch="Uniform"
+                      Data="M 4 20 L 4 16 L 16 4 A 2.8 2.8 0 0 1 20 8 L 8 20 Z M 14.5 5.5 L 18.5 9.5 M 4 16 L 8 20" />
+            </Button>
+            <Button x:Name="EraseRectButton" Classes="toolIcon" ToolTip.Tip="矩形框选消除" Click="OnEraseRectClick">
+                <Path Fill="Transparent" Stroke="{DynamicResource SctIconBrush}" StrokeThickness="1.8"
+                      StrokeLineCap="Round" StrokeJoin="Round" Width="16" Height="16" Stretch="Uniform"
+                      Data="M 6.5 4.5 H 17.5 A 2 2 0 0 1 19.5 6.5 V 17.5 A 2 2 0 0 1 17.5 19.5 H 6.5 A 2 2 0 0 1 4.5 17.5 V 6.5 A 2 2 0 0 1 6.5 4.5 Z" />
+            </Button>
+            <StackPanel x:Name="EraseBrushSizePanel" Orientation="Horizontal" VerticalAlignment="Center" Margin="2,0,0,0">
+                <Slider x:Name="EraseSizeSlider" Classes="compactSlider" Width="64" Minimum="8" Maximum="120" Value="28"
+                        TickFrequency="2" IsSnapToTickEnabled="True" />
+                <TextBlock x:Name="EraseSizeText" Text="28" Width="26" Height="28" LineHeight="28"
+                           TextAlignment="Center" VerticalAlignment="Center" FontWeight="SemiBold" />
+            </StackPanel>
+            <Border Width="1" Height="16" Background="{DynamicResource SctSeparatorBrush}" Margin="4,0" />
+            <Button x:Name="EraseQualityFastButton" Classes="tool" MinWidth="36" Padding="6,0"
+                    ToolTip.Tip="极速：单次全局修复，速度最快" Click="OnEraseQualityFastClick">
+                <TextBlock Text="极速" FontSize="12" />
+            </Button>
+            <Button x:Name="EraseQualityStandardButton" Classes="tool" MinWidth="36" Padding="6,0"
+                    ToolTip.Tip="标准：短边 1024px 均衡修补（推荐）" Click="OnEraseQualityStandardClick">
+                <TextBlock Text="标准" FontSize="12" />
+            </Button>
+            <Button x:Name="EraseQualityUltraButton" Classes="tool" MinWidth="36" Padding="6,0"
+                    ToolTip.Tip="精修：1536px 高清修补并还原纹理颗粒" Click="OnEraseQualityUltraClick">
+                <TextBlock Text="精修" FontSize="12" />
+            </Button>
+        </StackPanel>
     </StackPanel>
 </UserControl>
