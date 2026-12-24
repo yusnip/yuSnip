@@ -29,12 +29,24 @@ public sealed class NeuralInpaintingService : IDisposable
     public const string ModelFileName = "inpainting_lama_2025jan.onnx";
     public const int TileSize = 512;
 
+    /// <summary>供基准测试临时切换对比模型（如 MI-GAN 512 ONNX），不影响已安装组件。</summary>
+    internal static string? ModelPathOverride { get; set; }
+
+    private enum InpaintModelKind
+    {
+        Lama,
+        MiGanRaw,
+        MiGanPipeline,
+    }
+
     private readonly object _syncLock = new();
     private readonly object _inferLock = new();
     private InferenceSession? _session;
     private string? _loadedModelPath;
     private string _imageInputName = "image";
     private string _maskInputName = "mask";
+    private bool _singleFourChannelInput;
+    private InpaintModelKind _modelKind = InpaintModelKind.Lama;
     private bool _disposed;
     private Timer? _idleTimer;
 
@@ -48,6 +60,10 @@ public sealed class NeuralInpaintingService : IDisposable
     {
         try
         {
+            string? overridePath = ModelPathOverride;
+            if (!string.IsNullOrEmpty(overridePath) && File.Exists(overridePath))
+                return overridePath;
+
             string? depPath = DependencyManager.FilePath(DepIds.Inpaint, ModelFileName);
             if (!string.IsNullOrEmpty(depPath) && File.Exists(depPath))
                 return depPath;
@@ -145,8 +161,14 @@ public sealed class NeuralInpaintingService : IDisposable
             InferenceSession? session = null;
 
             var fi = new FileInfo(path);
+            bool isDefaultLama = string.Equals(fi.Name, ModelFileName, StringComparison.OrdinalIgnoreCase);
+            string modelTag = isDefaultLama
+                ? "lama"
+                : Path.GetFileNameWithoutExtension(fi.Name).Replace(" ", "_").ToLowerInvariant();
+            if (modelTag.Length > 24) modelTag = modelTag[..24];
+            string cachePrefix = isDefaultLama ? "lama_opt_cpu" : $"inpaint_opt_cpu_{modelTag}";
             string cacheDir = Path.Combine(AppSettings.SettingsDirectory, "cache");
-            string cachePath = Path.Combine(cacheDir, $"lama_opt_cpu_{fi.Length}_{fi.LastWriteTimeUtc.Ticks}.onnx");
+            string cachePath = Path.Combine(cacheDir, $"{cachePrefix}_{fi.Length}_{fi.LastWriteTimeUtc.Ticks}.onnx");
 
             if (File.Exists(cachePath) && new FileInfo(cachePath).Length > 10 * 1024 * 1024)
             {
@@ -205,16 +227,47 @@ public sealed class NeuralInpaintingService : IDisposable
             }
 
             var keys = session.InputMetadata.Keys.ToList();
-            _imageInputName = keys.FirstOrDefault(k =>
-                k.Contains("img", StringComparison.OrdinalIgnoreCase) ||
-                k.Contains("image", StringComparison.OrdinalIgnoreCase)) ?? keys[0];
-            _maskInputName = keys.FirstOrDefault(k =>
-                k.Contains("mask", StringComparison.OrdinalIgnoreCase)) ?? keys[1];
+            _singleFourChannelInput = false;
+            _modelKind = InpaintModelKind.Lama;
+
+            if (keys.Count == 1)
+            {
+                _imageInputName = keys[0];
+                _maskInputName = keys[0];
+                var meta0 = session.InputMetadata[_imageInputName];
+                if (meta0.Dimensions.Length == 4 && meta0.Dimensions[1] == 4)
+                {
+                    _singleFourChannelInput = true;
+                    _modelKind = InpaintModelKind.MiGanRaw;
+                }
+            }
+            else
+            {
+                _imageInputName = keys.FirstOrDefault(k =>
+                    k.Contains("img", StringComparison.OrdinalIgnoreCase) ||
+                    k.Contains("image", StringComparison.OrdinalIgnoreCase)) ?? keys[0];
+                _maskInputName = keys.FirstOrDefault(k =>
+                    k.Contains("mask", StringComparison.OrdinalIgnoreCase)) ?? keys[1];
+
+                var imgMeta = session.InputMetadata[_imageInputName];
+                if (imgMeta.ElementType == typeof(byte))
+                {
+                    _modelKind = InpaintModelKind.MiGanPipeline;
+                }
+                else if (fi.Name.Contains("migan", StringComparison.OrdinalIgnoreCase))
+                {
+                    _modelKind = InpaintModelKind.MiGanRaw;
+                }
+            }
 
             _session = session;
             _loadedModelPath = path;
             sw.Stop();
-            AppLogger.Info($"[图片修复] LaMa 会话就绪 后端=CPU 缓存={(cacheHit ? "命中" : "新建")} 线程={threads} 耗时={sw.ElapsedMilliseconds}ms");
+            string metaDesc = string.Join(", ", session.InputMetadata.Select(kv =>
+                $"{kv.Key}:{kv.Value.ElementType.Name}[{string.Join("x", kv.Value.Dimensions)}]"));
+            string outDesc = string.Join(", ", session.OutputMetadata.Select(kv =>
+                $"{kv.Key}:{kv.Value.ElementType.Name}[{string.Join("x", kv.Value.Dimensions)}]"));
+            AppLogger.Info($"[图片修复] 会话就绪 模型={_modelKind}({fi.Name}) 后端=CPU 缓存={(cacheHit ? "命中" : "新建")} 线程={threads} 耗时={sw.ElapsedMilliseconds}ms 输入=({metaDesc}) 输出=({outDesc})");
             return session;
         }
     }
@@ -1616,15 +1669,151 @@ public sealed class NeuralInpaintingService : IDisposable
     private unsafe Mat RunLamaTile(InferenceSession session, Mat bgr512, Mat mask512)
     {
         const int hw = TileSize * TileSize;
-        var imgTensor = new DenseTensor<float>(new[] { 1, 3, TileSize, TileSize });
-        var maskTensor = new DenseTensor<float>(new[] { 1, 1, TileSize, TileSize });
-        var imgSpan = imgTensor.Buffer.Span;
-        var mSpan = maskTensor.Buffer.Span;
-
         byte* srcBase = (byte*)bgr512.DataPointer;
         int srcStep = (int)bgr512.Step();
         byte* mBase = (byte*)mask512.DataPointer;
         int mStep = (int)mask512.Step();
+
+        if (_modelKind == InpaintModelKind.MiGanPipeline)
+        {
+            var imgTensorU8 = new DenseTensor<byte>(new[] { 1, 3, TileSize, TileSize });
+            var maskTensorU8 = new DenseTensor<byte>(new[] { 1, 1, TileSize, TileSize });
+            var iSpan = imgTensorU8.Buffer.Span;
+            var mkSpan = maskTensorU8.Buffer.Span;
+            for (int y = 0; y < TileSize; y++)
+            {
+                byte* sRow = srcBase + (long)y * srcStep;
+                byte* mRow = mBase + (long)y * mStep;
+                int rowOff = y * TileSize;
+                for (int x = 0; x < TileSize; x++)
+                {
+                    iSpan[rowOff + x] = sRow[x * 3 + 2];          // R
+                    iSpan[hw + rowOff + x] = sRow[x * 3 + 1];     // G
+                    iSpan[2 * hw + rowOff + x] = sRow[x * 3 + 0]; // B
+                    // MI-GAN pipeline v2 convention: 255 = known, 0 = hole
+                    mkSpan[rowOff + x] = mRow[x] > 127 ? (byte)0 : (byte)255;
+                }
+            }
+
+            var pInputs = new[]
+            {
+                NamedOnnxValue.CreateFromTensor(_imageInputName, imgTensorU8),
+                NamedOnnxValue.CreateFromTensor(_maskInputName, maskTensorU8)
+            };
+            IDisposableReadOnlyCollection<DisposableNamedOnnxValue> pOutputs;
+            lock (_inferLock)
+                pOutputs = session.Run(pInputs);
+            using var pScope = pOutputs;
+            var pOut = pScope.First().AsTensor<byte>();
+            var pSpan = pOut is DenseTensor<byte> pdt ? pdt.Buffer.Span : pOut.ToArray().AsSpan();
+
+            var pBgr = new Mat(TileSize, TileSize, MatType.CV_8UC3);
+            byte* pdBase = (byte*)pBgr.DataPointer;
+            int pdStep = (int)pBgr.Step();
+            for (int y = 0; y < TileSize; y++)
+            {
+                byte* dRow = pdBase + (long)y * pdStep;
+                int rowOff = y * TileSize;
+                for (int x = 0; x < TileSize; x++)
+                {
+                    dRow[x * 3 + 2] = pSpan[rowOff + x];
+                    dRow[x * 3 + 1] = pSpan[hw + rowOff + x];
+                    dRow[x * 3 + 0] = pSpan[2 * hw + rowOff + x];
+                }
+            }
+            return pBgr;
+        }
+
+        if (_modelKind == InpaintModelKind.MiGanRaw)
+        {
+            const float inv1275 = 1f / 127.5f;
+            IDisposableReadOnlyCollection<DisposableNamedOnnxValue> rOutputs;
+            if (_singleFourChannelInput)
+            {
+                var t4 = new DenseTensor<float>(new[] { 1, 4, TileSize, TileSize });
+                var span4 = t4.Buffer.Span;
+                for (int y = 0; y < TileSize; y++)
+                {
+                    byte* sRow = srcBase + (long)y * srcStep;
+                    byte* mRow = mBase + (long)y * mStep;
+                    int rowOff = y * TileSize;
+                    for (int x = 0; x < TileSize; x++)
+                    {
+                        float known = mRow[x] > 127 ? 0.0f : 1.0f;
+                        span4[rowOff + x] = known - 0.5f;
+                        span4[hw + rowOff + x] = (sRow[x * 3 + 2] * inv1275 - 1f) * known;
+                        span4[2 * hw + rowOff + x] = (sRow[x * 3 + 1] * inv1275 - 1f) * known;
+                        span4[3 * hw + rowOff + x] = (sRow[x * 3 + 0] * inv1275 - 1f) * known;
+                    }
+                }
+                var rInputs = new[] { NamedOnnxValue.CreateFromTensor(_imageInputName, t4) };
+                lock (_inferLock)
+                    rOutputs = session.Run(rInputs);
+            }
+            else
+            {
+                var imgT = new DenseTensor<float>(new[] { 1, 3, TileSize, TileSize });
+                var mskT = new DenseTensor<float>(new[] { 1, 1, TileSize, TileSize });
+                var iSpan = imgT.Buffer.Span;
+                var mkSpan = mskT.Buffer.Span;
+                for (int y = 0; y < TileSize; y++)
+                {
+                    byte* sRow = srcBase + (long)y * srcStep;
+                    byte* mRow = mBase + (long)y * mStep;
+                    int rowOff = y * TileSize;
+                    for (int x = 0; x < TileSize; x++)
+                    {
+                        float known = mRow[x] > 127 ? 0.0f : 1.0f;
+                        iSpan[rowOff + x] = (sRow[x * 3 + 2] * inv1275 - 1f) * known;
+                        iSpan[hw + rowOff + x] = (sRow[x * 3 + 1] * inv1275 - 1f) * known;
+                        iSpan[2 * hw + rowOff + x] = (sRow[x * 3 + 0] * inv1275 - 1f) * known;
+                        mkSpan[rowOff + x] = known;
+                    }
+                }
+                var rInputs = new[]
+                {
+                    NamedOnnxValue.CreateFromTensor(_imageInputName, imgT),
+                    NamedOnnxValue.CreateFromTensor(_maskInputName, mskT)
+                };
+                lock (_inferLock)
+                    rOutputs = session.Run(rInputs);
+            }
+            using var rScope = rOutputs;
+            var rOut = rScope.First().AsTensor<float>();
+            var rSpan = rOut is DenseTensor<float> rdt ? rdt.Buffer.Span : rOut.ToArray().AsSpan();
+
+            float rMin = 0f, rMax = 0f;
+            for (int i = 0; i < rSpan.Length; i += 64)
+            {
+                float v = rSpan[i];
+                if (v < rMin) rMin = v;
+                if (v > rMax) rMax = v;
+            }
+            bool isNegOneToOne = rMin < -0.05f;
+            float rScale = isNegOneToOne ? 127.5f : (rMax > 2.0f ? 1.0f : 255.0f);
+            float rBias = isNegOneToOne ? 127.5f : 0f;
+
+            var rBgr = new Mat(TileSize, TileSize, MatType.CV_8UC3);
+            byte* rdBase = (byte*)rBgr.DataPointer;
+            int rdStep = (int)rBgr.Step();
+            for (int y = 0; y < TileSize; y++)
+            {
+                byte* dRow = rdBase + (long)y * rdStep;
+                int rowOff = y * TileSize;
+                for (int x = 0; x < TileSize; x++)
+                {
+                    dRow[x * 3 + 2] = (byte)Math.Clamp(rSpan[rowOff + x] * rScale + rBias, 0f, 255f);
+                    dRow[x * 3 + 1] = (byte)Math.Clamp(rSpan[hw + rowOff + x] * rScale + rBias, 0f, 255f);
+                    dRow[x * 3 + 0] = (byte)Math.Clamp(rSpan[2 * hw + rowOff + x] * rScale + rBias, 0f, 255f);
+                }
+            }
+            return rBgr;
+        }
+
+        var imgTensor = new DenseTensor<float>(new[] { 1, 3, TileSize, TileSize });
+        var maskTensor = new DenseTensor<float>(new[] { 1, 1, TileSize, TileSize });
+        var imgSpan = imgTensor.Buffer.Span;
+        var mSpan = maskTensor.Buffer.Span;
         const float inv255 = 1f / 255f;
 
         for (int y = 0; y < TileSize; y++)

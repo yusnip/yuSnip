@@ -315,63 +315,52 @@ public sealed class LocalMtProWorker : IDisposable
                 return single;
             }
 
-            // 含中长句/印刷行（>45字）时：按 4 槽并发逐条翻译，彻底避免半截断句进 batchPrompt 触发递归二分风暴
-            if (segments.Any(s => s.Length > 45))
+            // 智能长短混合分流：
+            // 长句（>45字）单独 1 条一单位，避免半截断句进 batchPrompt 触发递归二分风暴；
+            // 短条目（≤45字）打包为每批 4–6 条（均衡切分），吃满 llama-server -np 4 连续批处理。
+            // 所有单位按“长句优先”共用同一个并发闸门，每完成一项即回调原索引。
+            var longUnits = new List<int[]>();
+            var shortIndices = new List<int>();
+            for (int i = 0; i < segments.Count; i++)
             {
-                var paraOut = new string[segments.Count];
-                using var sem = new SemaphoreSlim(ParallelSlots, ParallelSlots);
-                var paraTasks = segments.Select(async (seg, idx) =>
-                {
-                    await sem.WaitAsync(ct).ConfigureAwait(false);
-                    try
-                    {
-                        var r = await TranslateChunkWithFallbackAsync(port, new[] { seg }, tgtName, ct).ConfigureAwait(false);
-                        if (r.Success && r.Translations.Count > 0)
-                        {
-                            paraOut[idx] = r.Translations[0];
-                            onUnitCompleted?.Invoke(idx, r.Translations[0]);
-                        }
-                        return r;
-                    }
-                    finally
-                    {
-                        sem.Release();
-                    }
-                }).ToArray();
-                var paraResults = await Task.WhenAll(paraTasks).ConfigureAwait(false);
-
-                foreach (var r in paraResults)
-                {
-                    if (!r.Success) return r;
-                }
-                return new() { Success = true, Translations = paraOut };
+                if (segments[i].Length > 45)
+                    longUnits.Add(new[] { i });
+                else
+                    shortIndices.Add(i);
             }
 
-            // 短条目（UI 标签）：按每批 4–6 条拆小批，吃满 llama-server -np 4 连续批处理，每批完即回调
-            var indexedSlices = new List<(int Start, IReadOnlyList<string> Items)>();
-            int batchSize = Math.Clamp((segments.Count + ParallelSlots - 1) / ParallelSlots, 4, 6);
-            for (int pos = 0; pos < segments.Count; pos += batchSize)
+            var units = new List<int[]>(longUnits.Count + 4);
+            units.AddRange(longUnits);
+
+            if (shortIndices.Count > 0)
             {
-                int sz = Math.Min(batchSize, segments.Count - pos);
-                var ch = new List<string>(sz);
-                for (int j = 0; j < sz; j++) ch.Add(segments[pos + j]);
-                indexedSlices.Add((pos, ch));
+                int unitCount = Math.Max(1, (shortIndices.Count + 5) / 6);
+                int batchSize = (shortIndices.Count + unitCount - 1) / unitCount;
+                for (int pos = 0; pos < shortIndices.Count; pos += batchSize)
+                {
+                    int sz = Math.Min(batchSize, shortIndices.Count - pos);
+                    var idxs = new int[sz];
+                    for (int j = 0; j < sz; j++) idxs[j] = shortIndices[pos + j];
+                    units.Add(idxs);
+                }
             }
 
             var merged = new string[segments.Count];
             using var gate = new SemaphoreSlim(ParallelSlots, ParallelSlots);
-            var tasks = indexedSlices.Select(async slice =>
+            var tasks = units.Select(async idxs =>
             {
                 await gate.WaitAsync(ct).ConfigureAwait(false);
                 try
                 {
-                    var r = await TranslateChunkWithFallbackAsync(port, slice.Items, tgtName, ct).ConfigureAwait(false);
+                    var items = new string[idxs.Length];
+                    for (int j = 0; j < idxs.Length; j++) items[j] = segments[idxs[j]];
+                    var r = await TranslateChunkWithFallbackAsync(port, items, tgtName, ct).ConfigureAwait(false);
                     if (r.Success)
                     {
-                        for (int k = 0; k < r.Translations.Count; k++)
+                        for (int k = 0; k < r.Translations.Count && k < idxs.Length; k++)
                         {
-                            merged[slice.Start + k] = r.Translations[k];
-                            onUnitCompleted?.Invoke(slice.Start + k, r.Translations[k]);
+                            merged[idxs[k]] = r.Translations[k];
+                            onUnitCompleted?.Invoke(idxs[k], r.Translations[k]);
                         }
                     }
                     return r;

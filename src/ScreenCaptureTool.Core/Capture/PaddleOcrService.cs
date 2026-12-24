@@ -93,8 +93,8 @@ public class PaddleOcrService : IDisposable
         // 创建 ONNX Runtime 会话
         try
         {
-            // 限制线程数，避免 CPU 占满
-            int threads = Math.Clamp(Environment.ProcessorCount / 2, 2, 4);
+            // 限制线程数，避免 CPU 占满（多核大核 CPU 如 i7/i9 适度放开至 6 线程加速批量 rec）
+            int threads = Math.Clamp(Environment.ProcessorCount >= 16 ? 6 : Environment.ProcessorCount / 2, 2, 6);
             var sessionOptions = new SessionOptions
             {
                 InterOpNumThreads = threads,
@@ -613,11 +613,8 @@ public class PaddleOcrService : IDisposable
         int padTop, padBottom, padLeft, padRight;
         padTop = padBottom = padLeft = padRight = 20;
 
-        using (var ms = new MemoryStream())
+        using (var src = BitmapToBgrMat(bitmap))
         {
-            bitmap.Save(ms, ImageFormat.Bmp);
-            byte[] bytes = ms.ToArray();
-            using var src = Cv2.ImDecode(bytes, ImreadModes.Color);
             if (src.Empty())
             {
                 AppLogger.Warn("图像解码失败");
@@ -644,87 +641,124 @@ public class PaddleOcrService : IDisposable
             if (detBoxes == null || detBoxes.Count == 0)
                 return new OcrResultData();
 
-            // --- 阶段2：文本识别 ---
+            // --- 阶段2：文本识别（按宽度分桶小批推理，提升多行海报/文档吞吐） ---
             var results = new List<OcrResultBox>();
             int lineIndex = 0;
             int totalLines = 0, verticalLines = 0, cwWins = 0, ccwWins = 0;
 
-            foreach (var quad in detBoxes)
+            var candidates = new List<(Point2f[] Quad, int CropW, bool Vertical, int RecIdxA, int RecIdxB)>(detBoxes.Count);
+            var recItems = new List<RecBatchItem>(detBoxes.Count);
+            try
             {
-                // 从 padded 图像中裁剪文字区域（透视变换为矩形）。
-                // 倾斜 ≤45° 时裁剪结果已被透视变换回正为水平条；
-                // 倾斜 >45°（含垂直文本）时裁剪结果为竖条，需旋转后再识别。
-                using var crop = CropRegion(padded, quad);
-                if (crop == null || crop.Empty()) continue;
-                totalLines++;
-
-                string text;
-                float score;
-                float[]? charEdges = null;
-                bool vertical = crop.Height > crop.Width * 1.5f;
-                if (vertical)
+                foreach (var quad in detBoxes)
                 {
-                    // 竖向文本行：顺时针 / 逆时针各旋转识别一次，取置信度更高者。
-                    // （无法预知整页是顺时针还是逆时针旋转了 90°，双向尝试最稳妥）
-                    // 竖向行的字沿 Y 排布，裁剪图上的横向帧位换不回原图的横向刀口，故不取字位。
-                    verticalLines++;
-                    using var rotCw = new Mat();
-                    Cv2.Rotate(crop, rotCw, RotateFlags.Rotate90Clockwise);
-                    using var rotCcw = new Mat();
-                    Cv2.Rotate(crop, rotCcw, RotateFlags.Rotate90Counterclockwise);
+                    // 从 padded 图像中裁剪文字区域（透视变换为矩形）。
+                    // 倾斜 ≤45° 时裁剪结果已被透视变换回正为水平条；
+                    // 倾斜 >45°（含垂直文本）时裁剪结果为竖条，需旋转后再识别。
+                    var crop = CropRegion(padded, quad);
+                    if (crop == null || crop.Empty())
+                    {
+                        crop?.Dispose();
+                        continue;
+                    }
+                    totalLines++;
 
-                    string tCw = RunRecognition(rotCw, out float cCw, out _);
-                    string tCcw = RunRecognition(rotCcw, out float cCcw, out _);
-
-                    if (cCw >= cCcw) { text = tCw; score = cCw; cwWins++; }
-                    else { text = tCcw; score = cCcw; ccwWins++; }
-                    if (AppLogger.DetailedLoggingEnabled) AppLogger.Debug($"竖向文本行: CW字符={tCw.Length}({cCw:F3}) / CCW字符={tCcw.Length}({cCcw:F3}) → 采用{(cCw >= cCcw ? "CW" : "CCW")}");
-                }
-                else
-                {
-                    text = RunRecognition(crop, out score, out charEdges);
-                }
-
-                if (string.IsNullOrWhiteSpace(text)) continue;
-
-                // 坐标还原：padded → processed → 原图
-                var originalBox = new PointF[4];
-                for (int i = 0; i < 4; i++)
-                {
-                    float ox = (quad[i].X - padLeft) / scale;
-                    float oy = (quad[i].Y - padTop) / scale;
-                    ox = Math.Clamp(ox, 0f, origWidth);
-                    oy = Math.Clamp(oy, 0f, origHeight);
-                    originalBox[i] = new PointF(ox, oy);
+                    bool vertical = crop.Height > crop.Width * 1.5f;
+                    if (vertical)
+                    {
+                        // 竖向文本行：顺时针 / 逆时针各旋转识别一次，取置信度更高者。
+                        // （无法预知整页是顺时针还是逆时针旋转了 90°，双向尝试最稳妥）
+                        // 竖向行的字沿 Y 排布，裁剪图上的横向帧位换不回原图的横向刀口，故不取字位。
+                        verticalLines++;
+                        var rotCw = new Mat();
+                        Cv2.Rotate(crop, rotCw, RotateFlags.Rotate90Clockwise);
+                        var rotCcw = new Mat();
+                        Cv2.Rotate(crop, rotCcw, RotateFlags.Rotate90Counterclockwise);
+                        int cwIdx = recItems.Count;
+                        recItems.Add(CreateRecBatchItem(rotCw));
+                        int ccwIdx = recItems.Count;
+                        recItems.Add(CreateRecBatchItem(rotCcw));
+                        candidates.Add((quad, crop.Width, true, cwIdx, ccwIdx));
+                        crop.Dispose();
+                    }
+                    else
+                    {
+                        int idx = recItems.Count;
+                        recItems.Add(CreateRecBatchItem(crop));
+                        candidates.Add((quad, crop.Width, false, idx, -1));
+                    }
                 }
 
-                float minX = float.MaxValue, minY = float.MaxValue;
-                float maxX = float.MinValue, maxY = float.MinValue;
-                foreach (var pt in originalBox)
+                var recOutputs = RunRecognitionBatch(recItems);
+
+                foreach (var cand in candidates)
                 {
-                    if (pt.X < minX) minX = pt.X;
-                    if (pt.Y < minY) minY = pt.Y;
-                    if (pt.X > maxX) maxX = pt.X;
-                    if (pt.Y > maxY) maxY = pt.Y;
+                    string text;
+                    float score;
+                    float[]? charEdges = null;
+                    if (cand.Vertical)
+                    {
+                        var rCw = recOutputs[cand.RecIdxA];
+                        var rCcw = recOutputs[cand.RecIdxB];
+                        if (rCw.Confidence >= rCcw.Confidence) { text = rCw.Text; score = rCw.Confidence; cwWins++; }
+                        else { text = rCcw.Text; score = rCcw.Confidence; ccwWins++; }
+                        if (AppLogger.DetailedLoggingEnabled) AppLogger.Debug($"竖向文本行: CW字符={rCw.Text.Length}({rCw.Confidence:F3}) / CCW字符={rCcw.Text.Length}({rCcw.Confidence:F3}) → 采用{(rCw.Confidence >= rCcw.Confidence ? "CW" : "CCW")}");
+                    }
+                    else
+                    {
+                        var r = recOutputs[cand.RecIdxA];
+                        text = r.Text;
+                        score = r.Confidence;
+                        charEdges = r.CharEdges;
+                    }
+
+                    if (string.IsNullOrWhiteSpace(text)) continue;
+
+                    // 坐标还原：padded → processed → 原图
+                    var quad = cand.Quad;
+                    var originalBox = new PointF[4];
+                    for (int i = 0; i < 4; i++)
+                    {
+                        float ox = (quad[i].X - padLeft) / scale;
+                        float oy = (quad[i].Y - padTop) / scale;
+                        ox = Math.Clamp(ox, 0f, origWidth);
+                        oy = Math.Clamp(oy, 0f, origHeight);
+                        originalBox[i] = new PointF(ox, oy);
+                    }
+
+                    float minX = float.MaxValue, minY = float.MaxValue;
+                    float maxX = float.MinValue, maxY = float.MinValue;
+                    foreach (var pt in originalBox)
+                    {
+                        if (pt.X < minX) minX = pt.X;
+                        if (pt.Y < minY) minY = pt.Y;
+                        if (pt.X > maxX) maxX = pt.X;
+                        if (pt.Y > maxY) maxY = pt.Y;
+                    }
+
+                    RectangleF bounds = (minX != float.MaxValue && maxX > minX && maxY > minY)
+                        ? RectangleF.FromLTRB(minX, minY, maxX, maxY)
+                        : RectangleF.Empty;
+
+                    // 过滤贴边被截断的相邻行碎片（如选区上/下边缘擦到邻行 3-6px 笔画残影）
+                    if ((minY <= 0.5f || maxY >= origHeight - 0.5f) && (maxY - minY) < 7.0f && score < 0.90f)
+                        continue;
+
+                    results.Add(new OcrResultBox
+                    {
+                        Text = text,
+                        Polygon = originalBox,
+                        Bounds = bounds,
+                        Score = score,
+                        CharX = MapCharEdgesToOriginal(quad, cand.CropW, charEdges, padLeft, scale, origWidth),
+                        LineIndex = lineIndex++
+                    });
                 }
-
-                RectangleF bounds = (minX != float.MaxValue && maxX > minX && maxY > minY)
-                    ? RectangleF.FromLTRB(minX, minY, maxX, maxY)
-                    : RectangleF.Empty;
-
-                // 过滤贴边被截断的相邻行碎片（如选区上/下边缘擦到邻行 3-6px 笔画残影）
-                if ((minY <= 0.5f || maxY >= origHeight - 0.5f) && (maxY - minY) < 7.0f && score < 0.90f)
-                    continue;
-
-                results.Add(new OcrResultBox
-                {
-                    Text = text,
-                    Polygon = originalBox,
-                    Bounds = bounds,
-                    Score = score,
-                    CharX = MapCharEdgesToOriginal(quad, crop.Width, charEdges, padLeft, scale, origWidth),
-                    LineIndex = lineIndex++
-                });
+            }
+            finally
+            {
+                foreach (var item in recItems)
+                    item.Crop.Dispose();
             }
 
             // --- 阅读顺序 ---
@@ -1270,6 +1304,171 @@ public class PaddleOcrService : IDisposable
     //  识别（REC）阶段
     // ========================================================
 
+    private readonly struct RecBatchItem
+    {
+        public RecBatchItem(Mat crop, int imgW, int resizedW)
+        {
+            Crop = crop;
+            ImgW = imgW;
+            ResizedW = resizedW;
+        }
+        public Mat Crop { get; }
+        public int ImgW { get; }
+        public int ResizedW { get; }
+    }
+
+    private readonly struct RecOutputItem
+    {
+        public RecOutputItem(string text, float confidence, float[]? charEdges)
+        {
+            Text = text;
+            Confidence = confidence;
+            CharEdges = charEdges;
+        }
+        public string Text { get; }
+        public float Confidence { get; }
+        public float[]? CharEdges { get; }
+    }
+
+    private const int RecMaxBatchSize = 8;
+    private static bool _recBatchUnsupportedLogged;
+
+    private static RecBatchItem CreateRecBatchItem(Mat crop)
+    {
+        int srcH = crop.Height;
+        int srcW = crop.Width;
+        if (srcH == 0 || srcW == 0)
+            return new RecBatchItem(crop, 0, 0);
+
+        float whRatio = (float)srcW / srcH;
+        int imgW = (int)(RecImgHeight * Math.Max(whRatio, (float)RecMaxWidth / RecImgHeight));
+        imgW = Math.Min(imgW, RecMaxDynamicWidth);
+        int resizedW = (int)Math.Ceiling(RecImgHeight * whRatio);
+        resizedW = Math.Clamp(resizedW, 4, imgW);
+        return new RecBatchItem(crop, imgW, resizedW);
+    }
+
+    /// <summary>
+    /// 按 resizedW 升序分桶执行小批 REC 推理（每批 ≤8，且 maxResizedW ≤ max(320, minResizedW×1.8)），
+    /// 若底层模型不支持 batch &gt; 1 则自动回退到逐条识别。
+    /// </summary>
+    private RecOutputItem[] RunRecognitionBatch(List<RecBatchItem> items)
+    {
+        var outputs = new RecOutputItem[items.Count];
+        if (items.Count == 0 || _recSession == null || _dictChars == null)
+        {
+            for (int i = 0; i < outputs.Length; i++)
+                outputs[i] = new RecOutputItem(string.Empty, 0f, null);
+            return outputs;
+        }
+
+        if (items.Count == 1)
+        {
+            string t = RunRecognition(items[0].Crop, out float c, out float[]? e);
+            outputs[0] = new RecOutputItem(t, c, e);
+            return outputs;
+        }
+
+        var order = new List<int>(items.Count);
+        for (int i = 0; i < items.Count; i++)
+        {
+            if (items[i].ImgW <= 0 || items[i].ResizedW <= 0)
+                outputs[i] = new RecOutputItem(string.Empty, 0f, null);
+            else
+                order.Add(i);
+        }
+        order.Sort((a, b) => items[a].ResizedW.CompareTo(items[b].ResizedW));
+
+        int pos = 0;
+        while (pos < order.Count)
+        {
+            int start = pos;
+            int minResizedW = items[order[start]].ResizedW;
+            int maxAllowedW = (int)Math.Max(RecMaxWidth, minResizedW * 1.8f);
+            int maxImgW = items[order[start]].ImgW;
+            pos++;
+
+            while (pos < order.Count && (pos - start) < RecMaxBatchSize)
+            {
+                var candidate = items[order[pos]];
+                if (candidate.ResizedW > maxAllowedW)
+                    break;
+                if (candidate.ImgW > maxImgW)
+                    maxImgW = candidate.ImgW;
+                pos++;
+            }
+
+            int batchCount = pos - start;
+            if (batchCount == 1)
+            {
+                int idx = order[start];
+                string t = RunRecognition(items[idx].Crop, out float c, out float[]? e);
+                outputs[idx] = new RecOutputItem(t, c, e);
+                continue;
+            }
+
+            try
+            {
+                var tensor = new DenseTensor<float>(new[] { batchCount, 3, RecImgHeight, maxImgW });
+                Span<float> tensorValues = tensor.Buffer.Span;
+                int planeSize = RecImgHeight * maxImgW;
+                int sampleStride = 3 * planeSize;
+
+                for (int b = 0; b < batchCount; b++)
+                {
+                    var item = items[order[start + b]];
+                    using var resized = new Mat();
+                    Cv2.Resize(item.Crop, resized, new OpenCvSharp.Size(item.ResizedW, RecImgHeight), 0, 0, InterpolationFlags.Linear);
+                    resized.GetArray(out Vec3b[] pixels);
+                    int baseOff = b * sampleStride;
+                    for (int y = 0; y < RecImgHeight; y++)
+                    {
+                        int srcRowOff = y * item.ResizedW;
+                        int dstRowOff = baseOff + y * maxImgW;
+                        for (int x = 0; x < item.ResizedW; x++)
+                        {
+                            var bgr = pixels[srcRowOff + x];
+                            int offset = dstRowOff + x;
+                            tensorValues[offset] = (bgr.Item0 / 255f - 0.5f) / 0.5f;
+                            tensorValues[planeSize + offset] = (bgr.Item1 / 255f - 0.5f) / 0.5f;
+                            tensorValues[2 * planeSize + offset] = (bgr.Item2 / 255f - 0.5f) / 0.5f;
+                        }
+                    }
+                }
+
+                var feeds = new List<NamedOnnxValue> { NamedOnnxValue.CreateFromTensor("x", tensor) };
+                using var results = _recSession.Run(feeds);
+                var output = results[0].AsTensor<float>();
+                int tLen = output.Dimensions[1];
+
+                for (int b = 0; b < batchCount; b++)
+                {
+                    int idx = order[start + b];
+                    var item = items[idx];
+                    string text = CtcDecodeBatchItem(output, b, _dictChars, out float conf, out var runs, null);
+                    float[]? edges = CharEdgesFromRuns(runs, tLen, maxImgW, item.ResizedW, item.Crop.Width);
+                    outputs[idx] = new RecOutputItem(text, conf, edges);
+                }
+            }
+            catch (Exception ex)
+            {
+                if (!_recBatchUnsupportedLogged)
+                {
+                    _recBatchUnsupportedLogged = true;
+                    AppLogger.Warn($"PP-OCRv6 批量 REC 推理失败，回退逐条识别：{ex.Message}");
+                }
+                for (int b = 0; b < batchCount; b++)
+                {
+                    int idx = order[start + b];
+                    string t = RunRecognition(items[idx].Crop, out float c, out float[]? e);
+                    outputs[idx] = new RecOutputItem(t, c, e);
+                }
+            }
+        }
+
+        return outputs;
+    }
+
     /// <summary>
     /// 运行识别模型，返回识别文本与平均置信度。
     /// <paramref name="charEdges"/> 是识别器<b>自己</b>给出的逐字刀口（裁剪图像素，升序，长度＝字数+1），
@@ -1417,14 +1616,19 @@ public class PaddleOcrService : IDisposable
     /// </summary>
     private static string CtcDecode(Tensor<float> output, List<string> dictChars, out float confidence,
                                     out List<(int Start, int End)>? runs, StringBuilder? argmaxTrace = null)
+        => CtcDecodeBatchItem(output, 0, dictChars, out confidence, out runs, argmaxTrace);
+
+    private static string CtcDecodeBatchItem(Tensor<float> output, int batchIndex, List<string> dictChars, out float confidence,
+                                             out List<(int Start, int End)>? runs, StringBuilder? argmaxTrace = null)
     {
-        // output shape: [batch=1, T, C]
+        // output shape: [batch=N, T, C]
         int tLen = output.Dimensions[1];
         int cLen = output.Dimensions[2];
         ReadOnlySpan<float> outputValues = output is DenseTensor<float> denseOutput && !output.IsReversedStride
             ? denseOutput.Buffer.Span : default;
+        int batchOffset = batchIndex * tLen * cLen;
         Span<int> indices = stackalloc int[3];
-        indices.Clear();
+        indices[0] = batchIndex;
 
         var sb = new StringBuilder();
         var charRuns = new List<(int Start, int End)>();
@@ -1446,7 +1650,7 @@ public class PaddleOcrService : IDisposable
             // argmax
             indices[1] = t;
             indices[2] = 0;
-            int rowOffset = t * cLen;
+            int rowOffset = batchOffset + t * cLen;
             int maxIdx = 0;
             float maxVal = outputValues.IsEmpty ? output[(ReadOnlySpan<int>)indices] : outputValues[rowOffset];
             for (int c = 1; c < cLen; c++)
@@ -1508,6 +1712,72 @@ public class PaddleOcrService : IDisposable
     // ========================================================
     //  辅助方法
     // ========================================================
+
+    /// <summary>
+    /// 直接通过 LockBits 将常见 24bpp/32bpp Bitmap 拷贝为 OpenCV BGR Mat，消除 BMP 编码与解码拷贝开销；
+    /// 罕见像素格式自动回退 BMP 流解码。
+    /// </summary>
+    private static unsafe Mat BitmapToBgrMat(Bitmap bitmap)
+    {
+        var fmt = bitmap.PixelFormat;
+        if (fmt == System.Drawing.Imaging.PixelFormat.Format32bppArgb ||
+            fmt == System.Drawing.Imaging.PixelFormat.Format32bppRgb ||
+            fmt == System.Drawing.Imaging.PixelFormat.Format32bppPArgb ||
+            fmt == System.Drawing.Imaging.PixelFormat.Format24bppRgb)
+        {
+            try
+            {
+                int w = bitmap.Width;
+                int h = bitmap.Height;
+                int bytesPerPixel = fmt == System.Drawing.Imaging.PixelFormat.Format24bppRgb ? 3 : 4;
+                var mat = new Mat(h, w, MatType.CV_8UC3);
+                var data = bitmap.LockBits(new Rectangle(0, 0, w, h), System.Drawing.Imaging.ImageLockMode.ReadOnly, fmt);
+                try
+                {
+                    byte* srcBase = (byte*)data.Scan0;
+                    int srcStride = data.Stride;
+                    byte* dstBase = (byte*)mat.DataPointer;
+                    int dstStride = (int)mat.Step();
+                    if (bytesPerPixel == 3)
+                    {
+                        int rowBytes = w * 3;
+                        for (int y = 0; y < h; y++)
+                        {
+                            Buffer.MemoryCopy(srcBase + (long)y * srcStride, dstBase + (long)y * dstStride, dstStride, rowBytes);
+                        }
+                    }
+                    else
+                    {
+                        for (int y = 0; y < h; y++)
+                        {
+                            byte* s = srcBase + (long)y * srcStride;
+                            byte* d = dstBase + (long)y * dstStride;
+                            for (int x = 0; x < w; x++)
+                            {
+                                d[x * 3 + 0] = s[x * 4 + 0];
+                                d[x * 3 + 1] = s[x * 4 + 1];
+                                d[x * 3 + 2] = s[x * 4 + 2];
+                            }
+                        }
+                    }
+                    return mat;
+                }
+                finally
+                {
+                    bitmap.UnlockBits(data);
+                }
+            }
+            catch
+            {
+                // 回退 BMP 流解码
+            }
+        }
+
+        using var ms = new MemoryStream();
+        bitmap.Save(ms, ImageFormat.Bmp);
+        byte[] bytes = ms.ToArray();
+        return Cv2.ImDecode(bytes, ImreadModes.Color);
+    }
 
     /// <summary>
     /// 从图像中裁剪四点区域（透视变换为矩形）。
