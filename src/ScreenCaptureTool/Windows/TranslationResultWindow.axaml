@@ -282,16 +282,20 @@
             </Grid>
         </Border>
 
-        <!-- ══════ 主体分栏（自动适配：扁横条图=上图下文 / 常规图=左图右文 / 无图=纯文本） ══════ -->
-        <Grid Grid.Row="2" x:Name="BodyGrid" ColumnDefinitions="*,6,*" RowDefinitions="*">
+        <!-- ══════ 主体分栏（比例自适应：扁横条图=上图下文 / 常规图=左图右文 / 无图=纯文本） ══════ -->
+        <Grid Grid.Row="2" x:Name="BodyGrid" ColumnDefinitions="0.44*,7,0.56*" RowDefinitions="*">
 
-            <!-- ── 图像区（有图时显示） ── -->
-            <Grid x:Name="ImgPane" Grid.Column="0" RowDefinitions="36,*,32" IsVisible="False" Background="{DynamicResource SctInputBgBrush}">
+            <!-- ── 图像区（有图时显示，直通状态栏，无底部工具栏） ── -->
+            <Grid x:Name="ImgPane" Grid.Column="0" RowDefinitions="36,*" IsVisible="False" Background="{DynamicResource SctInputBgBrush}">
                 <Border Grid.Row="0" Classes="trPaneHead">
-                    <Grid ColumnDefinitions="*,Auto" VerticalAlignment="Center">
-                        <TextBlock Grid.Column="0" Text="图像预览" FontSize="12" FontWeight="SemiBold"
-                                   Foreground="{DynamicResource SctTextSecondaryBrush}" VerticalAlignment="Center" />
-                        <controls:ContinuousBorder Grid.Column="1" Classes="segmentedGroup" VerticalAlignment="Center">
+                    <Grid ColumnDefinitions="*,Auto,Auto" VerticalAlignment="Center">
+                        <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                            <TextBlock Text="图像预览" FontSize="12" FontWeight="SemiBold"
+                                       Foreground="{DynamicResource SctTextSecondaryBrush}" VerticalAlignment="Center" />
+                            <TextBlock x:Name="TxtImgHeaderHint" Classes="trLab" FontSize="11"
+                                       IsVisible="False" />
+                        </StackPanel>
+                        <controls:ContinuousBorder Grid.Column="1" Classes="segmentedGroup" VerticalAlignment="Center" Margin="0,0,6,0">
                             <StackPanel Orientation="Horizontal">
                                 <RadioButton x:Name="RadImgOriginal" GroupName="GrpTrImgMode" Classes="segmented trSeg"
                                              Content="原图" IsChecked="True" IsCheckedChanged="OnImgModeChanged" />
@@ -299,25 +303,37 @@
                                              Content="翻译图" IsCheckedChanged="OnImgModeChanged" />
                             </StackPanel>
                         </controls:ContinuousBorder>
+                        <Button Grid.Column="2" Classes="trGhost" Content="复制图"
+                                ToolTip.Tip="复制当前预览图像到剪贴板" Click="OnCopyImageClick" />
                     </Grid>
                 </Border>
 
                 <Border Grid.Row="1" x:Name="ImgCanvasHost" ClipToBounds="True"
                         Background="{DynamicResource SctInputBgBrush}"
                         PointerWheelChanged="OnImgCanvasWheel"
+                        PointerPressed="OnImgCanvasPointerPressed"
+                        PointerMoved="OnImgCanvasPointerMoved"
+                        PointerReleased="OnImgCanvasPointerReleased"
                         DoubleTapped="OnImgCanvasDoubleTapped">
                     <Grid>
                         <ScrollViewer x:Name="ImgScroll"
                                       HorizontalScrollBarVisibility="Auto"
                                       VerticalScrollBarVisibility="Auto"
-                                      Padding="14">
-                            <Panel x:Name="ImgContainer" HorizontalAlignment="Center" VerticalAlignment="Center">
-                                <Image x:Name="ImgPreview" Stretch="Fill"
-                                       HorizontalAlignment="Stretch" VerticalAlignment="Stretch" />
-                                <controls:OcrHighlightOverlay x:Name="HighlightOverlay"
-                                                              HorizontalAlignment="Stretch"
-                                                              VerticalAlignment="Stretch" />
-                            </Panel>
+                                      Padding="18">
+                            <Border x:Name="ImgPaperFrame"
+                                    HorizontalAlignment="Center"
+                                    VerticalAlignment="Center"
+                                    BorderBrush="{DynamicResource SctSoftBorderBrush}"
+                                    BorderThickness="1"
+                                    BoxShadow="0 2 10 0 #14000000">
+                                <Panel x:Name="ImgContainer">
+                                    <Image x:Name="ImgPreview" Stretch="Fill"
+                                           HorizontalAlignment="Stretch" VerticalAlignment="Stretch" />
+                                    <controls:OcrHighlightOverlay x:Name="HighlightOverlay"
+                                                                  HorizontalAlignment="Stretch"
+                                                                  VerticalAlignment="Stretch" />
+                                </Panel>
+                            </Border>
                         </ScrollViewer>
 
                         <!-- 翻译图按需生成遮罩 -->
@@ -337,45 +353,54 @@
                                 </StackPanel>
                             </controls:ContinuousBorder>
                         </Border>
-                    </Grid>
-                </Border>
 
-                <!-- 底部独立缩放与复制栏（绝不遮挡预览图像） -->
-                <Border Grid.Row="2"
-                        Background="{DynamicResource SctTitleBarBrush}"
-                        BorderBrush="{DynamicResource SctSoftBorderBrush}"
-                        BorderThickness="0,1,0,0"
-                        Padding="8,0">
-                    <Grid ColumnDefinitions="Auto,*,Auto" VerticalAlignment="Center">
-                        <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
-                            <Button Classes="trGhost" Content="−" Padding="6,2" FontSize="13" ToolTip.Tip="缩小" Click="OnZoomOutClick" />
-                            <TextBlock x:Name="TxtZoom" Text="100%" FontSize="11" MinWidth="36"
-                                       TextAlignment="Center" VerticalAlignment="Center"
-                                       Foreground="{DynamicResource SctTextSecondaryBrush}" />
-                            <Button Classes="trGhost" Content="+" Padding="6,2" FontSize="13" ToolTip.Tip="放大" Click="OnZoomInClick" />
-                            <Button Classes="trGhost" Content="适应" ToolTip.Tip="缩放至适应窗口" Click="OnZoomFitClick" />
-                        </StackPanel>
-                        <TextBlock Grid.Column="1" x:Name="TxtImgFooterHint" Classes="trLab"
-                                   FontSize="11" HorizontalAlignment="Right" Margin="6,0"
-                                   IsVisible="False" />
-                        <Button Grid.Column="2" Classes="trGhost" Content="复制图" ToolTip.Tip="复制当前预览图像到剪贴板" Click="OnCopyImageClick" />
+                        <!-- 瞬态缩放 HUD 胶囊（仅滚轮缩放 / 双击适应时出现，1.2s 自动淡出，不挡交互） -->
+                        <Border x:Name="ZoomHudPill"
+                                IsHitTestVisible="False"
+                                HorizontalAlignment="Center"
+                                VerticalAlignment="Bottom"
+                                Margin="0,0,0,14"
+                                Padding="11,4"
+                                CornerRadius="14"
+                                Opacity="0"
+                                Background="{DynamicResource SctMenuBackgroundBrush}"
+                                BorderBrush="{DynamicResource SctMenuBorderBrush}"
+                                BorderThickness="1"
+                                BoxShadow="0 2 8 0 #1A000000">
+                            <Border.Transitions>
+                                <Transitions>
+                                    <DoubleTransition Property="Opacity" Duration="0:0:0.18" />
+                                </Transitions>
+                            </Border.Transitions>
+                            <TextBlock x:Name="TxtZoomHud" Text="100%" FontSize="11.5" FontWeight="Medium"
+                                       Foreground="{DynamicResource SctTextPrimaryBrush}" />
+                        </Border>
                     </Grid>
                 </Border>
             </Grid>
 
-            <!-- ── 自适应分隔线（左图右文=左右拖 / 上图下文=上下拖） ── -->
-            <Border Grid.Column="1" x:Name="MainSplitter" IsVisible="False"
-                    Background="{DynamicResource SctBackgroundBrush}"
-                    PointerPressed="OnMainSplitterPressed"
-                    PointerMoved="OnMainSplitterMoved"
-                    PointerReleased="OnMainSplitterReleased"
-                    PointerEntered="OnMainSplitterEntered"
-                    PointerExited="OnMainSplitterExited"
-                    ToolTip.Tip="拖动调整图像与文本区比例">
-                <Rectangle x:Name="MainSplitterBar" Width="2" Height="28" RadiusX="1" RadiusY="1"
-                           HorizontalAlignment="Center" VerticalAlignment="Center"
+            <!-- ── 完整贯通分界线 + 拖拽手柄（双击复位比例） ── -->
+            <Grid Grid.Column="1" x:Name="MainSplitter" IsVisible="False"
+                  Background="Transparent"
+                  PointerPressed="OnMainSplitterPressed"
+                  PointerMoved="OnMainSplitterMoved"
+                  PointerReleased="OnMainSplitterReleased"
+                  PointerEntered="OnMainSplitterEntered"
+                  PointerExited="OnMainSplitterExited"
+                  DoubleTapped="OnMainSplitterDoubleTapped"
+                  ToolTip.Tip="拖动调整比例 · 双击复位">
+                <Rectangle x:Name="MainSplitterLine"
+                           Width="1"
+                           HorizontalAlignment="Center"
+                           VerticalAlignment="Stretch"
+                           Fill="{DynamicResource SctSoftBorderBrush}" />
+                <Rectangle x:Name="MainSplitterBar"
+                           Width="3" Height="28"
+                           RadiusX="1.5" RadiusY="1.5"
+                           HorizontalAlignment="Center"
+                           VerticalAlignment="Center"
                            Fill="{DynamicResource SctBorderBrush}" />
-            </Border>
+            </Grid>
 
             <!-- ── 文本区：所有核心控制项直接可见 ── -->
             <Grid x:Name="TextPane" Grid.Column="2" RowDefinitions="36,*" Background="{DynamicResource SctBackgroundBrush}">
@@ -405,12 +430,13 @@
 
                 <Grid Grid.Row="1" x:Name="TextContentHost" SizeChanged="OnTextContentHostSizeChanged">
 
-                    <!-- ① 分行 + 双语 开：严格「上原文 / 下译文」，短词自动多列卡片网格 -->
+                    <!-- ① 分行 + 双语 开：柔和画布底 + 卡片层次，严格「上原文 / 下译文」 -->
                     <ScrollViewer x:Name="BilingualScroll"
+                                  Background="{DynamicResource SctInputBgBrush}"
                                   HorizontalScrollBarVisibility="Disabled"
                                   VerticalScrollBarVisibility="Auto"
                                   IsVisible="False">
-                        <UniformGrid x:Name="BilingualGrid" Columns="1" Margin="10,10,12,12" VerticalAlignment="Top" />
+                        <UniformGrid x:Name="BilingualGrid" Columns="1" Margin="12,12,14,14" MaxWidth="920" VerticalAlignment="Top" />
                     </ScrollViewer>
 
                     <!-- ② 分行 + 双语 关：短/中词条「左原文 | 右译文」，长句「上原文 / 下译文」，同步滚动 + 图文联动 -->
@@ -480,15 +506,16 @@
                         </Grid>
                     </Grid>
 
-                    <!-- ④ 合并 + 双语 开：按自然段成对双语卡片（宽屏限制 860px 舒适阅读行宽） -->
+                    <!-- ④ 合并 + 双语 开：柔和画布底 + 卡片层次（宽屏限制 920px 舒适阅读行宽） -->
                     <ScrollViewer x:Name="MergedBilingualScroll"
+                                  Background="{DynamicResource SctInputBgBrush}"
                                   HorizontalScrollBarVisibility="Disabled"
                                   VerticalScrollBarVisibility="Auto"
                                   IsVisible="False">
                         <StackPanel x:Name="MergedBilingualHost"
                                     Margin="14,12,16,14"
                                     Spacing="10"
-                                    MaxWidth="860"
+                                    MaxWidth="920"
                                     HorizontalAlignment="Stretch" />
                     </ScrollViewer>
 

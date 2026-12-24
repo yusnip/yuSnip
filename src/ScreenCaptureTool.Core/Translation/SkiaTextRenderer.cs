@@ -18,7 +18,13 @@ public static class SkiaTextRenderer
 
     public static int RenderBlocks(SKBitmap canvasBitmap, IReadOnlyList<GroupedTextBlock> blocks,
         IReadOnlyList<string> translations, string targetLanguage, CancellationToken ct = default)
+        => RenderBlocks(canvasBitmap, blocks, translations, targetLanguage, out _, ct);
+
+    public static int RenderBlocks(SKBitmap canvasBitmap, IReadOnlyList<GroupedTextBlock> blocks,
+        IReadOnlyList<string> translations, string targetLanguage,
+        out List<RenderedTextBlockRect> renderedBlocks, CancellationToken ct = default)
     {
+        renderedBlocks = new List<RenderedTextBlockRect>(blocks.Count);
         if (blocks.Count != translations.Count)
             throw new ArgumentException("译文数量与文本块数量不一致。");
         if (blocks.Count == 0) return 0;
@@ -56,16 +62,26 @@ public static class SkiaTextRenderer
                 canvas.RotateDegrees(block.AngleDeg, cx, cy);
             }
 
+            RectangleF actualBounds;
+            RectangleF[] lineRects;
             if (drawVertical)
             {
                 DrawVerticalBlock(canvas, typeface, text, box, block.Style, bgMean, bgStd, minFont, maxFont);
+                actualBounds = box;
+                lineRects = new[] { box };
             }
             else
             {
-                DrawHorizontalBlock(canvas, typeface, text, box, effectiveAlign, block.Style, bgMean, bgStd, minFont, maxFont);
+                (actualBounds, lineRects) = DrawHorizontalBlock(canvas, typeface, text, box, effectiveAlign,
+                    block.Style, bgMean, bgStd, minFont, maxFont, block.Lines.Count);
             }
 
             canvas.Restore();
+
+            var srcIndices = new int[block.Lines.Count];
+            for (int k = 0; k < block.Lines.Count; k++)
+                srcIndices[k] = block.Lines[k].LineIndex;
+            renderedBlocks.Add(new RenderedTextBlockRect(actualBounds, srcIndices, lineRects, text));
             rendered++;
         }
 
@@ -156,11 +172,14 @@ public static class SkiaTextRenderer
         return TextAlign.Left;
     }
 
-    private static void DrawHorizontalBlock(SKCanvas canvas, SKTypeface typeface, string text, RectangleF box,
-        TextAlign alignment, TextBlockStyle style, SKColor bgMean, float bgStd, float minFont, float maxFont)
+    private static (RectangleF Bounds, RectangleF[] LineRects) DrawHorizontalBlock(SKCanvas canvas, SKTypeface typeface, string text, RectangleF box,
+        TextAlign alignment, TextBlockStyle style, SKColor bgMean, float bgStd, float minFont, float maxFont, int sourceLineCount)
     {
         using var font = new SKFont(typeface, maxFont) { Edging = SKFontEdging.Antialias, Subpixel = true };
         using var measurePaint = new SKPaint(font) { IsAntialias = true };
+
+        bool isMultiLinePara = sourceLineCount >= 3 && alignment == TextAlign.Left;
+        float lineFactor = isMultiLinePara ? 1.26f : LineHeightFactor;
 
         float padX = alignment == TextAlign.Left ? 0f : MathF.Min(2f, box.Width * 0.03f);
         float maxW = MathF.Max(4f, box.Width - padX * 2f);
@@ -179,7 +198,7 @@ public static class SkiaTextRenderer
             font.Size = mid;
             measurePaint.TextSize = mid;
             var wrapped = WrapLines(text, maxW, measurePaint);
-            float totalH = wrapped.Count * mid * LineHeightFactor;
+            float totalH = wrapped.Count * mid * lineFactor;
             bool allWidthFit = true;
             foreach (var ln in wrapped)
             {
@@ -210,11 +229,16 @@ public static class SkiaTextRenderer
         var (fillPaint, strokePaint) = BuildPaints(font, bestSize, style, bgMean, bgStd);
         try
         {
-            float lineH = bestSize * LineHeightFactor;
+            float lineH = bestSize * lineFactor;
             float totalH = bestLines.Count * lineH;
-            float startY = box.Top + (box.Height - totalH) * 0.5f;
+            // 多行左对齐印刷段落采用顶对齐，避免中英长度差导致的上下悬空留白
+            float startY = isMultiLinePara ? box.Top : box.Top + (box.Height - totalH) * 0.5f;
             var fm = font.Metrics;
             float baselineOffset = (lineH - (fm.Descent - fm.Ascent)) * 0.5f - fm.Ascent;
+
+            var lineRects = new RectangleF[bestLines.Count];
+            float minX = float.MaxValue, maxX = float.MinValue;
+            float minY = startY, maxY = startY + totalH;
 
             for (int li = 0; li < bestLines.Count; li++)
             {
@@ -226,11 +250,22 @@ public static class SkiaTextRenderer
                     TextAlign.Right => box.Right - padX - tw,
                     _ => box.Left + padX,
                 };
-                float y = startY + li * lineH + baselineOffset;
+                float lineTop = startY + li * lineH;
+                float y = lineTop + baselineOffset;
                 if (strokePaint != null)
                     canvas.DrawText(line, x, y, strokePaint);
                 canvas.DrawText(line, x, y, fillPaint);
+
+                float rw = MathF.Max(4f, tw);
+                lineRects[li] = new RectangleF(x, lineTop, rw, lineH);
+                if (x < minX) minX = x;
+                if (x + rw > maxX) maxX = x + rw;
             }
+
+            var actualBounds = bestLines.Count > 0 && maxX > minX
+                ? RectangleF.FromLTRB(minX, minY, maxX, MathF.Max(minY + 4f, maxY))
+                : box;
+            return (actualBounds, lineRects.Length > 0 ? lineRects : new[] { actualBounds });
         }
         finally
         {

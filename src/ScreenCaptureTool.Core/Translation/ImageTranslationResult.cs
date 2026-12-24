@@ -53,6 +53,13 @@ public enum ImageTranslationFailure
     OutputUnsupported,
 }
 
+/// <summary>本机排版渲染后的真实译文落笔矩形（原图像素坐标），用于「翻译图」精准图文联动。</summary>
+public sealed record RenderedTextBlockRect(
+    System.Drawing.RectangleF Bounds,
+    int[] SourceLineIndices,
+    System.Drawing.RectangleF[] LineRects,
+    string RenderedText);
+
 /// <summary>
 /// 图片翻译结果。百度／有道返回产商成品图，Index 由独立本机流程生成 PNG。
 /// </summary>
@@ -85,6 +92,10 @@ public sealed class ImageTranslationResult
     /// </summary>
     public int SkippedRegions { get; init; }
 
+    /// <summary>本机排版渲染出的各文本块真实译文落笔矩形；云端图片翻译时为空。</summary>
+    public System.Collections.Generic.IReadOnlyList<RenderedTextBlockRect> RenderedBlocks { get; init; } =
+        System.Array.Empty<RenderedTextBlockRect>();
+
     /// <summary>给用户看的一句话。文案只写在这里，两个调用点共用。</summary>
     public string UserMessage => FailureReason switch
     {
@@ -111,7 +122,8 @@ public sealed class ImageTranslationResult
         byte[] imageBytes,
         string? detectedSource = null,
         long elapsedMs = 0,
-        int skippedRegions = 0) =>
+        int skippedRegions = 0,
+        System.Collections.Generic.IReadOnlyList<RenderedTextBlockRect>? renderedBlocks = null) =>
         new()
         {
             Success = true,
@@ -119,6 +131,7 @@ public sealed class ImageTranslationResult
             DetectedSourceLanguage = detectedSource,
             ElapsedMs = elapsedMs,
             SkippedRegions = skippedRegions,
+            RenderedBlocks = renderedBlocks ?? System.Array.Empty<RenderedTextBlockRect>(),
         };
 
     public static ImageTranslationResult Fail(

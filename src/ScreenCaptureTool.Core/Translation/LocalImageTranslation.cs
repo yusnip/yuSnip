@@ -159,7 +159,7 @@ public static class LocalImageTranslation
 
                     stage = "Skia重排";
                     long renderStart = timer.ElapsedMilliseconds;
-                    int rendered = SkiaTextRenderer.RenderBlocks(repairedBitmap, activeBlocks, blockTranslations, nTgt, ct);
+                    int rendered = SkiaTextRenderer.RenderBlocks(repairedBitmap, activeBlocks, blockTranslations, nTgt, out var renderedRects, ct);
                     int nSkipped = Math.Max(0, activeBlocks.Count - rendered);
                     long renderMs = timer.ElapsedMilliseconds - renderStart;
 
@@ -169,7 +169,7 @@ public static class LocalImageTranslation
                     byte[] pngBytes = skData.ToArray();
 
                     AppLogger.Info($"[本机图片翻译·神经] 完成 精度={translator.Config.InpaintQuality} 尺寸={image.Width}x{image.Height} OCR行={lines.Count} 段落={activeBlocks.Count} 去重={uniqueBlocks.Length} 复用={reusedCount} 跳过={nSkipped} 解码={decodedMs}ms OCR={recognizedMs - decodedMs}ms 聚类掩膜={groupedMs - recognizedMs}ms 并行翻译={transDoneMs}ms 并行LaMa={inpaintDoneMs}ms Skia排版={renderMs}ms 总计={timer.ElapsedMilliseconds}ms");
-                    return ImageTranslationResult.Ok(pngBytes, nSrc, timer.ElapsedMilliseconds, nSkipped);
+                    return ImageTranslationResult.Ok(pngBytes, nSrc, timer.ElapsedMilliseconds, nSkipped, renderedRects);
                 }
             }
 

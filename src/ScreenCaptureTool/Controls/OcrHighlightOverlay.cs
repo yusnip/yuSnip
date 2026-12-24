@@ -55,6 +55,9 @@ public sealed class OcrHighlightOverlay : Control, ICustomHitTest
     /// <summary>显示缩放比例（原图像素 → 控件本地坐标）。</summary>
     public double Scale { get; set; } = 1.0;
 
+    /// <summary>合并模式下将多框高亮绘制为 1 个干净的整段圆角外框（默认 false，不影响 OcrWindow 逐行模式）。</summary>
+    public bool MergeMultiBoxAsGroupFrame { get; set; }
+
     /// <summary>悬停命中的框索引（-1 = 无）。</summary>
     public int HoverIndex
     {
@@ -226,6 +229,25 @@ public sealed class OcrHighlightOverlay : Control, ICustomHitTest
         if (_boxes is not { Count: > 0 }) return;
         double scale = Scale > 0 ? Scale : 1.0;
 
+        if (MergeMultiBoxAsGroupFrame)
+        {
+            if (_selectedIndices is { Count: > 0 })
+                DrawGroupFrame(context, _selectedIndices, scale, isSelected: true);
+            if (_linkageEnabled && _hoverIndices is { Count: > 0 } && !SetsEqual(_hoverIndices, _selectedIndices))
+                DrawGroupFrame(context, _hoverIndices, scale, isSelected: false);
+
+            for (int i = 0; i < _boxes.Count; i++)
+            {
+                var box = _boxes[i];
+                if (box.Polygon is not { Length: >= 3 }) continue;
+                bool edited = _editedIndices != null && _editedIndices.Contains(i);
+                bool lowScore = box.Score < LowScoreThreshold;
+                if (!edited && !lowScore) continue;
+                DrawSinglePolygon(context, box.Polygon, scale, selected: false, hovered: false, edited, lowScore);
+            }
+            return;
+        }
+
         for (int i = 0; i < _boxes.Count; i++)
         {
             var box = _boxes[i];
@@ -239,34 +261,81 @@ public sealed class OcrHighlightOverlay : Control, ICustomHitTest
             // 常规无状态框不绘制（原图纯净）；状态优先级：选中 > 悬停 > 已改 > 低置信度
             if (!selected && !hovered && !edited && !lowScore) continue;
 
-            var geo = new StreamGeometry();
-            using (var ctx = geo.Open())
-            {
-                ctx.SetFillRule(FillRule.EvenOdd);
-                ctx.BeginFigure(new Point(box.Polygon[0].X * scale, box.Polygon[0].Y * scale), true);
-                for (int k = 1; k < box.Polygon.Length; k++)
-                    ctx.LineTo(new Point(box.Polygon[k].X * scale, box.Polygon[k].Y * scale));
-                ctx.EndFigure(true);
-            }
+            DrawSinglePolygon(context, box.Polygon, scale, selected, hovered, edited, lowScore);
+        }
+    }
 
-            if (selected)
+    private static bool SetsEqual(HashSet<int> a, HashSet<int>? b)
+        => b != null && a.Count == b.Count && a.SetEquals(b);
+
+    private void DrawGroupFrame(DrawingContext context, HashSet<int> indices, double scale, bool isSelected)
+    {
+        if (_boxes is not { Count: > 0 }) return;
+        double minX = double.MaxValue, minY = double.MaxValue, maxX = double.MinValue, maxY = double.MinValue;
+        bool any = false;
+        foreach (int idx in indices)
+        {
+            if (idx < 0 || idx >= _boxes.Count) continue;
+            var poly = _boxes[idx].Polygon;
+            if (poly is not { Length: >= 3 }) continue;
+            for (int k = 0; k < poly.Length; k++)
             {
-                context.DrawGeometry(BrushAccentSoft, new Pen(BrushAccent, 2.0), geo);
+                double x = poly[k].X * scale;
+                double y = poly[k].Y * scale;
+                if (x < minX) minX = x;
+                if (y < minY) minY = y;
+                if (x > maxX) maxX = x;
+                if (y > maxY) maxY = y;
+                any = true;
             }
-            else if (hovered)
-            {
-                // 悬浮：填充明显淡于点击选中（6% vs 14%），描边半透明细线——未点击状态一眼可辨
-                context.DrawGeometry(BrushAccentHoverSoft, new Pen(BrushAccentLine, 1.5), geo);
-            }
-            else if (edited)
-            {
-                context.DrawGeometry(BrushEditSoft, new Pen(BrushEdit, 1.5), geo);
-            }
-            else
-            {
-                // 低置信度警告：无填充 + 红色虚线描边
-                context.DrawGeometry(null, new Pen(BrushWarn, 1.2) { DashStyle = WarnDash }, geo);
-            }
+        }
+        if (!any) return;
+
+        double padX = Math.Clamp(4.0, 2.0, 6.0);
+        double padY = Math.Clamp(3.0, 2.0, 5.0);
+        double maxW = Bounds.Width > 0 ? Bounds.Width : maxX + padX;
+        double maxH = Bounds.Height > 0 ? Bounds.Height : maxY + padY;
+        double left = Math.Max(0.5, minX - padX);
+        double top = Math.Max(0.5, minY - padY);
+        double right = Math.Min(Math.Max(left + 2, maxW - 0.5), maxX + padX);
+        double bottom = Math.Min(Math.Max(top + 2, maxH - 0.5), maxY + padY);
+        var rect = new Rect(left, top, Math.Max(2, right - left), Math.Max(2, bottom - top));
+        double radius = Math.Clamp(6.0 * scale, 3.0, 8.0);
+
+        if (isSelected)
+            context.DrawRectangle(BrushAccentSoft, new Pen(BrushAccent, 1.8), rect, radius, radius);
+        else
+            context.DrawRectangle(BrushAccentHoverSoft, new Pen(BrushAccentLine, 1.4), rect, radius, radius);
+    }
+
+    private static void DrawSinglePolygon(DrawingContext context, System.Drawing.PointF[] poly, double scale,
+        bool selected, bool hovered, bool edited, bool lowScore)
+    {
+        var geo = new StreamGeometry();
+        using (var ctx = geo.Open())
+        {
+            ctx.SetFillRule(FillRule.EvenOdd);
+            ctx.BeginFigure(new Point(poly[0].X * scale, poly[0].Y * scale), true);
+            for (int k = 1; k < poly.Length; k++)
+                ctx.LineTo(new Point(poly[k].X * scale, poly[k].Y * scale));
+            ctx.EndFigure(true);
+        }
+
+        if (selected)
+        {
+            context.DrawGeometry(BrushAccentSoft, new Pen(BrushAccent, 2.0), geo);
+        }
+        else if (hovered)
+        {
+            context.DrawGeometry(BrushAccentHoverSoft, new Pen(BrushAccentLine, 1.5), geo);
+        }
+        else if (edited)
+        {
+            context.DrawGeometry(BrushEditSoft, new Pen(BrushEdit, 1.5), geo);
+        }
+        else
+        {
+            context.DrawGeometry(null, new Pen(BrushWarn, 1.2) { DashStyle = WarnDash }, geo);
         }
     }
 
