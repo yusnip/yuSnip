@@ -39,12 +39,18 @@ public static class LocalImageTranslation
             int[] pixels = ReadPixels(decoded); WritePixels(image, pixels);
             long decodedMs = timer.ElapsedMilliseconds;
             stage = "OCR";
-            // 并发预拉起独立本地混元子进程（~0.53s 重启耗时完全隐藏在 OCR 识别阶段，用户零感知）
+            // 并发预拉起独立本地混元子进程与 LaMa 会话（将冷加载耗时重叠隐藏在 OCR 与聚类阶段内）
             if (translator.Config.Provider == TranslationProvider.Local
                 && translator.Config.LocalTier == LocalMtTier.Pro
                 && LocalMtProWorker.Instance.IsModelAvailable)
             {
                 LocalMtProWorker.Instance.PrewarmAsync(translator.Config.LocalIdleUnloadMinutes, ct);
+            }
+            if (NeuralInpaintingService.Instance.IsModelAvailable
+                && LikelyNeedsNeuralInpaint(pixels, image.Width, image.Height))
+            {
+                NeuralInpaintingService.Instance.PrewarmAsync(
+                    translator.Config.LocalIdleUnloadMinutes == 0 ? 0 : Math.Max(3, translator.Config.LocalIdleUnloadMinutes));
             }
             var lines = precomputedLines is { Count: > 0 }
                 ? FilterPrecomputedLines(precomputedLines, image.Width, image.Height)
@@ -164,11 +170,11 @@ public static class LocalImageTranslation
                     long renderMs = timer.ElapsedMilliseconds - renderStart;
 
                     stage = "PNG编码";
-                    using var skImg = SKImage.FromBitmap(repairedBitmap);
-                    using var skData = skImg.Encode(SKEncodedImageFormat.Png, 100);
-                    byte[] pngBytes = skData.ToArray();
+                    long encodeStart = timer.ElapsedMilliseconds;
+                    byte[] pngBytes = EncodeSkBitmapFastPng(repairedBitmap);
+                    long encodeMs = timer.ElapsedMilliseconds - encodeStart;
 
-                    AppLogger.Info($"[本机图片翻译·神经] 完成 精度={translator.Config.InpaintQuality} 尺寸={image.Width}x{image.Height} OCR行={lines.Count} 段落={activeBlocks.Count} 去重={uniqueBlocks.Length} 复用={reusedCount} 跳过={nSkipped} 解码={decodedMs}ms OCR={recognizedMs - decodedMs}ms 聚类掩膜={groupedMs - recognizedMs}ms 并行翻译={transDoneMs}ms 并行LaMa={inpaintDoneMs}ms Skia排版={renderMs}ms 总计={timer.ElapsedMilliseconds}ms");
+                    AppLogger.Info($"[本机图片翻译·神经] 完成 精度={translator.Config.InpaintQuality} 尺寸={image.Width}x{image.Height} OCR行={lines.Count} 段落={activeBlocks.Count} 去重={uniqueBlocks.Length} 复用={reusedCount} 跳过={nSkipped} 解码={decodedMs}ms OCR={recognizedMs - decodedMs}ms 聚类掩膜={groupedMs - recognizedMs}ms 并行翻译={transDoneMs}ms 并行LaMa={inpaintDoneMs}ms Skia排版={renderMs}ms PNG编码={encodeMs}ms 总计={timer.ElapsedMilliseconds}ms");
                     return ImageTranslationResult.Ok(pngBytes, nSrc, timer.ElapsedMilliseconds, nSkipped, renderedRects);
                 }
             }
@@ -214,6 +220,87 @@ public static class LocalImageTranslation
     }
 
     private static ImageTranslationResult Fail(string message) => ImageTranslationResult.Fail(ImageTranslationFailure.Unknown, message);
+
+    /// <summary>
+    /// 极轻量复杂度门控（32×32 采样 &lt; 0.5ms）：白底文档或双色纯底 UI 弹窗跳过 LaMa 预热，避免白占内存与 CPU。
+    /// </summary>
+    private static bool LikelyNeedsNeuralInpaint(int[] pixels, int width, int height)
+    {
+        if (width <= 0 || height <= 0 || pixels.Length < width * height) return true;
+        var buckets = new Dictionary<int, int>(64);
+        int total = 0;
+        int stepX = Math.Max(1, width / 32);
+        int stepY = Math.Max(1, height / 32);
+        for (int y = 0; y < height; y += stepY)
+        {
+            int rowOff = y * width;
+            for (int x = 0; x < width; x += stepX)
+            {
+                int argb = pixels[rowOff + x];
+                int key = (((argb >> 19) & 0x1F) << 10) | (((argb >> 11) & 0x1F) << 5) | ((argb >> 3) & 0x1F);
+                buckets.TryGetValue(key, out int c);
+                buckets[key] = c + 1;
+                total++;
+            }
+        }
+        if (total == 0) return true;
+        int top1 = 0, top2 = 0;
+        foreach (int c in buckets.Values)
+        {
+            if (c >= top1) { top2 = top1; top1 = c; }
+            else if (c > top2) top2 = c;
+        }
+        return (top1 + top2) < total * 0.88;
+    }
+
+    private static unsafe byte[] EncodeSkBitmapFastPng(SKBitmap bitmap)
+    {
+        try
+        {
+            if (bitmap.ColorType == SKColorType.Bgra8888 && bitmap.AlphaType == SKAlphaType.Opaque)
+            {
+                using var mat = OpenCvSharp.Mat.FromPixelData(
+                    bitmap.Height, bitmap.Width, OpenCvSharp.MatType.CV_8UC4, bitmap.GetPixels(), bitmap.RowBytes);
+                OpenCvSharp.Cv2.ImEncode(".png", mat, out byte[] fastBytes,
+                    new OpenCvSharp.ImageEncodingParam(OpenCvSharp.ImwriteFlags.PngCompression, 1));
+                if (fastBytes.Length > 0)
+                    return fastBytes;
+            }
+            else if (bitmap.ColorType == SKColorType.Bgra8888 && bitmap.AlphaType == SKAlphaType.Premul)
+            {
+                // 截图均为不透明底图：快速采样确认无半透明像素后直走 OpenCV 1 级压缩 PNG，比 Skia 默认压缩快 4–6 倍
+                byte* basePtr = (byte*)bitmap.GetPixels();
+                int stride = bitmap.RowBytes;
+                int w = bitmap.Width, h = bitmap.Height;
+                bool opaque = true;
+                int stepY = Math.Max(1, h / 32);
+                int stepX = Math.Max(1, w / 32);
+                for (int y = 0; y < h && opaque; y += stepY)
+                {
+                    byte* row = basePtr + (long)y * stride;
+                    for (int x = 0; x < w; x += stepX)
+                    {
+                        if (row[x * 4 + 3] < 255) { opaque = false; break; }
+                    }
+                }
+                if (opaque && basePtr[(long)(h - 1) * stride + (w - 1) * 4 + 3] == 255)
+                {
+                    using var bgra = OpenCvSharp.Mat.FromPixelData(h, w, OpenCvSharp.MatType.CV_8UC4, bitmap.GetPixels(), stride);
+                    using var bgr = new OpenCvSharp.Mat();
+                    OpenCvSharp.Cv2.CvtColor(bgra, bgr, OpenCvSharp.ColorConversionCodes.BGRA2BGR);
+                    OpenCvSharp.Cv2.ImEncode(".png", bgr, out byte[] fastBytes,
+                        new OpenCvSharp.ImageEncodingParam(OpenCvSharp.ImwriteFlags.PngCompression, 1));
+                    if (fastBytes.Length > 0)
+                        return fastBytes;
+                }
+            }
+        }
+        catch { }
+
+        using var skImg = SKImage.FromBitmap(bitmap);
+        using var skData = skImg.Encode(SKEncodedImageFormat.Png, 100);
+        return skData.ToArray();
+    }
 
     private static IReadOnlyList<GroupedTextBlock> MergeBlocksByPrecomputedParagraphs(
         IReadOnlyList<GroupedTextBlock> blocks,

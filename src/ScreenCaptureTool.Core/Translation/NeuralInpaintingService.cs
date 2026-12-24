@@ -30,6 +30,7 @@ public sealed class NeuralInpaintingService : IDisposable
     public const int TileSize = 512;
 
     private readonly object _syncLock = new();
+    private readonly object _inferLock = new();
     private InferenceSession? _session;
     private string? _loadedModelPath;
     private string _imageInputName = "image";
@@ -70,6 +71,28 @@ public sealed class NeuralInpaintingService : IDisposable
             _session = null;
             _loadedModelPath = null;
         }
+    }
+
+    /// <summary>在 OCR 开始时异步预热 LaMa 会话，将冷加载耗时与 OCR / 聚类掩膜阶段并行重叠。</summary>
+    public void PrewarmAsync(int idleMinutes)
+    {
+        if (!IsModelAvailable || _disposed) return;
+        lock (_syncLock)
+        {
+            if (_session != null) return;
+        }
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                GetOrCreateSession();
+                TouchIdleUnload(idleMinutes);
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Warn($"[图片修复] LaMa 预热跳过：{ex.Message}");
+            }
+        });
     }
 
     /// <summary>按用户空闲策略计划 LaMa 会话释放（0 = 立即释放，&gt;0 = N 分钟后无使用则释放）。</summary>
@@ -117,18 +140,70 @@ public sealed class NeuralInpaintingService : IDisposable
             _session = null;
 
             var sw = Stopwatch.StartNew();
-            int threads = Math.Clamp(Environment.ProcessorCount / 2, 4, 8);
-            var options = new SessionOptions
-            {
-                IntraOpNumThreads = threads,
-                InterOpNumThreads = 1,
-                GraphOptimizationLevel = GraphOptimizationLevel.ORT_ENABLE_BASIC,
-                EnableCpuMemArena = true,
-                EnableMemoryPattern = true,
-                LogSeverityLevel = OrtLoggingLevel.ORT_LOGGING_LEVEL_ERROR,
-            };
+            int threads = Math.Clamp(Environment.ProcessorCount >= 16 ? Environment.ProcessorCount / 3 : Environment.ProcessorCount / 2, 4, 8);
+            bool cacheHit = false;
+            InferenceSession? session = null;
 
-            var session = new InferenceSession(path, options);
+            var fi = new FileInfo(path);
+            string cacheDir = Path.Combine(AppSettings.SettingsDirectory, "cache");
+            string cachePath = Path.Combine(cacheDir, $"lama_opt_cpu_{fi.Length}_{fi.LastWriteTimeUtc.Ticks}.onnx");
+
+            if (File.Exists(cachePath) && new FileInfo(cachePath).Length > 10 * 1024 * 1024)
+            {
+                try
+                {
+                    var cachedOpt = new SessionOptions
+                    {
+                        IntraOpNumThreads = threads,
+                        InterOpNumThreads = 1,
+                        GraphOptimizationLevel = GraphOptimizationLevel.ORT_DISABLE_ALL,
+                        EnableCpuMemArena = true,
+                        EnableMemoryPattern = true,
+                        LogSeverityLevel = OrtLoggingLevel.ORT_LOGGING_LEVEL_ERROR,
+                    };
+                    session = new InferenceSession(cachePath, cachedOpt);
+                    cacheHit = true;
+                }
+                catch
+                {
+                    try { File.Delete(cachePath); } catch { }
+                    session = null;
+                }
+            }
+
+            if (session == null)
+            {
+                try { Directory.CreateDirectory(cacheDir); } catch { }
+                string tmpCache = cachePath + ".tmp";
+                var options = new SessionOptions
+                {
+                    IntraOpNumThreads = threads,
+                    InterOpNumThreads = 1,
+                    GraphOptimizationLevel = GraphOptimizationLevel.ORT_ENABLE_ALL,
+                    EnableCpuMemArena = true,
+                    EnableMemoryPattern = true,
+                    LogSeverityLevel = OrtLoggingLevel.ORT_LOGGING_LEVEL_ERROR,
+                };
+                if (Directory.Exists(cacheDir))
+                {
+                    try { if (File.Exists(tmpCache)) File.Delete(tmpCache); } catch { }
+                    options.OptimizedModelFilePath = tmpCache;
+                }
+                session = new InferenceSession(path, options);
+                try
+                {
+                    if (File.Exists(tmpCache) && new FileInfo(tmpCache).Length > 10 * 1024 * 1024)
+                    {
+                        File.Move(tmpCache, cachePath, overwrite: true);
+                    }
+                    else if (File.Exists(tmpCache))
+                    {
+                        File.Delete(tmpCache);
+                    }
+                }
+                catch { }
+            }
+
             var keys = session.InputMetadata.Keys.ToList();
             _imageInputName = keys.FirstOrDefault(k =>
                 k.Contains("img", StringComparison.OrdinalIgnoreCase) ||
@@ -139,7 +214,7 @@ public sealed class NeuralInpaintingService : IDisposable
             _session = session;
             _loadedModelPath = path;
             sw.Stop();
-            AppLogger.Info($"[图片修复] LaMa 会话就绪 线程={threads} 耗时={sw.ElapsedMilliseconds}ms");
+            AppLogger.Info($"[图片修复] LaMa 会话就绪 后端=CPU 缓存={(cacheHit ? "命中" : "新建")} 线程={threads} 耗时={sw.ElapsedMilliseconds}ms");
             return session;
         }
     }
@@ -1572,8 +1647,11 @@ public sealed class NeuralInpaintingService : IDisposable
             NamedOnnxValue.CreateFromTensor(_maskInputName, maskTensor)
         };
 
-        using var outputs = session.Run(inputs);
-        var outTensor = outputs.First().AsTensor<float>();
+        IDisposableReadOnlyCollection<DisposableNamedOnnxValue> outputs;
+        lock (_inferLock)
+            outputs = session.Run(inputs);
+        using var outputsScope = outputs;
+        var outTensor = outputsScope.First().AsTensor<float>();
         var outSpan = outTensor is DenseTensor<float> dt ? dt.Buffer.Span : outTensor.ToArray().AsSpan();
 
         float maxVal = 0f;

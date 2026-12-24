@@ -213,7 +213,7 @@ public sealed class LocalMtProWorker : IDisposable
                     w.WriteNumber("temperature", 0.0);
                     w.WriteNumber("max_tokens", maxTokens);
                     w.WriteNumber("repeat_penalty", 1.05);
-                    w.WriteBoolean("cache_prompt", false);
+                    w.WriteBoolean("cache_prompt", true);
                     w.WriteBoolean("stream", true);
                     w.WriteEndObject();
                 }
@@ -495,8 +495,8 @@ public sealed class LocalMtProWorker : IDisposable
                 ?? throw new InvalidOperationException("尚未下载本地高精翻译包（混元 Hy-MT3）");
 
             int port = GetFreeLoopbackPort();
-            int threads = Math.Clamp(Environment.ProcessorCount / 2, 4, 12);
-            string args = $"-m \"{paths.ModelPath}\" -ngl 0 -t {threads} -c 4096 -np {ParallelSlots} --host 127.0.0.1 --port {port} --jinja";
+            int threads = Math.Clamp(Environment.ProcessorCount >= 16 ? Environment.ProcessorCount / 3 : Environment.ProcessorCount / 2, 4, 8);
+            string args = $"-m \"{paths.ModelPath}\" -ngl 0 -t {threads} -c 2048 -np {ParallelSlots} --host 127.0.0.1 --port {port} --jinja";
 
             var psi = new ProcessStartInfo
             {
@@ -582,7 +582,7 @@ public sealed class LocalMtProWorker : IDisposable
                 w.WriteNumber("temperature", 0.0);
                 w.WriteNumber("max_tokens", maxTokens);
                 w.WriteNumber("repeat_penalty", 1.05);
-                w.WriteBoolean("cache_prompt", false);
+                w.WriteBoolean("cache_prompt", true);
                 if (stop != null && stop.Length > 0)
                 {
                     w.WriteStartArray("stop");
