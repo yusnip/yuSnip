@@ -27,20 +27,38 @@ public static class OcrNaturalFlow
         return paragraphs.Count == 0 ? string.Empty : string.Join("\n", paragraphs);
     }
 
+    public readonly record struct OcrParagraphGroup(string Text, int[] BoxIndices);
+
     /// <summary>
     /// 按视觉行距与句末规则将 OCR 物理行框合并为自然段落列表（供合并双语视图按段对照）。
     /// </summary>
     public static List<string> FormatNaturalParagraphs(IReadOnlyList<OcrResultBox>? boxes)
     {
-        var result = new List<string>();
+        return FormatNaturalParagraphGroups(boxes).Select(g => g.Text).ToList();
+    }
+
+    /// <summary>
+    /// 按视觉行距与句末规则将 OCR 物理行框合并为自然段落，并保留每段对应的原始 OCR 框索引。
+    /// </summary>
+    public static List<OcrParagraphGroup> FormatNaturalParagraphGroups(IReadOnlyList<OcrResultBox>? boxes)
+    {
+        var result = new List<OcrParagraphGroup>();
         if (boxes == null || boxes.Count == 0) return result;
         var validBoxes = new List<OcrResultBox>(boxes.Count);
-        foreach (var b in boxes) if (!string.IsNullOrWhiteSpace(b.Text)) validBoxes.Add(b);
+        var origIndices = new List<int>(boxes.Count);
+        for (int i = 0; i < boxes.Count; i++)
+        {
+            var b = boxes[i];
+            if (string.IsNullOrWhiteSpace(b.Text)) continue;
+            validBoxes.Add(b);
+            origIndices.Add(b.LineIndex >= 0 ? b.LineIndex : i);
+        }
         if (validBoxes.Count == 0) return result;
         if (validBoxes.Count == 1)
         {
             string single = JoinParagraphLines(new[] { validBoxes[0].Text });
-            if (!string.IsNullOrWhiteSpace(single)) result.Add(single);
+            if (!string.IsNullOrWhiteSpace(single))
+                result.Add(new OcrParagraphGroup(single, new[] { origIndices[0] }));
             return result;
         }
 
@@ -48,11 +66,16 @@ public static class OcrNaturalFlow
         float medGap = CalculateMedianGap(validBoxes);
         var paragraphs = GroupBoxesIntoParagraphs(validBoxes, medH, medGap);
 
+        int cursor = 0;
         foreach (var para in paragraphs)
         {
             if (para.Count == 0) continue;
+            var boxIndices = new int[para.Count];
+            for (int k = 0; k < para.Count; k++)
+                boxIndices[k] = origIndices[cursor++];
             string paraText = JoinParagraphLines(para.Select(b => b.Text));
-            if (!string.IsNullOrWhiteSpace(paraText)) result.Add(paraText);
+            if (!string.IsNullOrWhiteSpace(paraText))
+                result.Add(new OcrParagraphGroup(paraText, boxIndices));
         }
         return result;
     }

@@ -44,6 +44,8 @@ public sealed class OcrHighlightOverlay : Control, ICustomHitTest
 
     private IReadOnlyList<OcrResultBox>? _boxes;
     private HashSet<int>? _editedIndices;
+    private HashSet<int>? _hoverIndices;
+    private HashSet<int>? _selectedIndices;
     private int _hoverIndex = -1;
     private int _selectedIndex = -1;
     private bool _linkageEnabled = true;
@@ -77,6 +79,40 @@ public sealed class OcrHighlightOverlay : Control, ICustomHitTest
         }
     }
 
+    /// <summary>设置多框悬停高亮索引集合（null 或空表示清空；不触发 BoxHoverChanged 事件）。</summary>
+    public void SetHoverIndices(IReadOnlyCollection<int>? indices)
+    {
+        if (indices == null || indices.Count == 0)
+        {
+            if (_hoverIndices == null && _hoverIndex == -1) return;
+            _hoverIndices = null;
+            _hoverIndex = -1;
+        }
+        else
+        {
+            _hoverIndices = new HashSet<int>(indices);
+            _hoverIndex = -1;
+        }
+        InvalidateVisual();
+    }
+
+    /// <summary>设置多框选中高亮索引集合（null 或空表示清空）。</summary>
+    public void SetSelectedIndices(IReadOnlyCollection<int>? indices)
+    {
+        if (indices == null || indices.Count == 0)
+        {
+            if (_selectedIndices == null && _selectedIndex == -1) return;
+            _selectedIndices = null;
+            _selectedIndex = -1;
+        }
+        else
+        {
+            _selectedIndices = new HashSet<int>(indices);
+            _selectedIndex = -1;
+        }
+        InvalidateVisual();
+    }
+
     /// <summary>联动高亮开关（关闭时不绘制悬停态且不响应命中交互）。</summary>
     public bool LinkageEnabled
     {
@@ -85,7 +121,11 @@ public sealed class OcrHighlightOverlay : Control, ICustomHitTest
         {
             if (_linkageEnabled == value) return;
             _linkageEnabled = value;
-            if (!value) HoverIndex = -1;
+            if (!value)
+            {
+                _hoverIndices = null;
+                HoverIndex = -1;
+            }
             InvalidateVisual();
         }
     }
@@ -101,6 +141,8 @@ public sealed class OcrHighlightOverlay : Control, ICustomHitTest
     {
         _boxes = boxes;
         _editedIndices = null;
+        _hoverIndices = null;
+        _selectedIndices = null;
         _hoverIndex = -1;
         _selectedIndex = -1;
         InvalidateVisual();
@@ -168,9 +210,10 @@ public sealed class OcrHighlightOverlay : Control, ICustomHitTest
     protected override void OnPointerExited(PointerEventArgs e)
     {
         base.OnPointerExited(e);
-        if (_hoverIndex != -1)
+        if (_hoverIndex != -1 || _hoverIndices != null)
         {
             _hoverIndex = -1;
+            _hoverIndices = null;
             if (_linkageEnabled) BoxHoverChanged?.Invoke(-1);
             InvalidateVisual();
         }
@@ -188,8 +231,8 @@ public sealed class OcrHighlightOverlay : Control, ICustomHitTest
             var box = _boxes[i];
             if (box.Polygon is not { Length: >= 3 }) continue;
 
-            bool selected = i == _selectedIndex;
-            bool hovered = i == _hoverIndex && _linkageEnabled;
+            bool selected = i == _selectedIndex || (_selectedIndices != null && _selectedIndices.Contains(i));
+            bool hovered = (i == _hoverIndex || (_hoverIndices != null && _hoverIndices.Contains(i))) && _linkageEnabled;
             bool edited = _editedIndices != null && _editedIndices.Contains(i);
             bool lowScore = box.Score < LowScoreThreshold;
 

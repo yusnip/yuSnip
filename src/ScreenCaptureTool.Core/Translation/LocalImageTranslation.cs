@@ -18,7 +18,8 @@ namespace ScreenCaptureTool.Core.Translation;
 public static class LocalImageTranslation
 {
     public static async Task<ImageTranslationResult> TranslateAsync(byte[] bytes, TranslationService translator,
-        Func<Bitmap, Task<List<OcrLineRegion>>> recognize, CancellationToken ct = default)
+        Func<Bitmap, Task<List<OcrLineRegion>>> recognize, CancellationToken ct = default,
+        IReadOnlyList<OcrLineRegion>? precomputedLines = null)
     {
         var timer = System.Diagnostics.Stopwatch.StartNew();
         string stage = "解码";
@@ -40,7 +41,9 @@ public static class LocalImageTranslation
             {
                 LocalMtProWorker.Instance.PrewarmAsync(translator.Config.LocalIdleUnloadMinutes, ct);
             }
-            var lines = await RecognizeTiledAsync(image, recognize, ct).ConfigureAwait(false);
+            var lines = precomputedLines is { Count: > 0 }
+                ? FilterPrecomputedLines(precomputedLines, image.Width, image.Height)
+                : await RecognizeTiledAsync(image, recognize, ct).ConfigureAwait(false);
             long recognizedMs = timer.ElapsedMilliseconds;
             if (lines.Count == 0) return ImageTranslationResult.Fail(ImageTranslationFailure.NoText);
 
@@ -171,6 +174,37 @@ public static class LocalImageTranslation
             else if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) ascii++;
         }
         return cjk >= 2 && cjk >= ascii;
+    }
+
+    private static List<OcrLineRegion> FilterPrecomputedLines(IReadOnlyList<OcrLineRegion> source, int width, int height)
+    {
+        var imageBounds = new RectangleF(0, 0, width, height);
+        var filtered = new List<OcrLineRegion>(source.Count);
+        foreach (var line in source)
+        {
+            if (line.Score < .65f || string.IsNullOrWhiteSpace(line.Text)) continue;
+            var b = RectangleF.Intersect(line.Bounds, imageBounds);
+            if (b.Width < 4 || b.Height < 4) continue;
+            filtered.Add(new OcrLineRegion
+            {
+                Text = line.Text,
+                Bounds = b,
+                Score = line.Score,
+                LineIndex = filtered.Count,
+                Polygon = line.Polygon,
+                CharX = line.CharX,
+            });
+        }
+        return filtered.OrderBy(line => line.Bounds.Top).ThenBy(line => line.Bounds.Left)
+            .Select((line, idx) => new OcrLineRegion
+            {
+                Text = line.Text,
+                Bounds = line.Bounds,
+                Score = line.Score,
+                LineIndex = idx,
+                Polygon = line.Polygon,
+                CharX = line.CharX,
+            }).ToList();
     }
 
     private static async Task<List<OcrLineRegion>> RecognizeTiledAsync(Bitmap image,

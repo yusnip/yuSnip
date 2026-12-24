@@ -16,6 +16,7 @@ using Avalonia.Threading;
 using ScreenCaptureTool.Controls;
 using ScreenCaptureTool.Core;
 using ScreenCaptureTool.Core.Capture;
+using ScreenCaptureTool.Core.Deps;
 using ScreenCaptureTool.Core.Translation;
 using ScreenCaptureTool.Services;
 using ScreenCaptureTool.Utils;
@@ -35,7 +36,7 @@ namespace ScreenCaptureTool.Windows;
 public partial class TranslationResultWindow : Window
 {
     private const int MaxInputChars = 8000;
-    private const double MinZoom = 0.35;
+    private const double MinZoom = 0.15;
     private const double MaxZoom = 3.0;
 
     private readonly record struct AlignedLine(string Source, string Target, int OcrBoxIndex);
@@ -61,7 +62,9 @@ public partial class TranslationResultWindow : Window
     private double _imgPixelH;
     private double _imgScale = 1.0;
     private double _imgPaneSize; // Top-Bottom 为像素高度，Left-Right 为像素宽度
-    private bool _imgTranslating;
+    private bool _wantTranslatedImage;
+    private bool _skipAutoPreGenOnOpen;
+    private Task? _imgTranslateTask;
     private CancellationTokenSource? _imgTranslateCts;
 
     // 文本与翻译状态（分行与合并各自缓存，避免切换重翻或丢段落）
@@ -71,11 +74,14 @@ public partial class TranslationResultWindow : Window
     private string _mergedTargetText = string.Empty;
     private List<string> _mergedSourceParas = new();
     private List<string> _mergedTargetParas = new();
+    private List<OcrNaturalFlow.OcrParagraphGroup> _paragraphGroups = new();
+    private bool _mergedSourceEdited;
     private IReadOnlyList<TranslationTextPair> _sentencePairs = Array.Empty<TranslationTextPair>();
     private List<AlignedLine> _alignedLines = new();
     private readonly List<Border> _biCards = new();
     private readonly List<Border> _sepSrcRows = new();
     private readonly List<Border> _sepTgtRows = new();
+    private readonly List<Border> _mergedParaCards = new();
 
     private CancellationTokenSource? _cts;
     private bool _loading;
@@ -85,6 +91,9 @@ public partial class TranslationResultWindow : Window
 
     private bool HasDistinctMergedText =>
         _overlayBoxes.Count > 0 && _mergedSourceParas.Count > 0 && _mergedSourceParas.Count < _overlayBoxes.Count;
+
+    private bool CanUseLinkage =>
+        _hasImage && (!_isMergedMode || (_isBilingual && !_mergedSourceEdited && _paragraphGroups.Count > 0));
 
     private string ActiveSourceText => _isMergedMode ? _mergedSourceText : _lineSourceText;
     private string ActiveTargetText => _isMergedMode ? _mergedTargetText : _lineTargetText;
@@ -169,8 +178,22 @@ public partial class TranslationResultWindow : Window
         win.LoadSourceImageIfPresent();
 
         win._lineSourceText = result.SourceText ?? string.Empty;
-        win._lineTargetText = result.TargetText ?? string.Empty;
-        win._sentencePairs = result.Pairs;
+        string rawTarget = result.TargetText ?? string.Empty;
+        string[] srcLines = SplitLines(win._lineSourceText);
+        string[] tgtLines = SplitLines(rawTarget);
+        bool lineAligned = srcLines.Length <= 1 || srcLines.Length == tgtLines.Length;
+
+        if (!lineAligned && !string.IsNullOrEmpty(rawTarget))
+        {
+            // 若浮窗把多行合并成了较少的段落，丢弃错位的行译文，避免右段左句对不上号
+            win._lineTargetText = string.Empty;
+            win._sentencePairs = Array.Empty<TranslationTextPair>();
+        }
+        else
+        {
+            win._lineTargetText = rawTarget;
+            win._sentencePairs = result.Pairs;
+        }
 
         win.SyncLanguageCombos();
         win.RebuildAlignedLines();
@@ -200,12 +223,14 @@ public partial class TranslationResultWindow : Window
 
         if (shouldDefaultMerged || string.IsNullOrEmpty(win.ActiveTargetText))
         {
+            win._skipAutoPreGenOnOpen = true;
             if (shouldDefaultMerged)
                 win.SetStatus("正在合并段落并翻译…");
             _ = win.DoTranslateAsync();
         }
         else
         {
+            win._skipAutoPreGenOnOpen = false;
             win.SetStatus(result.ElapsedSeconds > 0
                 ? $"翻译完成 · {result.ElapsedSeconds:F1}s"
                 : "翻译完成");
@@ -327,6 +352,8 @@ public partial class TranslationResultWindow : Window
         if (_hasImage)
         {
             Dispatcher.UIThread.Post(FitImage, DispatcherPriority.Loaded);
+            if (!_skipAutoPreGenOnOpen)
+                StartPreGenerateTranslatedImageIfEligible();
         }
         UpdateBilingualColumns();
         UpdateStatusHint();
@@ -357,7 +384,7 @@ public partial class TranslationResultWindow : Window
         ImgPane.IsVisible = _hasImage;
         MainSplitter.IsVisible = _hasImage;
         TglLinkage.IsVisible = _hasImage;
-        HighlightOverlay.LinkageEnabled = _hasImage && _isLinkage && !_isMergedMode;
+        HighlightOverlay.LinkageEnabled = CanUseLinkage && _isLinkage;
 
         // 扁横条截图（宽高比 > 2.4 且高度 ≤ 220）自动切为「上图下文」，彻底消灭左右死白
         _imageOnTop = _hasImage && _imgPixelW > _imgPixelH * 2.4 && _imgPixelH <= 220;
@@ -390,7 +417,7 @@ public partial class TranslationResultWindow : Window
             double txtColW = Math.Clamp(360 + Math.Min(avgSrcLen, 50) * 3.6 + (aspect < 0.9 ? 40 : 0), 380, 560);
             _imgPaneSize = Math.Round(imgColW);
             Width = Math.Round(Math.Clamp(imgColW + txtColW + 6, 720, 1040));
-            Height = Math.Round(Math.Clamp(Math.Max(420.0, 310.0 + Math.Min(lineCount, 12) * 24.0), 440.0, 620.0));
+            Height = Math.Round(Math.Clamp(Math.Max(420.0, 310.0 + Math.Min(lineCount, 12) * 28.0), 440.0, 680.0));
         }
 
         ApplyBodyGridOrientation();
@@ -509,9 +536,17 @@ public partial class TranslationResultWindow : Window
 
     private void RebuildMergedSourceFromCurrent()
     {
-        _mergedSourceParas = _overlayBoxes.Count > 0
-            ? OcrNaturalFlow.FormatNaturalParagraphs(_overlayBoxes)
-            : SplitParagraphs(_lineSourceText).ToList();
+        if (_overlayBoxes.Count > 0)
+        {
+            _paragraphGroups = OcrNaturalFlow.FormatNaturalParagraphGroups(_overlayBoxes);
+            _mergedSourceParas = _paragraphGroups.Select(g => g.Text).ToList();
+        }
+        else
+        {
+            _paragraphGroups.Clear();
+            _mergedSourceParas = SplitParagraphs(_lineSourceText).ToList();
+        }
+        _mergedSourceEdited = false;
 
         _mergedSourceText = _mergedSourceParas.Count > 0
             ? string.Join("\n\n", _mergedSourceParas)
@@ -613,6 +648,7 @@ public partial class TranslationResultWindow : Window
         _biCards.Clear();
         _sepSrcRows.Clear();
         _sepTgtRows.Clear();
+        _mergedParaCards.Clear();
         BilingualGrid.Children.Clear();
         SepSrcList.Children.Clear();
         SepTgtList.Children.Clear();
@@ -668,13 +704,14 @@ public partial class TranslationResultWindow : Window
             SepTgtList.Children.Add(tgtRow);
         }
 
-        // ④ 合并 + 双语 开：按自然段成对阅读卡片（左侧引用竖线 + 舒适行高 + 单段复制）
+        // ④ 合并 + 双语 开：按自然段成对阅读卡片（左侧引用竖线 + 舒适行高 + 单段复制 + 整段图文联动）
         var pairs = AlignParagraphs(_mergedSourceText, _mergedTargetText);
         int pTotal = pairs.Count;
         for (int i = 0; i < pTotal; i++)
         {
-            MergedBilingualHost.Children.Add(
-                BuildMergedParagraphCard(i, pTotal, pairs[i].Source, pairs[i].Target));
+            var pCard = BuildMergedParagraphCard(i, pTotal, pairs[i].Source, pairs[i].Target);
+            _mergedParaCards.Add(pCard);
+            MergedBilingualHost.Children.Add(pCard);
         }
 
         UpdateBilingualColumns();
@@ -801,13 +838,56 @@ public partial class TranslationResultWindow : Window
 
         var card = new Border
         {
-            Classes = { "trCard" },
-            Padding = new Thickness(16, 13),
-            Cursor = Cursor.Default,
+            Classes = { "trParaCard" },
             Child = stack,
         };
-        card.Bind(Border.CornerRadiusProperty, this.GetResourceObservable("SctRadiusCard"));
+        if (!_mergedSourceEdited && _hasImage && index < _paragraphGroups.Count && _paragraphGroups[index].BoxIndices.Length > 0)
+        {
+            WireLinkedParagraphEvents(card, index, _paragraphGroups[index].BoxIndices);
+        }
         return card;
+    }
+
+    private void WireLinkedParagraphEvents(Border card, int paraIdx, int[] boxIndices)
+    {
+        bool pressCandidate = false;
+        AvaloniaPoint pressPos = default;
+
+        card.PointerEntered += (_, _) =>
+        {
+            if (!_isMergedMode || !_isBilingual || !CanUseLinkage || !_isLinkage) return;
+            _hoverIndex = paraIdx;
+            HighlightOverlay.SetHoverIndices(boxIndices);
+            ApplyHighlightClasses();
+        };
+        card.PointerExited += (_, _) =>
+        {
+            if (_hoverIndex == paraIdx)
+            {
+                _hoverIndex = -1;
+                HighlightOverlay.SetHoverIndices(null);
+                ApplyHighlightClasses();
+            }
+        };
+        card.AddHandler(PointerPressedEvent, (_, e) =>
+        {
+            if (!e.GetCurrentPoint(card).Properties.IsLeftButtonPressed) return;
+            if (e.Source is Button) return;
+            pressCandidate = true;
+            pressPos = e.GetPosition(card);
+        }, RoutingStrategies.Bubble, true);
+        card.AddHandler(PointerReleasedEvent, (_, e) =>
+        {
+            if (!pressCandidate) return;
+            pressCandidate = false;
+            var pos = e.GetPosition(card);
+            if (Math.Abs(pos.X - pressPos.X) > 5.0 || Math.Abs(pos.Y - pressPos.Y) > 5.0) return;
+            if (e.Source is Button) return;
+            if (!_isMergedMode || !_isBilingual || !CanUseLinkage || !_isLinkage) return;
+            _selectedIndex = _selectedIndex == paraIdx ? -1 : paraIdx;
+            HighlightOverlay.SetSelectedIndices(_selectedIndex >= 0 ? boxIndices : null);
+            ApplyHighlightClasses();
+        }, RoutingStrategies.Bubble, true);
     }
 
     private Border BuildSeparatedLineRow(int idx, string text, bool isSource, AlignedLine line)
@@ -865,8 +945,8 @@ public partial class TranslationResultWindow : Window
         item.PointerEntered += (_, _) =>
         {
             _hoverIndex = lineIdx;
-            if (_hasImage && _isLinkage && !_isMergedMode)
-                HighlightOverlay.HoverIndex = line.OcrBoxIndex;
+            if (CanUseLinkage && _isLinkage && !_isMergedMode)
+                HighlightOverlay.SetHoverIndices(line.OcrBoxIndex >= 0 ? new[] { line.OcrBoxIndex } : null);
             ApplyHighlightClasses();
         };
         item.PointerExited += (_, _) =>
@@ -874,7 +954,7 @@ public partial class TranslationResultWindow : Window
             if (_hoverIndex == lineIdx)
             {
                 _hoverIndex = -1;
-                HighlightOverlay.HoverIndex = -1;
+                HighlightOverlay.SetHoverIndices(null);
                 ApplyHighlightClasses();
             }
         };
@@ -882,52 +962,82 @@ public partial class TranslationResultWindow : Window
         {
             if (!e.GetCurrentPoint(item).Properties.IsLeftButtonPressed) return;
             _selectedIndex = _selectedIndex == lineIdx ? -1 : lineIdx;
-            if (_hasImage && _isLinkage && !_isMergedMode)
-                HighlightOverlay.SelectedIndex = _selectedIndex >= 0 ? line.OcrBoxIndex : -1;
+            if (CanUseLinkage && _isLinkage && !_isMergedMode)
+                HighlightOverlay.SetSelectedIndices(_selectedIndex >= 0 && line.OcrBoxIndex >= 0 ? new[] { line.OcrBoxIndex } : null);
             ApplyHighlightClasses();
         };
     }
 
     private void ApplyHighlightClasses()
     {
+        bool lineHighlight = !_isMergedMode;
+        bool paraHighlight = _isMergedMode && _isBilingual;
         for (int i = 0; i < _biCards.Count; i++)
         {
-            _biCards[i].Classes.Set("linked", i == _hoverIndex);
-            _biCards[i].Classes.Set("selected", i == _selectedIndex);
+            _biCards[i].Classes.Set("linked", lineHighlight && i == _hoverIndex);
+            _biCards[i].Classes.Set("selected", lineHighlight && i == _selectedIndex);
         }
         for (int i = 0; i < _sepSrcRows.Count; i++)
         {
-            _sepSrcRows[i].Classes.Set("linked", i == _hoverIndex);
-            _sepSrcRows[i].Classes.Set("selected", i == _selectedIndex);
+            _sepSrcRows[i].Classes.Set("linked", lineHighlight && i == _hoverIndex);
+            _sepSrcRows[i].Classes.Set("selected", lineHighlight && i == _selectedIndex);
         }
         for (int i = 0; i < _sepTgtRows.Count; i++)
         {
-            _sepTgtRows[i].Classes.Set("linked", i == _hoverIndex);
-            _sepTgtRows[i].Classes.Set("selected", i == _selectedIndex);
+            _sepTgtRows[i].Classes.Set("linked", lineHighlight && i == _hoverIndex);
+            _sepTgtRows[i].Classes.Set("selected", lineHighlight && i == _selectedIndex);
+        }
+        for (int i = 0; i < _mergedParaCards.Count; i++)
+        {
+            _mergedParaCards[i].Classes.Set("linked", paraHighlight && i == _hoverIndex);
+            _mergedParaCards[i].Classes.Set("selected", paraHighlight && i == _selectedIndex);
         }
     }
 
     private void OnOverlayBoxHoverChanged(int boxIdx)
     {
-        if (!_hasImage || !_isLinkage || _isMergedMode) return;
+        if (!CanUseLinkage || !_isLinkage) return;
+        if (_isMergedMode && _isBilingual)
+        {
+            int pIdx = boxIdx >= 0
+                ? _paragraphGroups.FindIndex(g => Array.IndexOf(g.BoxIndices, boxIdx) >= 0)
+                : -1;
+            _hoverIndex = pIdx;
+            HighlightOverlay.SetHoverIndices(pIdx >= 0 ? _paragraphGroups[pIdx].BoxIndices : null);
+            ApplyHighlightClasses();
+            return;
+        }
         _hoverIndex = boxIdx >= 0 ? _alignedLines.FindIndex(l => l.OcrBoxIndex == boxIdx) : -1;
+        HighlightOverlay.SetHoverIndices(_hoverIndex >= 0 ? new[] { boxIdx } : null);
         ApplyHighlightClasses();
     }
 
     private void OnOverlayBoxClicked(int boxIdx)
     {
-        if (!_hasImage || !_isLinkage || _isMergedMode) return;
+        if (!CanUseLinkage || !_isLinkage) return;
+        if (_isMergedMode && _isBilingual)
+        {
+            int pIdx = _paragraphGroups.FindIndex(g => Array.IndexOf(g.BoxIndices, boxIdx) >= 0);
+            if (pIdx < 0) return;
+            _selectedIndex = pIdx;
+            HighlightOverlay.SetSelectedIndices(_paragraphGroups[pIdx].BoxIndices);
+            ApplyHighlightClasses();
+            ScrollLineIntoView(pIdx);
+            return;
+        }
         int lineIdx = _alignedLines.FindIndex(l => l.OcrBoxIndex == boxIdx);
         if (lineIdx < 0) return;
         _selectedIndex = lineIdx;
-        HighlightOverlay.SelectedIndex = boxIdx;
+        HighlightOverlay.SetSelectedIndices(new[] { boxIdx });
         ApplyHighlightClasses();
         ScrollLineIntoView(lineIdx);
     }
 
     private void ScrollLineIntoView(int lineIdx)
     {
-        if (!_isMergedMode && _isBilingual && lineIdx >= 0 && lineIdx < _biCards.Count)
+        if (_isMergedMode && _isBilingual && lineIdx >= 0 && lineIdx < _mergedParaCards.Count)
+            _mergedParaCards[lineIdx].BringIntoView();
+        else if (!_isMergedMode && _isBilingual && lineIdx >= 0 && lineIdx < _biCards.Count)
             _biCards[lineIdx].BringIntoView();
         else if (!_isMergedMode && !_isBilingual && lineIdx >= 0 && lineIdx < _sepTgtRows.Count)
         {
@@ -978,87 +1088,224 @@ public partial class TranslationResultWindow : Window
 
     private void UpdateLinkageEnabledState()
     {
-        bool canLink = _hasImage && !_isMergedMode;
+        bool canLink = CanUseLinkage;
         TglLinkage.IsEnabled = canLink;
         HighlightOverlay.LinkageEnabled = canLink && _isLinkage;
         if (!HighlightOverlay.LinkageEnabled)
         {
-            HighlightOverlay.HoverIndex = -1;
-            HighlightOverlay.SelectedIndex = -1;
+            HighlightOverlay.SetHoverIndices(null);
+            HighlightOverlay.SetSelectedIndices(null);
         }
     }
 
-    // ── 图像区交互（原图 / 翻译图 / 缩放 / 复制） ─────────────
+    // ── 图像区交互（原图 / 翻译图 / 后台预生成 / 缩放 / 复制） ─────────────
 
-    private async void OnImgModeChanged(object? sender, RoutedEventArgs e)
+    private TranslationConfig BuildActiveTranslationConfig() => new()
+    {
+        Provider = _config.Provider,
+        AppId = _config.AppId,
+        SecretKey = _config.SecretKey,
+        SourceLanguage = _currentSourceLang,
+        TargetLanguage = _currentTargetLang,
+        SecondaryTargetLanguage = _config.SecondaryTargetLanguage,
+        Mode = _config.Mode,
+        UseCloudImageTranslation = _config.UseCloudImageTranslation,
+        InpaintQuality = _config.InpaintQuality,
+        LocalTier = _config.LocalTier,
+        LocalIdleUnloadMinutes = _config.LocalIdleUnloadMinutes,
+        TimeoutMs = _config.TimeoutMs,
+    };
+
+    private bool CanAutoPreGenerateTranslatedImage()
+    {
+        if (!_hasImage || _sourceImagePng == null || _translatedImagePng != null || !_config.IsValid)
+            return false;
+        if (!DependencyManager.IsReady(DepIds.Ocr) || !NeuralInpaintingService.Instance.IsModelAvailable)
+            return false;
+        return _config.Provider switch
+        {
+            TranslationProvider.Local => DependencyManager.IsLocalMtBundleReady(
+                _config.LocalTier == LocalMtTier.Lite ? DepIds.MtLite : DepIds.MtPro),
+            TranslationProvider.Bing => true,
+            TranslationProvider.Baidu or TranslationProvider.Youdao => !_config.UseCloudImageTranslation,
+            _ => false,
+        };
+    }
+
+    private void StartPreGenerateTranslatedImageIfEligible()
+    {
+        if (!CanAutoPreGenerateTranslatedImage()) return;
+        if (_imgTranslateTask != null && !_imgTranslateTask.IsCompleted) return;
+        _ = EnsureTranslatedImageTaskAsync(interactive: false);
+    }
+
+    private void InvalidateTranslatedImageCache()
+    {
+        _imgTranslateCts?.Cancel();
+        _imgTranslateCts?.Dispose();
+        _imgTranslateCts = null;
+        _imgTranslateTask = null;
+        _translatedImagePng = null;
+        _translatedAvaloniaBitmap?.Dispose();
+        _translatedAvaloniaBitmap = null;
+        ImgTranslatingOverlay.IsVisible = false;
+        TxtImgFooterHint.IsVisible = false;
+        if (_showingTranslatedImage)
+        {
+            _wantTranslatedImage = false;
+            RevertImgModeToOriginal();
+        }
+    }
+
+    private void OnImgModeChanged(object? sender, RoutedEventArgs e)
     {
         if (_suppressImgEvents || !_hasImage) return;
         bool wantTranslated = RadImgTranslated.IsChecked == true;
-        if (wantTranslated == _showingTranslatedImage) return;
-
         if (!wantTranslated)
         {
+            _wantTranslatedImage = false;
             _showingTranslatedImage = false;
+            ImgTranslatingOverlay.IsVisible = false;
             ImgPreview.Source = _origAvaloniaBitmap;
             HighlightOverlay.IsVisible = true;
             return;
         }
 
+        _wantTranslatedImage = true;
         if (_translatedAvaloniaBitmap != null)
         {
             _showingTranslatedImage = true;
+            ImgTranslatingOverlay.IsVisible = false;
             ImgPreview.Source = _translatedAvaloniaBitmap;
-            HighlightOverlay.IsVisible = false;
+            HighlightOverlay.IsVisible = true;
             return;
         }
 
-        if (_sourceImagePng == null || _imgTranslating) return;
-        _imgTranslating = true;
-        ImgTranslatingOverlay.IsVisible = true;
-        _imgTranslateCts?.Cancel();
-        _imgTranslateCts = new CancellationTokenSource();
-        var ct = _imgTranslateCts.Token;
+        if (_sourceImagePng == null) return;
+        _ = EnsureTranslatedImageTaskAsync(interactive: true);
+    }
 
+    private Task EnsureTranslatedImageTaskAsync(bool interactive)
+    {
+        if (_translatedAvaloniaBitmap != null)
+        {
+            if (_wantTranslatedImage)
+            {
+                _showingTranslatedImage = true;
+                ImgTranslatingOverlay.IsVisible = false;
+                ImgPreview.Source = _translatedAvaloniaBitmap;
+                HighlightOverlay.IsVisible = true;
+            }
+            return Task.CompletedTask;
+        }
+
+        if (_imgTranslateTask != null && !_imgTranslateTask.IsCompleted)
+        {
+            if (interactive)
+            {
+                _wantTranslatedImage = true;
+                ImgTranslatingOverlay.IsVisible = true;
+                TxtImgFooterHint.IsVisible = false;
+            }
+            return _imgTranslateTask;
+        }
+
+        if (_sourceImagePng == null) return Task.CompletedTask;
+
+        _imgTranslateCts?.Cancel();
+        _imgTranslateCts?.Dispose();
+        var localCts = new CancellationTokenSource();
+        _imgTranslateCts = localCts;
+        var ct = localCts.Token;
+        var activeCfg = BuildActiveTranslationConfig();
+        byte[] png = _sourceImagePng;
+        var precomputedOcr = _ocrLines;
+
+        if (interactive)
+        {
+            _wantTranslatedImage = true;
+            ImgTranslatingOverlay.IsVisible = true;
+            TxtImgFooterHint.IsVisible = false;
+        }
+        else
+        {
+            TxtImgFooterHint.Text = "翻译图准备中…";
+            TxtImgFooterHint.IsVisible = true;
+        }
+
+        _imgTranslateTask = RunTranslateImageInternalAsync(activeCfg, png, precomputedOcr, localCts, ct);
+        return _imgTranslateTask;
+    }
+
+    private async Task RunTranslateImageInternalAsync(
+        TranslationConfig activeCfg,
+        byte[] png,
+        IReadOnlyList<OcrLineRegion>? precomputedOcr,
+        CancellationTokenSource localCts,
+        CancellationToken ct)
+    {
         try
         {
             var res = await TranslationFlow.TranslateImageAsync(
-                new TranslationService(_config), _sourceImagePng, null, null, ct);
-            if (ct.IsCancellationRequested) return;
+                new TranslationService(activeCfg), png, null, null, ct, precomputedOcr);
+            if (ct.IsCancellationRequested || !ReferenceEquals(localCts, _imgTranslateCts)) return;
 
             if (res.Success && res.ImageBytes is { Length: > 0 } bytes)
             {
                 _translatedImagePng = bytes;
                 using var ms = new MemoryStream(bytes);
+                _translatedAvaloniaBitmap?.Dispose();
                 _translatedAvaloniaBitmap = new AvaloniaBitmap(ms);
-                _showingTranslatedImage = true;
-                ImgPreview.Source = _translatedAvaloniaBitmap;
-                HighlightOverlay.IsVisible = false;
-                SetStatus($"翻译图已生成 · {res.ElapsedMs / 1000.0:F1}s");
+                TxtImgFooterHint.IsVisible = false;
+                if (_wantTranslatedImage)
+                {
+                    _showingTranslatedImage = true;
+                    ImgPreview.Source = _translatedAvaloniaBitmap;
+                    HighlightOverlay.IsVisible = true;
+                    SetStatus($"翻译图已生成 · {res.ElapsedMs / 1000.0:F1}s");
+                }
             }
-            else
+            else if (_wantTranslatedImage)
             {
                 SetStatus($"生成翻译图失败：{res.UserMessage}", isWarning: true);
                 RevertImgModeToOriginal();
             }
+            else
+            {
+                AppLogger.Warn($"TranslationResultWindow: 后台预生成翻译图跳过: {res.UserMessage}");
+            }
         }
         catch (OperationCanceledException)
         {
-            RevertImgModeToOriginal();
+            if (ReferenceEquals(localCts, _imgTranslateCts) && _wantTranslatedImage)
+                RevertImgModeToOriginal();
         }
         catch (Exception ex)
         {
-            SetStatus($"生成翻译图失败：{ex.Message}", isWarning: true);
-            RevertImgModeToOriginal();
+            if (!ReferenceEquals(localCts, _imgTranslateCts)) return;
+            if (_wantTranslatedImage)
+            {
+                SetStatus($"生成翻译图失败：{ex.Message}", isWarning: true);
+                RevertImgModeToOriginal();
+            }
+            else
+            {
+                AppLogger.Warn("TranslationResultWindow: 后台预生成翻译图异常: " + ex.Message);
+            }
         }
         finally
         {
-            _imgTranslating = false;
-            ImgTranslatingOverlay.IsVisible = false;
+            if (ReferenceEquals(localCts, _imgTranslateCts))
+            {
+                ImgTranslatingOverlay.IsVisible = false;
+                TxtImgFooterHint.IsVisible = false;
+            }
         }
     }
 
     private void RevertImgModeToOriginal()
     {
+        _wantTranslatedImage = false;
         _suppressImgEvents = true;
         RadImgOriginal.IsChecked = true;
         RadImgTranslated.IsChecked = false;
@@ -1184,6 +1431,10 @@ public partial class TranslationResultWindow : Window
         bool wantMerged = RadModeMerged.IsChecked == true;
         if (wantMerged == _isMergedMode) return;
         _isMergedMode = wantMerged;
+        _hoverIndex = -1;
+        _selectedIndex = -1;
+        HighlightOverlay.SetHoverIndices(null);
+        HighlightOverlay.SetSelectedIndices(null);
 
         if (_isMergedMode)
         {
@@ -1201,6 +1452,7 @@ public partial class TranslationResultWindow : Window
         }
 
         UpdateLinkageEnabledState();
+        ApplyHighlightClasses();
         UpdateLabels();
         UpdateVisibleTextView();
         UpdateStatusHint();
@@ -1210,6 +1462,12 @@ public partial class TranslationResultWindow : Window
     {
         if (TglBilingual == null) return;
         _isBilingual = TglBilingual.IsChecked == true;
+        _hoverIndex = -1;
+        _selectedIndex = -1;
+        HighlightOverlay.SetHoverIndices(null);
+        HighlightOverlay.SetSelectedIndices(null);
+        UpdateLinkageEnabledState();
+        ApplyHighlightClasses();
         UpdateCopyButtonText();
         UpdateVisibleTextView();
         UpdateStatusHint();
@@ -1336,6 +1594,7 @@ public partial class TranslationResultWindow : Window
         {
             _currentSourceLang = item.Tag?.ToString() ?? TranslationLanguage.Auto;
             ClearInactiveTranslationCache();
+            InvalidateTranslatedImageCache();
             SyncLanguageCombos();
             _ = DoTranslateAsync();
         }
@@ -1348,6 +1607,7 @@ public partial class TranslationResultWindow : Window
         {
             _currentTargetLang = item.Tag?.ToString() ?? TranslationLanguage.ChineseSimplified;
             ClearInactiveTranslationCache();
+            InvalidateTranslatedImageCache();
             SyncLanguageCombos();
             _ = DoTranslateAsync();
         }
@@ -1379,6 +1639,7 @@ public partial class TranslationResultWindow : Window
         }
         _currentSourceLang = newSource;
         _currentTargetLang = newTarget;
+        InvalidateTranslatedImageCache();
         SyncLanguageCombos();
 
         if (_isMergedMode)
@@ -1482,38 +1743,104 @@ public partial class TranslationResultWindow : Window
                 translator = new TranslationService(_config);
             }
 
-            var result = await translator.TranslateDocumentAsync(text, sourceLang, targetLang, null, ct).ConfigureAwait(false);
+            var (detSrc, detTgt, _, _) = LanguageDetector.ResolveLanguages(
+                text, sourceLang, targetLang, _config.SecondaryTargetLanguage);
+            string effSrc = sourceLang == TranslationLanguage.Auto ? detSrc : sourceLang;
+            string effTgt = sourceLang == TranslationLanguage.Auto ? detTgt : targetLang;
+
+            bool success = false;
+            string? translated = null;
+            string? detectedLang = null;
+            string? errMessage = null;
+            IReadOnlyList<TranslationTextPair> pairs = Array.Empty<TranslationTextPair>();
+            List<string>? segTranslations = null;
+
+            if (forMerged && _mergedSourceParas.Count >= 2 && !_mergedSourceEdited)
+            {
+                var segRes = await translator.TranslateSegmentsAsync(_mergedSourceParas, effSrc, effTgt, ct).ConfigureAwait(false);
+                success = segRes.Success && segRes.Translations.Count == _mergedSourceParas.Count;
+                if (success)
+                {
+                    segTranslations = segRes.Translations.ToList();
+                    translated = string.Join("\n\n", segTranslations);
+                    detectedLang = effSrc;
+                }
+                else
+                {
+                    errMessage = segRes.ErrorMessage ?? "分段翻译条数不匹配";
+                }
+            }
+            else if (!forMerged)
+            {
+                string[] srcLines = SplitLines(text);
+                if (srcLines.Length >= 2)
+                {
+                    var segRes = await translator.TranslateSegmentsAsync(srcLines, effSrc, effTgt, ct).ConfigureAwait(false);
+                    success = segRes.Success && segRes.Translations.Count == srcLines.Length;
+                    if (success)
+                    {
+                        segTranslations = segRes.Translations.ToList();
+                        translated = string.Join("\n", segTranslations);
+                        detectedLang = effSrc;
+                    }
+                    else
+                    {
+                        errMessage = segRes.ErrorMessage ?? "逐行翻译条数不匹配";
+                    }
+                }
+                else
+                {
+                    var docRes = await translator.TranslateDocumentAsync(text, effSrc, effTgt, null, ct).ConfigureAwait(false);
+                    success = docRes.Success;
+                    translated = docRes.TranslatedText ?? string.Empty;
+                    detectedLang = docRes.DetectedSourceLanguage;
+                    pairs = docRes.Pairs;
+                    errMessage = docRes.ErrorMessage;
+                }
+            }
+            else
+            {
+                var docRes = await translator.TranslateDocumentAsync(text, effSrc, effTgt, null, ct).ConfigureAwait(false);
+                success = docRes.Success;
+                translated = docRes.TranslatedText ?? string.Empty;
+                detectedLang = docRes.DetectedSourceLanguage;
+                pairs = docRes.Pairs;
+                errMessage = docRes.ErrorMessage;
+            }
             sw.Stop();
 
             await Dispatcher.UIThread.InvokeAsync(() =>
             {
                 if (ct.IsCancellationRequested || text != (forMerged ? _mergedSourceText : _lineSourceText)) return;
-                if (result.Success)
+                if (success)
                 {
                     UsageStatistics.RecordTranslate();
-                    string translated = result.TranslatedText ?? string.Empty;
-                    _detectedSourceLang = result.DetectedSourceLanguage;
+                    string finalTranslated = translated ?? string.Empty;
+                    _detectedSourceLang = detectedLang;
 
                     if (forMerged)
                     {
-                        _mergedTargetText = translated;
-                        SyncMergedTargetParagraphs();
+                        _mergedTargetText = finalTranslated;
+                        if (segTranslations != null)
+                            _mergedTargetParas = segTranslations;
+                        else
+                            SyncMergedTargetParagraphs();
                         TxtTarget.Text = _mergedTargetText;
                         if (!HasDistinctMergedText)
                         {
-                            _lineTargetText = translated;
-                            _sentencePairs = result.Pairs;
+                            _lineTargetText = finalTranslated;
+                            _sentencePairs = pairs;
                             RebuildAlignedLines();
                         }
                     }
                     else
                     {
-                        _lineTargetText = translated;
-                        _sentencePairs = result.Pairs;
+                        _lineTargetText = finalTranslated;
+                        _sentencePairs = pairs;
                         RebuildAlignedLines();
                         if (!HasDistinctMergedText)
                         {
-                            _mergedTargetText = translated;
+                            _mergedTargetText = finalTranslated;
                             SyncMergedTargetParagraphs();
                             TxtTarget.Text = _mergedTargetText;
                         }
@@ -1522,10 +1849,11 @@ public partial class TranslationResultWindow : Window
                     SyncLanguageCombos();
                     RebuildViews();
                     SetStatus($"翻译完成 · {sw.Elapsed.TotalSeconds:F1}s");
+                    StartPreGenerateTranslatedImageIfEligible();
                 }
                 else
                 {
-                    SetStatus($"翻译失败：{result.ErrorMessage}", true);
+                    SetStatus($"翻译失败：{errMessage}", true);
                 }
             });
         }
@@ -1571,8 +1899,10 @@ public partial class TranslationResultWindow : Window
             TxtHint.Text = _isMergedMode ? "Ctrl+Enter 翻译" : "纯文本紧凑视图";
         else if (_imageOnTop)
             TxtHint.Text = "扁横条自动上图下文 · Ctrl+滚轮缩放";
+        else if (_isMergedMode && _isBilingual && CanUseLinkage)
+            TxtHint.Text = "悬停段落卡片联动图像 · Ctrl+滚轮缩放";
         else
-            TxtHint.Text = _isMergedMode ? "合并模式 · Ctrl+Enter 翻译" : "Ctrl+滚轮缩放 · 点击行定位原图";
+            TxtHint.Text = _isMergedMode ? "合并模式 · Ctrl+Enter 翻译" : "Ctrl+滚轮缩放 · 点击行定位图像";
     }
 
     private void SetMergedSourceTextQuiet(string text)
@@ -1587,8 +1917,10 @@ public partial class TranslationResultWindow : Window
         if (_suppressSourceChanged) return;
         _mergedSourceText = TxtSource.Text ?? string.Empty;
         _mergedSourceParas = SplitParagraphs(_mergedSourceText).ToList();
+        _mergedSourceEdited = true;
         if (!HasDistinctMergedText)
             _lineSourceText = _mergedSourceText;
+        UpdateLinkageEnabledState();
         UpdateLabels();
         UpdateVisibleTextView();
     }
@@ -1596,7 +1928,11 @@ public partial class TranslationResultWindow : Window
     // ── 复制与标题栏交互 ──────────────────────────────────────
 
     private void OnTranslateClick(object? sender, RoutedEventArgs e) => _ = DoTranslateAsync();
-    private void OnReTranslateClick(object? sender, RoutedEventArgs e) => _ = DoTranslateAsync();
+    private void OnReTranslateClick(object? sender, RoutedEventArgs e)
+    {
+        InvalidateTranslatedImageCache();
+        _ = DoTranslateAsync();
+    }
 
     private void OnCopyClick(object? sender, RoutedEventArgs e)
     {

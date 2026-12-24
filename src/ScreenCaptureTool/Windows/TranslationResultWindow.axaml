@@ -83,6 +83,22 @@
             <Setter Property="BorderBrush" Value="{DynamicResource SctAccentBrush}" />
         </Style>
 
+        <!-- 合并模式段落卡片：静态阅读面（12px 圆角），无误导性 :pointerover 全紫底，仅图文联动命中时高亮 -->
+        <Style Selector="Border.trParaCard">
+            <Setter Property="Background" Value="{DynamicResource SctCardFillBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource SctSoftBorderBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="{DynamicResource SctRadiusControl}" />
+            <Setter Property="Padding" Value="14,12" />
+        </Style>
+        <Style Selector="Border.trParaCard.linked">
+            <Setter Property="BorderBrush" Value="{DynamicResource SctAccentBrush}" />
+        </Style>
+        <Style Selector="Border.trParaCard.selected">
+            <Setter Property="Background" Value="{DynamicResource SctOcrHoverBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource SctAccentBrush}" />
+        </Style>
+
         <!-- 分行纯对照行项：静息透明，悬停/联动与原图同步高亮 -->
         <Style Selector="Border.trLineRow">
             <Setter Property="Background" Value="Transparent" />
@@ -273,7 +289,7 @@
         <Grid Grid.Row="2" x:Name="BodyGrid" ColumnDefinitions="*,6,*" RowDefinitions="*">
 
             <!-- ── 图像区（有图时显示） ── -->
-            <Grid x:Name="ImgPane" Grid.Column="0" RowDefinitions="36,*" IsVisible="False" Background="{DynamicResource SctInputBgBrush}">
+            <Grid x:Name="ImgPane" Grid.Column="0" RowDefinitions="36,*,32" IsVisible="False" Background="{DynamicResource SctInputBgBrush}">
                 <Border Grid.Row="0" Classes="trPaneHead">
                     <Grid ColumnDefinitions="*,Auto" VerticalAlignment="Center">
                         <TextBlock Grid.Column="0" Text="图像预览" FontSize="12" FontWeight="SemiBold"
@@ -324,25 +340,28 @@
                                 </StackPanel>
                             </controls:ContinuousBorder>
                         </Border>
+                    </Grid>
+                </Border>
 
-                        <!-- 右下角极简缩放与复制浮条 -->
-                        <controls:ContinuousBorder HorizontalAlignment="Right" VerticalAlignment="Bottom"
-                                                   Margin="0,0,10,8" Padding="4,2"
-                                                   Background="{DynamicResource SctMenuBackgroundBrush}"
-                                                   BorderBrush="{DynamicResource SctMenuBorderBrush}"
-                                                   BorderThickness="1"
-                                                   CornerRadius="{DynamicResource SctRadiusControl}">
-                            <StackPanel Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
-                                <Button Classes="trGhost" Content="−" Padding="6,2" FontSize="13" ToolTip.Tip="缩小" Click="OnZoomOutClick" />
-                                <TextBlock x:Name="TxtZoom" Text="100%" FontSize="11" MinWidth="36"
-                                           TextAlignment="Center" VerticalAlignment="Center"
-                                           Foreground="{DynamicResource SctTextSecondaryBrush}" />
-                                <Button Classes="trGhost" Content="+" Padding="6,2" FontSize="13" ToolTip.Tip="放大" Click="OnZoomInClick" />
-                                <Button Classes="trGhost" Content="适应" ToolTip.Tip="缩放至适应窗口" Click="OnZoomFitClick" />
-                                <Rectangle Width="1" Height="12" Fill="{DynamicResource SctSoftBorderBrush}" Margin="2,0" VerticalAlignment="Center" />
-                                <Button Classes="trGhost" Content="复制图" ToolTip.Tip="复制当前预览图像到剪贴板" Click="OnCopyImageClick" />
-                            </StackPanel>
-                        </controls:ContinuousBorder>
+                <!-- 底部独立缩放与复制栏（绝不遮挡预览图像） -->
+                <Border Grid.Row="2"
+                        Background="{DynamicResource SctTitleBarBrush}"
+                        BorderBrush="{DynamicResource SctSoftBorderBrush}"
+                        BorderThickness="0,1,0,0"
+                        Padding="8,0">
+                    <Grid ColumnDefinitions="Auto,*,Auto" VerticalAlignment="Center">
+                        <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
+                            <Button Classes="trGhost" Content="−" Padding="6,2" FontSize="13" ToolTip.Tip="缩小" Click="OnZoomOutClick" />
+                            <TextBlock x:Name="TxtZoom" Text="100%" FontSize="11" MinWidth="36"
+                                       TextAlignment="Center" VerticalAlignment="Center"
+                                       Foreground="{DynamicResource SctTextSecondaryBrush}" />
+                            <Button Classes="trGhost" Content="+" Padding="6,2" FontSize="13" ToolTip.Tip="放大" Click="OnZoomInClick" />
+                            <Button Classes="trGhost" Content="适应" ToolTip.Tip="缩放至适应窗口" Click="OnZoomFitClick" />
+                        </StackPanel>
+                        <TextBlock Grid.Column="1" x:Name="TxtImgFooterHint" Classes="trLab"
+                                   FontSize="11" HorizontalAlignment="Right" Margin="6,0"
+                                   IsVisible="False" />
+                        <Button Grid.Column="2" Classes="trGhost" Content="复制图" ToolTip.Tip="复制当前预览图像到剪贴板" Click="OnCopyImageClick" />
                     </Grid>
                 </Border>
             </Grid>
@@ -380,7 +399,7 @@
                                           ToolTip.Tip="开启：上原文 / 下译文成对展示；关闭：原文与译文分开对照" />
                             <ToggleButton x:Name="TglLinkage" Classes="selectBtn trToggle" Content="联动" IsChecked="True"
                                           IsCheckedChanged="OnLinkageChanged"
-                                          ToolTip.Tip="悬停或点击文本时高亮原图对应位置（合并模式下自动停用）" />
+                                          ToolTip.Tip="悬停或点击文本时高亮图像对应位置（原图与翻译图均支持）" />
                         </StackPanel>
                         <Button Grid.Column="1" x:Name="BtnCopySource" Classes="trGhost" Content="复制原文"
                                 ToolTip.Tip="复制全部原文" Click="OnCopySourceClick" />
@@ -393,9 +412,8 @@
                     <ScrollViewer x:Name="BilingualScroll"
                                   HorizontalScrollBarVisibility="Disabled"
                                   VerticalScrollBarVisibility="Auto"
-                                  Padding="10,10,10,12"
                                   IsVisible="False">
-                        <UniformGrid x:Name="BilingualGrid" Columns="1" VerticalAlignment="Top" />
+                        <UniformGrid x:Name="BilingualGrid" Columns="1" Margin="10,10,12,12" VerticalAlignment="Top" />
                     </ScrollViewer>
 
                     <!-- ② 分行 + 双语 关：短/中词条「左原文 | 右译文」，长句「上原文 / 下译文」，同步滚动 + 图文联动 -->
@@ -469,9 +487,8 @@
                     <ScrollViewer x:Name="MergedBilingualScroll"
                                   HorizontalScrollBarVisibility="Disabled"
                                   VerticalScrollBarVisibility="Auto"
-                                  Padding="12,12,12,14"
                                   IsVisible="False">
-                        <StackPanel x:Name="MergedBilingualHost" Spacing="12" />
+                        <StackPanel x:Name="MergedBilingualHost" Margin="14,12,16,14" Spacing="10" />
                     </ScrollViewer>
 
                     <!-- 加载态骨架屏 -->
