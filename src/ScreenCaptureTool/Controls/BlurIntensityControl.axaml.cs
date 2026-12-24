@@ -5,6 +5,7 @@ using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Media;
+using Avalonia.Threading;
 using ScreenCaptureTool.Core.Capture.Annotations;
 using ScreenCaptureTool.Core.Translation;
 
@@ -17,6 +18,7 @@ public partial class BlurIntensityControl : UserControl
     private bool _isEraseMode;
     private bool _suppressEvents;
     private bool _enteringErase;
+    private DispatcherTimer? _softnessTipTimer;
 
     public Slider Slider => IntensitySlider;
     public TextBlock ValueText => IntensityText;
@@ -190,6 +192,23 @@ public partial class BlurIntensityControl : UserControl
         e.Handled = true;
         int step = e.Delta.Y > 0 ? 10 : -10;
         SetEraseEdgeSoftness(EraseEdgeSoftness + step);
+        ShowSoftnessTooltipBriefly();
+    }
+
+    private void ShowSoftnessTooltipBriefly()
+    {
+        ToolTip.SetIsOpen(EraseSoftnessButton, true);
+        if (_softnessTipTimer == null)
+        {
+            _softnessTipTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(900) };
+            _softnessTipTimer.Tick += (_, _) =>
+            {
+                _softnessTipTimer?.Stop();
+                ToolTip.SetIsOpen(EraseSoftnessButton, false);
+            };
+        }
+        _softnessTipTimer.Stop();
+        _softnessTipTimer.Start();
     }
 
     private void SetEraseEdgeSoftness(int value)
@@ -254,6 +273,11 @@ public partial class BlurIntensityControl : UserControl
         UpdateVisuals();
         UpdateSoftnessDotVisual();
         AttachedToVisualTree += (_, _) => UpdateSoftnessDotVisual();
+        DetachedFromVisualTree += (_, _) =>
+        {
+            _softnessTipTimer?.Stop();
+            ToolTip.SetIsOpen(EraseSoftnessButton, false);
+        };
         ActualThemeVariantChanged += (_, _) => UpdateSoftnessDotVisual();
         EraseSoftnessButton.PointerWheelChanged += OnEraseSoftnessWheel;
         IntensitySlider.ValueChanged += (_, _) =>

@@ -97,7 +97,19 @@ public partial class StickerWindow : Window, ScreenCaptureTool.Services.IAnnotat
         return new System.Drawing.RectangleF(x0, y0, MathF.Abs(dx), MathF.Abs(dy));
     }
 
-    private async void StartStickerEraseInpaintJob(
+    private bool _exitingAnnotationAfterErase;
+
+    private void StartStickerEraseInpaintJob(
+        Annotations.InpaintRoiMaskResult maskRes,
+        IReadOnlyList<System.Drawing.PointF>? previewPoints,
+        float brushDiam,
+        System.Drawing.PointF[]? loopPoly,
+        System.Drawing.RectangleF? previewRect)
+    {
+        _stickerEraseInpaintTask = RunStickerEraseInpaintJobAsync(maskRes, previewPoints, brushDiam, loopPoly, previewRect);
+    }
+
+    private async System.Threading.Tasks.Task RunStickerEraseInpaintJobAsync(
         Annotations.InpaintRoiMaskResult maskRes,
         IReadOnlyList<System.Drawing.PointF>? previewPoints,
         float brushDiam,
@@ -124,7 +136,6 @@ public partial class StickerWindow : Window, ScreenCaptureTool.Services.IAnnotat
                     roiBmp, maskRes.RoiInSource, maskRes.RoiMask, maskRes.MaskRectInRoi, quality, cts.Token, softness);
             }
         }, cts.Token);
-        _stickerEraseInpaintTask = task;
 
         try
         {
@@ -336,7 +347,15 @@ public partial class StickerWindow : Window, ScreenCaptureTool.Services.IAnnotat
     private void DeleteSelectedAnnotation() => Anno.DeleteSelected();
 
     /// <summary>撤销一步标注（转发；浮窗撤销按钮与 <c>sticker.undo</c> 共用）。</summary>
-    private void UndoAnnotation() => Anno.Undo();
+    private void UndoAnnotation()
+    {
+        if (_stickerEraseInpaintTask is { IsCompleted: false })
+        {
+            CancelStickerEraseInpaint();
+            return;
+        }
+        Anno.Undo();
+    }
 
     /// <summary>重做一步标注（转发）。</summary>
     private void RedoAnnotation() => Anno.Redo();
@@ -837,9 +856,28 @@ public partial class StickerWindow : Window, ScreenCaptureTool.Services.IAnnotat
                  + $" 图元数={_annotationSession?.Document.Count ?? 0}");
     }
 
+    private async System.Threading.Tasks.Task WaitStickerEraseThenExitAsync(System.Threading.Tasks.Task pending, string caller)
+    {
+        try { await System.Threading.Tasks.Task.WhenAny(pending, System.Threading.Tasks.Task.Delay(5000)); } catch { }
+        _exitingAnnotationAfterErase = false;
+        if (_isAnnotating && !_isClosed)
+            ExitAnnotationMode(caller);
+    }
+
     public void ExitAnnotationMode([System.Runtime.CompilerServices.CallerMemberName] string caller = "")
     {
         if (!_isAnnotating) return;
+        if (_stickerEraseInpaintTask is { IsCompleted: false } pendingErase
+            && !_isClosed
+            && IsVisible
+            && !App.IsShuttingDown
+            && !caller.StartsWith("自动定稿", StringComparison.Ordinal))
+        {
+            if (_exitingAnnotationAfterErase) return;
+            _exitingAnnotationAfterErase = true;
+            _ = WaitStickerEraseThenExitAsync(pendingErase, caller);
+            return;
+        }
         _isAnnotating = false;
         _annotationPointerDip = null;
         UpdateAnnotationPointerFootprint();

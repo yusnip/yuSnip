@@ -2188,16 +2188,11 @@ public partial class SettingsWindow : Window
             {
                 "Bing" => "免配置国内直连，支持百余语种；图片到图片模式复用本机 LaMa 无痕修复。",
                 "Local" => "完全离线运行，按需下载 Mozilla Bergamot（中英互译）或腾讯混元 Hy-MT3（102 语种）。",
-                "Baidu" => "使用自有百度翻译开放平台密钥，支持云端文本与图片翻译。",
-                "Youdao" => "使用自有有道智云密钥，支持云端文本与图片翻译。",
+                "Baidu" => "使用自有百度翻译开放平台密钥；图片翻译默认本机合成省图片额度，也可切换云端原厂。",
+                "Youdao" => "使用自有有道智云密钥；图片翻译默认本机合成省图片额度，也可切换云端原厂。",
                 _ => "",
             };
         }
-
-        if (TxtTranslateModeHint != null)
-            TxtTranslateModeHint.Text = (localActive || bingActive)
-                ? "图片到图片：本机 OCR + LaMa 无痕背景修复与重排；文字翻译由所选引擎完成。"
-                : "图片到文本：OCR 识别后翻译为纯文本；图片到图片：由服务商接口将译文覆盖回原图对应位置。";
 
         if (LocalMtCard != null) LocalMtCard.IsVisible = localActive;
 
@@ -2205,13 +2200,7 @@ public partial class SettingsWindow : Window
         if (YoudaoKeyCard != null) YoudaoKeyCard.IsVisible = youdaoActive;
         if (TranslateOptionsCard != null) TranslateOptionsCard.IsVisible = enabled;
         if (RadTranslateImageToImage != null)
-        {
             RadTranslateImageToImage.IsEnabled = true;
-            bool cloudImg = (baiduActive || youdaoActive) && RadTranslateImgEngineCloud?.IsChecked == true;
-            ToolTip.SetTip(RadTranslateImageToImage, cloudImg
-                ? "直接调用百度/有道原厂图片翻译接口（按次计费，免本地修复组件）"
-                : "复用本机 OCR + LaMa 修复 + 所选翻译引擎（省图片额度）");
-        }
 
         if (localActive)
         {
@@ -2300,6 +2289,16 @@ public partial class SettingsWindow : Window
             if (PnlTranslateInpaintQuality != null)
                 PnlTranslateInpaintQuality.IsVisible = isImageMode && usesLocalInpaint;
             PnlTranslateImageOnly.IsVisible = isImageMode && enabled;
+
+            if (TxtTranslateModeHint != null)
+                TxtTranslateModeHint.Text = useCloudApi
+                    ? "图片到文本：OCR 识别后翻译为纯文本；图片到图片：由服务商原厂图片接口直接返回译文图。"
+                    : "图片到文本：OCR 识别后翻译为纯文本；图片到图片：本机 OCR + LaMa 无痕修复与重排，文本由所选引擎翻译。";
+
+            if (RadTranslateImageToImage != null)
+                ToolTip.SetTip(RadTranslateImageToImage, useCloudApi
+                    ? "直接调用百度/有道原厂图片翻译接口（按次计费，免本地修复组件）"
+                    : "复用本机 OCR + LaMa 修复 + 所选翻译引擎（省图片额度）");
         }
     }
 
@@ -3580,12 +3579,13 @@ public partial class SettingsWindow : Window
     {
         DepIds.Ocr => (PillDepOcr, TxtDepOcrPill, BtnDepOcr, BtnDepUninstallOcr, PnlDepOcrDl, TrackDepOcr, FillDepOcr, TxtDepOcrDl, TxtDepOcrErr),
         DepIds.Matting => (PillDepMatting, TxtDepMattingPill, BtnDepMatting, BtnDepUninstallMatting, PnlDepMattingDl, TrackDepMatting, FillDepMatting, TxtDepMattingDl, TxtDepMattingErr),
+        DepIds.Inpaint => (PillDepInpaint, TxtDepInpaintPill, BtnDepInpaint, BtnDepUninstallInpaint, PnlDepInpaintDl, TrackDepInpaint, FillDepInpaint, TxtDepInpaintDl, TxtDepInpaintErr),
         DepIds.MtLite => (PillDepMtLite, TxtDepMtLitePill, BtnDepMtLite, BtnDepUninstallMtLite, PnlDepMtLiteDl, TrackDepMtLite, FillDepMtLite, TxtDepMtLiteDl, TxtDepMtLiteErr),
         DepIds.MtPro => (PillDepMtPro, TxtDepMtProPill, BtnDepMtPro, BtnDepUninstallMtPro, PnlDepMtProDl, TrackDepMtPro, FillDepMtPro, TxtDepMtProDl, TxtDepMtProErr),
         _ => (PillDepFfmpeg, TxtDepFfmpegPill, BtnDepFfmpeg, BtnDepUninstallFfmpeg, PnlDepFfmpegDl, TrackDepFfmpeg, FillDepFfmpeg, TxtDepFfmpegDl, TxtDepFfmpegErr),
     };
 
-    private static readonly string[] DepIdsInRowOrder = { DepIds.Ocr, DepIds.Matting, DepIds.MtLite, DepIds.MtPro, DepIds.Ffmpeg };
+    private static readonly string[] DepIdsInRowOrder = { DepIds.Ocr, DepIds.Matting, DepIds.Inpaint, DepIds.MtLite, DepIds.MtPro, DepIds.Ffmpeg };
 
     private void EnsureDepsLoaded()
     {
@@ -3596,6 +3596,7 @@ public partial class SettingsWindow : Window
             DependencyManager.ProgressTick += OnDependencyProgress;
             TrackDepOcr.SizeChanged += (_, _) => ApplyTrackFill(DepIds.Ocr);
             TrackDepMatting.SizeChanged += (_, _) => ApplyTrackFill(DepIds.Matting);
+            TrackDepInpaint.SizeChanged += (_, _) => ApplyTrackFill(DepIds.Inpaint);
             TrackDepMtLite.SizeChanged += (_, _) => ApplyTrackFill(DepIds.MtLite);
             TrackDepMtPro.SizeChanged += (_, _) => ApplyTrackFill(DepIds.MtPro);
             TrackDepFfmpeg.SizeChanged += (_, _) => ApplyTrackFill(DepIds.Ffmpeg);
@@ -3715,6 +3716,7 @@ public partial class SettingsWindow : Window
             if (!_depsSubscribed) return;
             if (id == DepIds.Inpaint)
             {
+                PaintDepRow(DepIds.Inpaint);
                 PaintDepRow(DepIds.MtLite);
                 PaintDepRow(DepIds.MtPro);
                 UpdateLocalMtCardUi();
@@ -3883,6 +3885,7 @@ public partial class SettingsWindow : Window
     {
         DepIds.Ocr => "OCR 识别引擎",
         DepIds.Matting => "抠图模型",
+        DepIds.Inpaint => "背景修复模型（LaMa）",
         DepIds.MtLite => "本地翻译 · 轻量包",
         DepIds.MtPro => "本地翻译 · 高精包",
         _ => "FFmpeg 录屏引擎",

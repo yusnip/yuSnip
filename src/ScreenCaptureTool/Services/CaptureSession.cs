@@ -2059,6 +2059,12 @@ public sealed class CaptureSession
                 return;
             }
 
+            if (eraseInpaintTask is { IsCompleted: false } pendingErase)
+            {
+                try { await Task.WhenAny(pendingErase, Task.Delay(5000)); } catch { }
+                if (tcs.Task.IsCompleted) return;
+            }
+
             StopAutoHoverAnimation();
             window.SetActiveTool(null);
             window.Annotation.ClearPreviewShape();
@@ -2299,7 +2305,22 @@ public sealed class CaptureSession
             window.Annotation.ClearErasePreviewAndPending();
         }
 
-        async void StartEraseInpaintJob(InpaintRoiMaskResult maskRes, IReadOnlyList<PointF>? previewPoints, float brushDiam, PointF[]? loopPoly, RectangleF? previewRect)
+        void PerformUndo()
+        {
+            if (eraseInpaintTask is { IsCompleted: false })
+            {
+                CancelEraseInpaint();
+                return;
+            }
+            captureHistory.Undo();
+        }
+
+        void StartEraseInpaintJob(InpaintRoiMaskResult maskRes, IReadOnlyList<PointF>? previewPoints, float brushDiam, PointF[]? loopPoly, RectangleF? previewRect)
+        {
+            eraseInpaintTask = RunEraseInpaintJobAsync(maskRes, previewPoints, brushDiam, loopPoly, previewRect);
+        }
+
+        async Task RunEraseInpaintJobAsync(InpaintRoiMaskResult maskRes, IReadOnlyList<PointF>? previewPoints, float brushDiam, PointF[]? loopPoly, RectangleF? previewRect)
         {
             if (frame == null) return;
             var quality = window.SelectedEraseInpaintQuality;
@@ -2318,7 +2339,6 @@ public sealed class CaptureSession
                         roiBmp, maskRes.RoiInSource, maskRes.RoiMask, maskRes.MaskRectInRoi, quality, cts.Token, softness);
                 }
             }, cts.Token);
-            eraseInpaintTask = task;
 
             try
             {
@@ -3959,7 +3979,17 @@ public sealed class CaptureSession
         }
         window.AnnotationThicknessChanged += (_, _) => UpdateBrushPointerFootprint();
         window.EraserSizeChanged += (_, _) => UpdateBrushPointerFootprint();
-        window.EraseSettingsChanged += (_, _) => UpdateBrushPointerFootprint();
+        window.EraseSettingsChanged += (_, _) =>
+        {
+            UpdateBrushPointerFootprint();
+            if (activeAnnotationTool == AnnotationTool.Mosaic
+                && (!window.IsEraseMode || window.SelectedEraseGestureMode != InpaintGestureMode.Brush)
+                && !guidelineShown
+                && ReferenceEquals(window.Cursor, noneCursor))
+            {
+                window.Cursor = null;
+            }
+        };
         window.EraseModeChanged += (_, _) =>
         {
             _settings.MosaicUseErase = window.IsEraseMode;
@@ -3967,6 +3997,13 @@ public sealed class CaptureSession
             autoMosaicHighlights.Clear();
             window.Annotation.ClearAutoMosaicHighlights();
             UpdateBrushPointerFootprint();
+            if (activeAnnotationTool == AnnotationTool.Mosaic
+                && (!window.IsEraseMode || window.SelectedEraseGestureMode != InpaintGestureMode.Brush)
+                && !guidelineShown
+                && ReferenceEquals(window.Cursor, noneCursor))
+            {
+                window.Cursor = null;
+            }
         };
         window.BlurControl.BeforeEnterEraseModeAsync += async () =>
         {
@@ -4420,6 +4457,8 @@ public sealed class CaptureSession
             else if (activeAnnotationTool == AnnotationTool.Eraser
                 && window.SelectedEraserMode == EraserGestureMode.Rectangle)
                 window.Cursor = rectangleEraserCursor;
+            else if (!brushCursorActive && !guidelineShown && ReferenceEquals(window.Cursor, noneCursor))
+                window.Cursor = null;
             guidelinePointerScreen = screenPt;
 
             // 记录瞬时鼠标速度，供 hover 闸门判断"是否在快速移动"。
@@ -5940,7 +5979,7 @@ public sealed class CaptureSession
                         return;
                     case "capture.undo":
                         e.Handled = true;
-                        captureHistory.Undo();
+                        PerformUndo();
                         return;
                     case "capture.redo":
                         e.Handled = true;
@@ -6228,7 +6267,7 @@ public sealed class CaptureSession
             window.WatermarkOptions.CaptureDefaults(_settings);
             window.ApplyWatermarkPreview();
         };
-        window.UndoRequested += (_, _) => captureHistory.Undo();
+        window.UndoRequested += (_, _) => PerformUndo();
         window.RedoRequested += (_, _) => captureHistory.Redo();
         window.LongScrollRequested += (_, args) => StartLongScrollFromCurrentSelection(args.Axis);
         window.RecordRequested += (_, _) => ToggleRecordTool();
