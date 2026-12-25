@@ -1,5 +1,7 @@
 #nullable enable
 
+using ScreenCaptureTool.Core.Ai;
+
 namespace ScreenCaptureTool.Core.Translation;
 
 /// <summary>本机神经网络背景修复精细度档位（按短边归一化工作画布，确保 1× 与 4× 同图耗时基本一致）。</summary>
@@ -71,13 +73,34 @@ public sealed class TranslationConfig
     /// <summary>消除与背景修复模型空闲自动释放时长（分钟）；-1 表示常驻内存，0 表示用完即释，默认 3。</summary>
     public int InpaintIdleUnloadMinutes { get; set; } = 3;
 
+    /// <summary>AI 模型翻译协议。</summary>
+    public AiProtocolType AiProtocol { get; set; } = AiProtocolType.OpenAI;
+
+    /// <summary>AI 模型翻译 Base URL。</summary>
+    public string AiBaseUrl { get; set; } = string.Empty;
+
+    /// <summary>AI 模型翻译 API Key。</summary>
+    public string AiApiKey { get; set; } = string.Empty;
+
+    /// <summary>AI 模型翻译模型 ID。</summary>
+    public string AiModel { get; set; } = string.Empty;
+
+    /// <summary>AI 模型翻译服务商显示名。</summary>
+    public string AiConfigName { get; set; } = string.Empty;
+
+    /// <summary>AI 模型翻译是否关闭深度思考（默认 true，响应更快更省 Token）。</summary>
+    public bool AiDisableThinking { get; set; } = true;
+
     /// <summary>HTTP 请求超时（毫秒），默认 30 秒。</summary>
     public int TimeoutMs { get; set; } = 30_000;
 
-    /// <summary>Microsoft Bing Translator 与本地模型无需凭证；百度与有道要求各自的完整凭证。</summary>
+    /// <summary>Microsoft Bing Translator 与本地模型无需凭证；AI 模型要求已配置地址与模型；百度与有道要求各自的完整凭证。</summary>
     public bool IsValid =>
         Provider is TranslationProvider.Bing or TranslationProvider.Local
+        || (Provider == TranslationProvider.Ai
+            && !string.IsNullOrWhiteSpace(AiBaseUrl)
+            && !string.IsNullOrWhiteSpace(AiModel))
         || (Provider is TranslationProvider.Baidu or TranslationProvider.Youdao
-        && !string.IsNullOrWhiteSpace(AppId)
-        && !string.IsNullOrWhiteSpace(SecretKey));
+            && !string.IsNullOrWhiteSpace(AppId)
+            && !string.IsNullOrWhiteSpace(SecretKey));
 }

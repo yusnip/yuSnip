@@ -21,4 +21,7 @@ public enum TranslationProvider
 
     /// <summary>Microsoft Bing Translator（国内直连，免密钥）。</summary>
     Bing = 4,
+
+    /// <summary>AI 大模型（复用「AI 模型」板块已配置的服务商与模型）。</summary>
+    Ai = 5,
 }

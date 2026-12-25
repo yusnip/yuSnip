@@ -132,6 +132,8 @@ public static class TranslationFlow
             TranslationProvider.Local => ocrReady && DependencyManager.IsLocalMtBundleReady(activeMtId),
             TranslationProvider.Bing =>
                 ocrReady && (candidate.Kind == PendingKind.OcrText || DependencyManager.IsInpaintAvailable()),
+            TranslationProvider.Ai =>
+                ocrReady && (candidate.Kind == PendingKind.OcrText || DependencyManager.IsInpaintAvailable()),
             TranslationProvider.Baidu or TranslationProvider.Youdao =>
                 config.UseCloudImageTranslation
                     ? (candidate.Kind == PendingKind.StickerImage || ocrReady)
@@ -308,6 +310,7 @@ public static class TranslationFlow
         return config.Provider switch
         {
             TranslationProvider.Bing => "微软翻译",
+            TranslationProvider.Ai => string.IsNullOrWhiteSpace(config.AiModel) ? "AI 模型" : $"AI · {config.AiModel}",
             TranslationProvider.Baidu => "百度翻译 API",
             TranslationProvider.Youdao => "有道智云 API",
             TranslationProvider.Local => config.LocalTier == LocalMtTier.Lite ? "Mozilla Bergamot" : "混元 Hy-MT3",

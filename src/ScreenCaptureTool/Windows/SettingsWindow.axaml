@@ -2266,7 +2266,7 @@
                             <StackPanel x:Name="PanelTranslate" Spacing="24" IsVisible="False">
                                 <StackPanel Spacing="8" Margin="0,0,0,4">
                                     <TextBlock Text="OCR与翻译" Classes="pageTitle" />
-                                        <TextBlock Text="配置文字识别结果与翻译服务（本地模型 / 百度翻译 / 有道智云）。" Classes="pageDescription" />
+                                        <TextBlock Text="配置文字识别结果与翻译服务（微软翻译 / AI 模型 / 本地离线模型 / 百度 / 有道）。" Classes="pageDescription" />
                                 </StackPanel>
 
                                 <!-- OCR 设置 -->
@@ -2349,6 +2349,8 @@
                                             <ComboBox x:Name="CmbTranslateProvider" Grid.Column="1" MinWidth="220" VerticalAlignment="Center" SelectionChanged="OnTranslateProviderSelectionChanged">
                                                 <ComboBoxItem Tag="Bing" Content="微软翻译"
                                                               ToolTip.Tip="免下载、免配置密钥，国内直连支持百余语种；依赖在线公共接口，偶发限流或波动时可切换其他引擎。" />
+                                                <ComboBoxItem Tag="Ai" Content="AI 模型"
+                                                              ToolTip.Tip="复用「AI 模型」板块已配置的接口与模型进行翻译；默认关闭深度思考以加快响应。" />
                                                 <ComboBoxItem Tag="Local" Content="本地离线模型"
                                                               ToolTip.Tip="完全离线运行，不依赖外网、不上传截图内容；首次使用时按需下载模型（Mozilla Bergamot / 腾讯混元 Hy-MT3）。" />
                                                 <ComboBoxItem Tag="Baidu" Content="百度翻译 API"
@@ -2356,6 +2358,58 @@
                                                 <ComboBoxItem Tag="Youdao" Content="有道智云 API"
                                                               ToolTip.Tip="需配置有道智云应用 ID 与应用密钥，支持云端文本与图片翻译，稳定性高。" />
                                             </ComboBox>
+                                        </Grid>
+                                    </StackPanel>
+                                </controls:ContinuousBorder>
+
+                                <!-- AI 模型翻译专属配置卡 -->
+                                <controls:ContinuousBorder Classes="card" x:Name="AiTranslateCard" IsVisible="False">
+                                    <StackPanel Spacing="12">
+                                        <Grid Classes="fieldRow" ColumnDefinitions="*,Auto">
+                                            <StackPanel Classes="fieldInfo" Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
+                                                <TextBlock Text="翻译模型" Classes="fieldLabel" />
+                                                <TextBlock x:Name="TxtTranslateAiModelHint" Text="选择「AI 模型」板块中已启用的服务商与模型；默认跟随「AI 模型」当前生效配置。" Classes="fieldHint" TextWrapping="Wrap" />
+                                            </StackPanel>
+                                            <ComboBox x:Name="CmbTranslateAiModel" Grid.Column="1" MinWidth="240" MaxWidth="340" VerticalAlignment="Center" SelectionChanged="OnTranslateAiModelSelectionChanged" />
+                                        </Grid>
+
+                                        <controls:ContinuousBorder Classes="softDivider" />
+
+                                        <Grid Classes="fieldRow" ColumnDefinitions="*,Auto">
+                                            <StackPanel Classes="fieldInfo" Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
+                                                <TextBlock Text="深度思考" Classes="fieldLabel" />
+                                                <TextBlock Text="翻译场景默认关闭思考，直接输出结果、响应更快；如需推理模型深度润色可手动开启。" Classes="fieldHint" TextWrapping="Wrap" />
+                                            </StackPanel>
+                                            <controls:ContinuousBorder Grid.Column="1" Classes="segmentedGroup" VerticalAlignment="Center">
+                                                <StackPanel Orientation="Horizontal">
+                                                    <RadioButton x:Name="RadTranslateAiThinkingOff" GroupName="GrpTranslateAiThinking" Classes="segmented" Content="关闭"
+                                                                 IsCheckedChanged="OnTranslateAiThinkingChanged"
+                                                                 ToolTip.Tip="请求上游跳过思考直接输出译文（不认该参数的服务商会自动回退为正常请求）" />
+                                                    <Rectangle Classes="segmentedDivider" />
+                                                    <RadioButton x:Name="RadTranslateAiThinkingOn" GroupName="GrpTranslateAiThinking" Classes="segmented" Content="开启"
+                                                                 IsCheckedChanged="OnTranslateAiThinkingChanged"
+                                                                 ToolTip.Tip="保留推理模型自身的思考行为（翻译更慢且消耗更多 Token）" />
+                                                </StackPanel>
+                                            </controls:ContinuousBorder>
+                                        </Grid>
+
+                                        <controls:ContinuousBorder Classes="softDivider" />
+
+                                        <Grid ColumnDefinitions="Auto,*,Auto">
+                                            <Button Grid.Column="0" x:Name="BtnTranslateGotoAi" Classes="apiKeyEntry" Click="OnGotoAiModelSettingsClick">
+                                                <StackPanel Orientation="Horizontal" Spacing="6">
+                                                    <Path Classes="apiKeyEntryIcon" Data="{x:Static win:OcrIconGeometry.OpenInNew}" />
+                                                    <TextBlock Text="管理 AI 模型与接口" VerticalAlignment="Center" />
+                                                </StackPanel>
+                                            </Button>
+                                            <StackPanel Grid.Column="1" x:Name="AiTranslateValidateStatus" Classes="translateStatus" Orientation="Horizontal" Spacing="6"
+                                                        HorizontalAlignment="Right" VerticalAlignment="Center" Margin="14,0,14,0" IsVisible="False">
+                                                <Path x:Name="AiTranslateValidateStatusOkIcon" Data="{x:Static win:OcrIconGeometry.CheckCircle}" />
+                                                <Path x:Name="AiTranslateValidateStatusErrIcon" Data="{x:Static win:OcrIconGeometry.ErrorCircle}" IsVisible="False" />
+                                                <TextBlock x:Name="AiTranslateValidateStatusText" TextTrimming="CharacterEllipsis"
+                                                           ToolTip.Tip="{Binding RelativeSource={RelativeSource Self}, Path=Text}" />
+                                            </StackPanel>
+                                            <Button Grid.Column="2" x:Name="BtnTranslateAiValidate" Content="测试翻译" Click="OnTranslateAiValidateClick" Classes="primary" MinWidth="96" VerticalAlignment="Center" />
                                         </Grid>
                                     </StackPanel>
                                 </controls:ContinuousBorder>

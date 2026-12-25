@@ -266,6 +266,12 @@ namespace ScreenCaptureTool.Core
         public bool TranslateUseCloudImageApi = false;
         /// <summary>本地翻译模型档位：Lite（110MB 仅英→中）/ Pro（578MB 混元 102 语种，默认）。</summary>
         public string TranslateLocalTier = "Pro";
+        /// <summary>AI 翻译使用的服务商配置 ID（留空则跟随「AI 模型」当前默认配置）。</summary>
+        public string TranslateAiConfigId = "";
+        /// <summary>AI 翻译使用的模型名称（留空则跟随对应配置默认模型）。</summary>
+        public string TranslateAiModel = "";
+        /// <summary>AI 翻译是否关闭模型深度思考（默认 true：关闭思考以加快翻译响应）。</summary>
+        public bool TranslateAiDisableThinking = true;
         /// <summary>用户是否已显式选择过本地翻译模型档位（设置页切换或首次弹窗确认后置为 true）。</summary>
         public bool TranslateLocalTierChosen = false;
         /// <summary>全局模型空闲自动释放策略（分钟）：-1（常驻）/ 0（用完即释）/ 3（自动释放，默认；旧值 2/5 自动迁移为 3）。</summary>
@@ -1217,6 +1223,9 @@ namespace ScreenCaptureTool.Core
             lines.Add("TranslateInpaintQuality=" + NormalizeTranslateInpaintQuality(TranslateInpaintQuality));
             lines.Add("TranslateUseCloudImageApi=" + TranslateUseCloudImageApi.ToString());
             lines.Add("TranslateLocalTier=" + NormalizeTranslateLocalTier(TranslateLocalTier));
+            lines.Add("TranslateAiConfigId=" + (TranslateAiConfigId ?? ""));
+            lines.Add("TranslateAiModel=" + (TranslateAiModel ?? ""));
+            lines.Add("TranslateAiDisableThinking=" + TranslateAiDisableThinking.ToString());
             lines.Add("TranslateLocalTierChosen=" + TranslateLocalTierChosen.ToString());
             lines.Add("TranslateLocalIdleMinutes=" + NormalizeTranslateLocalIdleMinutes(TranslateLocalIdleMinutes).ToString(System.Globalization.CultureInfo.InvariantCulture));
             lines.Add("ModelIdleOcr=" + NormalizeModelIdleOverride(ModelIdleOcr));
@@ -1516,6 +1525,9 @@ namespace ScreenCaptureTool.Core
             TranslateInpaintQuality = NormalizeTranslateInpaintQuality(other.TranslateInpaintQuality);
             TranslateUseCloudImageApi = other.TranslateUseCloudImageApi;
             TranslateLocalTier = NormalizeTranslateLocalTier(other.TranslateLocalTier);
+            TranslateAiConfigId = other.TranslateAiConfigId ?? "";
+            TranslateAiModel = other.TranslateAiModel ?? "";
+            TranslateAiDisableThinking = other.TranslateAiDisableThinking;
             TranslateLocalTierChosen = other.TranslateLocalTierChosen;
             TranslateLocalIdleMinutes = NormalizeTranslateLocalIdleMinutes(other.TranslateLocalIdleMinutes);
             ModelIdleOcr = NormalizeModelIdleOverride(other.ModelIdleOcr);
@@ -1947,6 +1959,12 @@ namespace ScreenCaptureTool.Core
                 if (bool.TryParse(value, out bool useCloud)) TranslateUseCloudImageApi = useCloud;
             }
             else if (string.Equals(key, "TranslateLocalTier", StringComparison.OrdinalIgnoreCase)) TranslateLocalTier = NormalizeTranslateLocalTier(value);
+            else if (string.Equals(key, "TranslateAiConfigId", StringComparison.OrdinalIgnoreCase)) TranslateAiConfigId = value ?? "";
+            else if (string.Equals(key, "TranslateAiModel", StringComparison.OrdinalIgnoreCase)) TranslateAiModel = value ?? "";
+            else if (string.Equals(key, "TranslateAiDisableThinking", StringComparison.OrdinalIgnoreCase))
+            {
+                if (bool.TryParse(value, out bool disableThink)) TranslateAiDisableThinking = disableThink;
+            }
             else if (string.Equals(key, "TranslateLocalTierChosen", StringComparison.OrdinalIgnoreCase))
             {
                 if (bool.TryParse(value, out bool chosen)) TranslateLocalTierChosen = chosen;
@@ -2623,6 +2641,34 @@ namespace ScreenCaptureTool.Core
             return ToCaptureOptions().ToLegacyVars();
         }
 
+        /// <summary>解析翻译场景下实际使用的 AI 服务商配置与模型名称。</summary>
+        public (AiApiConfig Config, string Model) ResolveTranslateAiTarget()
+        {
+            EnsureDefaultAiConfigs();
+            AiApiConfig cfg = null;
+            if (!string.IsNullOrWhiteSpace(TranslateAiConfigId))
+            {
+                cfg = AiConfigs.Find(c => c.IsEnabled &&
+                    string.Equals(c.Id, TranslateAiConfigId.Trim(), StringComparison.OrdinalIgnoreCase));
+            }
+            if (cfg == null)
+            {
+                cfg = GetEffectiveApiConfig(TranslateAiModel);
+            }
+
+            string model;
+            if (!string.IsNullOrWhiteSpace(TranslateAiModel))
+                model = TranslateAiModel.Trim();
+            else if (cfg != null && !string.IsNullOrWhiteSpace(cfg.DefaultModel))
+                model = cfg.DefaultModel.Trim();
+            else if (cfg?.CustomModels != null && cfg.CustomModels.Count > 0 && !string.IsNullOrWhiteSpace(cfg.CustomModels[0]))
+                model = cfg.CustomModels[0].Trim();
+            else
+                model = (AiModel ?? "").Trim();
+
+            return (cfg, model);
+        }
+
         /// <summary>将翻译设置转换为 <see cref="Translation.TranslationConfig"/>。</summary>
         public Translation.TranslationConfig ToTranslationConfig()
         {
@@ -2646,6 +2692,11 @@ namespace ScreenCaptureTool.Core
                 secretKey = "";
             }
 
+            var (aiCfg, aiModel) = ResolveTranslateAiTarget();
+            int timeoutMs = provider == Translation.TranslationProvider.Ai
+                ? Math.Max(30_000, (aiCfg != null && aiCfg.TimeoutSeconds > 0 ? aiCfg.TimeoutSeconds : 60) * 1000)
+                : 30_000;
+
             var cfg = new Translation.TranslationConfig
             {
                 Provider = provider,
@@ -2662,6 +2713,13 @@ namespace ScreenCaptureTool.Core
                 LocalTier = ParseTranslateLocalTier(TranslateLocalTier),
                 LocalIdleUnloadMinutes = EffectiveLocalMtIdleMinutes,
                 InpaintIdleUnloadMinutes = EffectiveInpaintIdleMinutes,
+                AiProtocol = aiCfg != null ? aiCfg.GetProtocolType() : AiProtocolType.OpenAI,
+                AiBaseUrl = aiCfg != null ? (aiCfg.BaseUrl ?? "") : "",
+                AiApiKey = aiCfg != null ? aiCfg.GetEffectiveApiKey() : "",
+                AiModel = aiModel ?? "",
+                AiConfigName = aiCfg != null ? (aiCfg.Name ?? "") : "",
+                AiDisableThinking = TranslateAiDisableThinking,
+                TimeoutMs = timeoutMs,
             };
 
             return cfg;
@@ -2690,6 +2748,10 @@ namespace ScreenCaptureTool.Core
                 || string.Equals(v, "Index-Translate", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(v, "Bilibili", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(v, "哔哩哔哩", StringComparison.OrdinalIgnoreCase)) return "Bing";
+            if (string.Equals(v, "Ai", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(v, "AiModel", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(v, "AI 模型", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(v, "AI模型", StringComparison.OrdinalIgnoreCase)) return "Ai";
             if (string.Equals(v, "Local", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(v, "本地", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(v, "本地模型", StringComparison.OrdinalIgnoreCase)
@@ -2707,6 +2769,7 @@ namespace ScreenCaptureTool.Core
             return v switch
             {
                 "Bing" => Translation.TranslationProvider.Bing,
+                "Ai" => Translation.TranslationProvider.Ai,
                 "Baidu" => Translation.TranslationProvider.Baidu,
                 "Local" => Translation.TranslationProvider.Local,
                 "Youdao" => Translation.TranslationProvider.Youdao,

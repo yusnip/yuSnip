@@ -240,7 +240,7 @@ namespace ScreenCaptureTool.Core.Capture.AutoDetect
             catch (Exception ex) { AppLogger.Warn("ElementDetector build threw: " + ex.Message); }
             long elapsed = Environment.TickCount64 - start;
 
-            bool useful = snap != null && snap.Rects.Length >= MinUsefulNodes;
+            bool useful = snap != null && snap.ValidNodeCount >= MinUsefulNodes;
             lock (_entriesLock)
             {
                 if (_sessionCleared)
@@ -258,13 +258,13 @@ namespace ScreenCaptureTool.Core.Capture.AutoDetect
                 // 树已建成：不再需要保活连接，立即释放
                 lock (_warmupLock) { ReleaseHoldsNoLock(); }
                 AppLogger.Info("ElementDetector: snapshot hwnd=" + hwnd +
-                    " nodes=" + snap!.Rects.Length + " build=" + elapsed + "ms");
+                    " nodes=" + snap!.ValidNodeCount + " build=" + elapsed + "ms");
                 try { WarmupCompleted?.Invoke(); } catch { /* 宿主回调异常不影响构建 */ }
                 return snap;
             }
 
             AppLogger.Info("ElementDetector: empty/collapsed a11y tree for hwnd=" + hwnd +
-                " (nodes=" + (snap?.Rects.Length ?? 0) + ", " + elapsed + "ms, activation scheduled)");
+                " (nodes=" + (snap?.ValidNodeCount ?? 0) + ", " + elapsed + "ms, activation scheduled)");
             StartActivation(hwnd, winRect);
             return null;
         }
@@ -456,7 +456,7 @@ namespace ScreenCaptureTool.Core.Capture.AutoDetect
                     catch (Exception ex) { AppLogger.Warn("ElementDetector activation rebuild threw: " + ex.Message); }
                     long buildCost = Environment.TickCount64 - buildT0;
 
-                    if (snap != null && snap.Rects.Length >= MinUsefulNodes && !_sessionCleared)
+                    if (snap != null && snap.ValidNodeCount >= MinUsefulNodes && !_sessionCleared)
                     {
                         lock (_entriesLock)
                         {
@@ -471,7 +471,7 @@ namespace ScreenCaptureTool.Core.Capture.AutoDetect
                         if (upgraded)
                         {
                             AppLogger.Info("ElementDetector: cold tree activated, hwnd=" + hwnd +
-                                " nodes=" + snap.Rects.Length + " attempt=" + (attempt + 1));
+                                " nodes=" + snap.ValidNodeCount + " attempt=" + (attempt + 1));
                             try { WarmupCompleted?.Invoke(); }
                             catch { /* 宿主回调异常不影响激活本身 */ }
                         }
@@ -482,7 +482,7 @@ namespace ScreenCaptureTool.Core.Capture.AutoDetect
                     if (buildCost > 250)
                     {
                         MarkSlowWindow(hwnd);
-                        AppLogger.Warn($"ElementDetector: abort cold tree polling hwnd={hwnd} (build={buildCost}ms, nodes={snap?.Rects.Length ?? 0})");
+                        AppLogger.Warn($"ElementDetector: abort cold tree polling hwnd={hwnd} (build={buildCost}ms, nodes={snap?.ValidNodeCount ?? 0})");
                         break;
                     }
                 }

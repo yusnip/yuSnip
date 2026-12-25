@@ -570,6 +570,9 @@ public partial class SettingsWindow : Window
         string localTier = AppSettings.NormalizeTranslateLocalTier(s.TranslateLocalTier);
         if (RadLocalMtLite != null) RadLocalMtLite.IsChecked = localTier == "Lite";
         if (RadLocalMtPro != null) RadLocalMtPro.IsChecked = localTier == "Pro";
+        PopulateTranslateAiModels(s.TranslateAiConfigId, s.TranslateAiModel);
+        if (RadTranslateAiThinkingOff != null) RadTranslateAiThinkingOff.IsChecked = s.TranslateAiDisableThinking;
+        if (RadTranslateAiThinkingOn != null) RadTranslateAiThinkingOn.IsChecked = !s.TranslateAiDisableThinking;
         int idleMins = AppSettings.NormalizeTranslateLocalIdleMinutes(s.TranslateLocalIdleMinutes);
         if (RadModelIdleImmediate != null) RadModelIdleImmediate.IsChecked = idleMins == 0;
         if (RadModelIdleAuto != null) RadModelIdleAuto.IsChecked = idleMins > 0;
@@ -1120,6 +1123,23 @@ public partial class SettingsWindow : Window
 
             if (RadLocalMtLite?.IsChecked == true) _settings.TranslateLocalTier = "Lite";
             else if (RadLocalMtPro?.IsChecked == true) _settings.TranslateLocalTier = "Pro";
+            if (CmbTranslateAiModel?.SelectedItem is ComboBoxItem aiSel)
+            {
+                string rawTag = aiSel.Tag as string ?? "";
+                int tabIdx = rawTag.IndexOf('\t');
+                if (tabIdx > 0)
+                {
+                    _settings.TranslateAiConfigId = rawTag.Substring(0, tabIdx);
+                    _settings.TranslateAiModel = rawTag.Substring(tabIdx + 1);
+                }
+                else
+                {
+                    _settings.TranslateAiConfigId = "";
+                    _settings.TranslateAiModel = "";
+                }
+            }
+            if (RadTranslateAiThinkingOff != null)
+                _settings.TranslateAiDisableThinking = RadTranslateAiThinkingOff.IsChecked != false;
             if (RadModelIdleImmediate?.IsChecked == true) _settings.TranslateLocalIdleMinutes = 0;
             else if (RadModelIdleResident?.IsChecked == true) _settings.TranslateLocalIdleMinutes = -1;
             else if (RadModelIdleAuto?.IsChecked == true) _settings.TranslateLocalIdleMinutes = 3;
@@ -2178,6 +2198,162 @@ public partial class SettingsWindow : Window
         UpdateProviderCardHighlight();
     }
 
+    private void PopulateTranslateAiModels(string? selectedConfigId, string? selectedModel)
+    {
+        if (CmbTranslateAiModel == null) return;
+        bool prevLoading = _isLoading;
+        _isLoading = true;
+        try
+        {
+            _settings.EnsureDefaultAiConfigs();
+            CmbTranslateAiModel.Items.Clear();
+
+            var prevConfigId = _settings.TranslateAiConfigId;
+            var prevModel = _settings.TranslateAiModel;
+            _settings.TranslateAiConfigId = "";
+            _settings.TranslateAiModel = "";
+            var (defCfg, defModel) = _settings.ResolveTranslateAiTarget();
+            _settings.TranslateAiConfigId = prevConfigId;
+            _settings.TranslateAiModel = prevModel;
+
+            bool hasDefault = defCfg != null && !string.IsNullOrWhiteSpace(defCfg.BaseUrl) && !string.IsNullOrWhiteSpace(defModel);
+            var followItem = new ComboBoxItem
+            {
+                Tag = "",
+                Content = hasDefault ? $"跟随默认（{defCfg!.Name} / {defModel}）" : "跟随默认（尚未配置可用模型）",
+            };
+            CmbTranslateAiModel.Items.Add(followItem);
+
+            ComboBoxItem? toSelect = followItem;
+            string wantCfg = (selectedConfigId ?? "").Trim();
+            string wantModel = (selectedModel ?? "").Trim();
+            int totalModels = 0;
+
+            foreach (var cfg in _settings.AiConfigs.Where(c => c.IsEnabled))
+            {
+                var models = new List<string>();
+                if (cfg.CustomModels != null)
+                {
+                    foreach (var m in cfg.CustomModels)
+                    {
+                        string mt = (m ?? "").Trim();
+                        if (mt.Length > 0 && !models.Contains(mt, StringComparer.OrdinalIgnoreCase))
+                            models.Add(mt);
+                    }
+                }
+                if (!string.IsNullOrWhiteSpace(cfg.DefaultModel))
+                {
+                    string dm = cfg.DefaultModel.Trim();
+                    if (!models.Contains(dm, StringComparer.OrdinalIgnoreCase))
+                        models.Insert(0, dm);
+                }
+
+                foreach (var m in models)
+                {
+                    totalModels++;
+                    var item = new ComboBoxItem
+                    {
+                        Tag = $"{cfg.Id}\t{m}",
+                        Content = $"{cfg.Name} / {m}",
+                    };
+                    CmbTranslateAiModel.Items.Add(item);
+                    if (wantCfg.Length > 0 && wantModel.Length > 0 &&
+                        string.Equals(cfg.Id, wantCfg, StringComparison.OrdinalIgnoreCase) &&
+                        string.Equals(m, wantModel, StringComparison.OrdinalIgnoreCase))
+                    {
+                        toSelect = item;
+                    }
+                }
+            }
+
+            CmbTranslateAiModel.SelectedItem = toSelect;
+            if (TxtTranslateAiModelHint != null)
+            {
+                TxtTranslateAiModelHint.Text = totalModels > 0 || hasDefault
+                    ? "选择「AI 模型」板块中已启用的服务商与模型；默认跟随「AI 模型」当前生效配置。"
+                    : "尚未在「AI 模型」中配置可用模型，请点击下方「管理 AI 模型与接口」完成配置。";
+            }
+        }
+        finally
+        {
+            _isLoading = prevLoading;
+        }
+    }
+
+    private void OnTranslateAiModelSelectionChanged(object? sender, SelectionChangedEventArgs e)
+    {
+        if (_isLoading) return;
+        AutoSaveSettings();
+        if (AiTranslateValidateStatus != null)
+            AiTranslateValidateStatus.IsVisible = false;
+    }
+
+    private void OnTranslateAiThinkingChanged(object? sender, RoutedEventArgs e)
+    {
+        if (_isLoading) return;
+        AutoSaveSettings();
+    }
+
+    private void OnGotoAiModelSettingsClick(object? sender, RoutedEventArgs e)
+    {
+        ScrollToPanel(PanelAi, SettingsPage.Ai);
+    }
+
+    private void ShowAiTranslateValidationResult(string? message, bool ok)
+    {
+        if (AiTranslateValidateStatus == null) return;
+        if (string.IsNullOrEmpty(message))
+        {
+            AiTranslateValidateStatus.IsVisible = false;
+            return;
+        }
+        AiTranslateValidateStatusText.Text = message;
+        AiTranslateValidateStatusOkIcon.IsVisible = ok;
+        AiTranslateValidateStatusErrIcon.IsVisible = !ok;
+        AiTranslateValidateStatus.Classes.Remove("ok");
+        AiTranslateValidateStatus.Classes.Remove("err");
+        AiTranslateValidateStatus.Classes.Add(ok ? "ok" : "err");
+        AiTranslateValidateStatus.IsVisible = true;
+    }
+
+    private async void OnTranslateAiValidateClick(object? sender, RoutedEventArgs e)
+    {
+        if (BtnTranslateAiValidate == null) return;
+        AutoSaveSettings();
+        var cfg = _settings.ToTranslationConfig();
+        cfg.Provider = TranslationProvider.Ai;
+        if (!cfg.IsValid)
+        {
+            ShowAiTranslateValidationResult("请先在「AI 模型」中配置服务商地址与模型。", ok: false);
+            return;
+        }
+
+        BtnTranslateAiValidate.IsEnabled = false;
+        BtnTranslateAiValidate.Content = "测试中…";
+        ShowAiTranslateValidationResult(null, ok: false);
+
+        try
+        {
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            var service = new TranslationService(cfg);
+            var (ok, error) = await service.ValidateAsync();
+            sw.Stop();
+            if (ok)
+                ShowAiTranslateValidationResult($"翻译可用（{sw.ElapsedMilliseconds}ms）", ok: true);
+            else
+                ShowAiTranslateValidationResult("测试失败：" + error, ok: false);
+        }
+        catch (Exception ex)
+        {
+            ShowAiTranslateValidationResult("测试异常：" + ex.Message, ok: false);
+        }
+        finally
+        {
+            BtnTranslateAiValidate.IsEnabled = true;
+            BtnTranslateAiValidate.Content = "测试翻译";
+        }
+    }
+
     /// <summary>
     /// 根据当前启用状态与选中的翻译引擎，严格隔离显示对应设置卡片（选谁只显示谁）。
     /// </summary>
@@ -2186,6 +2362,7 @@ public partial class SettingsWindow : Window
         bool enabled = RadTranslateOn?.IsChecked == true;
         string activeTag = GetSelectedTranslateProviderTag();
         bool bingActive = enabled && activeTag == "Bing";
+        bool aiActive = enabled && activeTag == "Ai";
         bool localActive = enabled && activeTag == "Local";
         bool baiduActive = enabled && activeTag == "Baidu";
         bool youdaoActive = enabled && activeTag == "Youdao";
@@ -2201,6 +2378,7 @@ public partial class SettingsWindow : Window
             TxtTranslateProviderHint.Text = activeTag switch
             {
                 "Bing" => "免配置国内直连，支持百余语种；图片到图片模式复用本机无痕背景修复。",
+                "Ai" => "复用「AI 模型」板块已配置的接口与模型进行翻译；默认关闭深度思考，图片翻译复用本机无痕背景修复。",
                 "Local" => "完全离线运行，按需下载 Mozilla Bergamot（中英互译）或腾讯混元 Hy-MT3（102 语种）。",
                 "Baidu" => "使用自有百度翻译开放平台密钥；图片翻译默认本机合成省图片额度，也可切换云端原厂。",
                 "Youdao" => "使用自有有道智云密钥；图片翻译默认本机合成省图片额度，也可切换云端原厂。",
@@ -2208,6 +2386,7 @@ public partial class SettingsWindow : Window
             };
         }
 
+        if (AiTranslateCard != null) AiTranslateCard.IsVisible = aiActive;
         if (LocalMtCard != null) LocalMtCard.IsVisible = localActive;
 
         if (BaiduKeyCard != null) BaiduKeyCard.IsVisible = baiduActive;
@@ -2216,6 +2395,9 @@ public partial class SettingsWindow : Window
         if (RadTranslateImageToImage != null)
             RadTranslateImageToImage.IsEnabled = true;
 
+        if (aiActive)
+            PopulateTranslateAiModels(_settings.TranslateAiConfigId, _settings.TranslateAiModel);
+
         if (localActive)
         {
             if (!_depsSubscribed) EnsureDepsLoaded();
@@ -2223,6 +2405,8 @@ public partial class SettingsWindow : Window
         }
 
         // 清空内联验证结果，避免切回另一服务商时残留上一次结论
+        if (AiTranslateValidateStatus != null)
+            AiTranslateValidateStatus.IsVisible = false;
         if (BaiduValidateStatus != null)
             BaiduValidateStatus.IsVisible = false;
         if (YoudaoValidateStatus != null)

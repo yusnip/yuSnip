@@ -108,6 +108,10 @@ public sealed partial class TranslationService
         {
             subResult = await bing.TranslateSegmentsAsync(activeSegments, sourceLang, targetLang, ct, wrappedCallback).ConfigureAwait(false);
         }
+        else if (_provider is AiTranslationProvider ai)
+        {
+            subResult = await ai.TranslateSegmentsAsync(activeSegments, sourceLang, targetLang, ct, wrappedCallback).ConfigureAwait(false);
+        }
         else if (_provider is BaiduTranslationProvider baidu)
         {
             subResult = await TranslateChunkedWithCallbackAsync(

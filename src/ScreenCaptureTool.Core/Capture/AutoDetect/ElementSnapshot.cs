@@ -9,27 +9,40 @@ namespace ScreenCaptureTool.Core.Capture.AutoDetect
     /// <summary>
     /// 单个顶级窗口的 UIA 元素矩形快照。
     ///
-    /// 设计动机（2026-08-25 重构，取代旧的 ElementFromPoint 逐点探测）：
+    /// 设计动机（2026-08-25 快照架构重构，2026-12-25 树形层叠修复）：
     /// - UIA <c>ElementFromPoint</c> 依赖提供方/核心的命中下钻，对 Chromium/Electron 等自绘应用
     ///   经常只返回到窗口/渲染层（表现为"探测不进去"）；而这些应用的控件子树本身是完整的。
+    /// - 旧拍扁数组丢掉了父子链与兄弟绘制序，导致浮层弹窗/大图详情页（如花瓣/小红书灯箱）
+    ///   被底层面积更小的瀑布流卡片反超。现保留 ParentIndex 与逆序 DFS 遍历序（后渲染的兄弟节点
+    ///   与 body 末尾浮层先入数组），命中时优先前景最深叶节点并沿真实父链回溯。
     /// - 截图会话期间屏幕内容被冻结，元素几何在一个会话内不会变化——快照天然贴合该语义。
-    ///
-    /// 工作方式：
-    /// - <see cref="Build"/> 用带 <c>TreeScope_Subtree</c> 的 CacheRequest 一次 COM 往返拉取整棵
-    ///   控件子树的包围矩形（实测 100~1200 节点的窗口约 60~180ms，每窗口每会话仅一次）。
-    /// - <see cref="HitTestChain"/> 在内存中做纯几何命中：包含点的矩形按面积升序即为
-    ///   "最深层元素 → 窗口"的层级链，无需 TreeWalker 父链回溯。
     ///
     /// 线程模型：Build 可在任意线程调用（CUIAutomation 为 free-threaded）；
     /// 构建完成后对象不可变，可安全跨线程读取。
     /// </summary>
+    internal readonly struct SnapshotNode
+    {
+        public readonly Rectangle Rect;
+        public readonly int ParentIndex;
+        public readonly int SubtreeEnd;
+        public readonly bool HasValidRect;
+
+        public SnapshotNode(Rectangle rect, int parentIndex, int subtreeEnd, bool hasValidRect)
+        {
+            Rect = rect;
+            ParentIndex = parentIndex;
+            SubtreeEnd = subtreeEnd;
+            HasValidRect = hasValidRect;
+        }
+    }
+
     internal sealed class ElementSnapshot
     {
         // UIA_BoundingRectanglePropertyId / UIA_IsOffscreenPropertyId
         private static readonly int[] CachedPropertyIds = { 30001, 30022 };
 
         // 防御性上限：病态巨型树（某些 Chromium 页面可达数万节点）直接截断，避免内存与时间失控
-        private const int MaxNodes = 6000;
+        private const int MaxNodes = 8000;
 
         /// <summary>快照对应的顶级窗口句柄。</summary>
         public IntPtr Hwnd { get; }
@@ -37,14 +50,26 @@ namespace ScreenCaptureTool.Core.Capture.AutoDetect
         /// <summary>窗口外框（DWM 延展框，与用户视觉一致），作为命中链的最终兜底层级。</summary>
         public Rectangle WindowRect { get; }
 
-        /// <summary>全部有效元素矩形（屏幕物理像素）。不含窗口根元素自身（由 <see cref="WindowRect"/> 承担）。</summary>
-        public Rectangle[] Rects { get; }
+        /// <summary>保留父子关系与前景优先序的节点数组（逆序前序 DFS：索引越小越靠前/后渲染）。</summary>
+        public SnapshotNode[] Nodes { get; }
 
-        private ElementSnapshot(IntPtr hwnd, Rectangle windowRect, Rectangle[] rects)
+        /// <summary>有效矩形节点总数（用于判断无障碍树是否塌缩/冷树）。</summary>
+        public int ValidNodeCount { get; }
+
+        private ElementSnapshot(IntPtr hwnd, Rectangle windowRect, SnapshotNode[] nodes, int validNodeCount)
         {
             Hwnd = hwnd;
             WindowRect = windowRect;
-            Rects = rects;
+            Nodes = nodes;
+            ValidNodeCount = validNodeCount;
+        }
+
+        internal static ElementSnapshot CreateForTesting(Rectangle windowRect, SnapshotNode[] nodes)
+        {
+            int valid = 0;
+            for (int i = 0; i < nodes.Length; i++)
+                if (nodes[i].HasValidRect) valid++;
+            return new ElementSnapshot(IntPtr.Zero, windowRect, nodes, valid);
         }
 
         /// <summary>
@@ -66,38 +91,48 @@ namespace ScreenCaptureTool.Core.Capture.AutoDetect
                 pRoot = UIAutomationHelper.ElementFromHandleBuildCache(hwnd, pReq);
                 if (pRoot == IntPtr.Zero) return null;
 
-                var rects = new List<Rectangle>(256);
-                var stack = new Stack<IntPtr>();
-                stack.Push(pRoot);
+                var nodes = new List<SnapshotNode>(256);
+                int validCount = 0;
+                var stack = new Stack<(IntPtr Element, int ParentIndex)>();
+                stack.Push((pRoot, -1));
                 pRoot = IntPtr.Zero; // 所有权移交给栈，循环内统一释放
                 bool isRoot = true;
 
                 while (stack.Count > 0)
                 {
-                    IntPtr pElement = stack.Pop();
+                    var (pElement, parentIndex) = stack.Pop();
                     try
                     {
-                        if (!UIAutomationHelper.GetCachedIsOffscreen(pElement))
+                        int myIndex;
+                        if (isRoot)
                         {
-                            Rectangle? r = UIAutomationHelper.GetCachedBoundingRectangle(pElement);
                             // 根元素自身矩形跳过（由 WindowRect 作为链尾兜底，避免与 DWM 边框矩形重复）
-                            if (!isRoot && r.HasValue && r.Value.Width >= 2 && r.Value.Height >= 2)
-                                rects.Add(r.Value);
+                            myIndex = -1;
+                            isRoot = false;
                         }
-                        isRoot = false;
+                        else
+                        {
+                            bool offscreen = UIAutomationHelper.GetCachedIsOffscreen(pElement);
+                            Rectangle? r = offscreen ? null : UIAutomationHelper.GetCachedBoundingRectangle(pElement);
+                            bool valid = !offscreen && r.HasValue && r.Value.Width >= 2 && r.Value.Height >= 2;
+                            myIndex = nodes.Count;
+                            nodes.Add(new SnapshotNode(valid ? r!.Value : Rectangle.Empty, parentIndex, myIndex, valid));
+                            if (valid) validCount++;
+                        }
 
-                        if (rects.Count >= MaxNodes) break;
+                        if (nodes.Count >= MaxNodes) break;
 
                         IntPtr pArray = UIAutomationHelper.GetCachedChildren(pElement);
                         if (pArray != IntPtr.Zero)
                         {
                             try
                             {
+                                // 正序压栈 → LIFO 弹栈时逆序访问：后渲染兄弟节点（浮层/弹窗）优先入数组
                                 int count = UIAutomationHelper.GetElementArrayLength(pArray);
                                 for (int i = 0; i < count; i++)
                                 {
                                     IntPtr pChild = UIAutomationHelper.GetElementArrayItem(pArray, i);
-                                    if (pChild != IntPtr.Zero) stack.Push(pChild);
+                                    if (pChild != IntPtr.Zero) stack.Push((pChild, myIndex));
                                 }
                             }
                             finally
@@ -114,9 +149,17 @@ namespace ScreenCaptureTool.Core.Capture.AutoDetect
 
                 // 栈中剩余元素（因 MaxNodes 截断）也要释放
                 while (stack.Count > 0)
-                    UIAutomationHelper.ReleaseCOM(stack.Pop());
+                    UIAutomationHelper.ReleaseCOM(stack.Pop().Element);
 
-                return new ElementSnapshot(hwnd, windowRect, rects.ToArray());
+                var arr = nodes.ToArray();
+                for (int i = arr.Length - 1; i >= 0; i--)
+                {
+                    int p = arr[i].ParentIndex;
+                    if (p >= 0 && arr[i].SubtreeEnd > arr[p].SubtreeEnd)
+                        arr[p] = new SnapshotNode(arr[p].Rect, arr[p].ParentIndex, arr[i].SubtreeEnd, arr[p].HasValidRect);
+                }
+
+                return new ElementSnapshot(hwnd, windowRect, arr, validCount);
             }
             catch (Exception ex)
             {
@@ -131,38 +174,61 @@ namespace ScreenCaptureTool.Core.Capture.AutoDetect
         }
 
         /// <summary>
-        /// 内存命中测试：返回"最深层元素 → 窗口"的矩形链（链首最小，滚轮可逐级放大）。
-        /// 无命中时返回 null（调用方应退回窗口级兜底）。
+        /// 内存命中测试：优先选择前景最深层叶子节点（解决浮层大图覆盖底层小卡片时的穿透误选），
+        /// 再沿真实父链向上回溯至顶级窗口（链首最小，滚轮可逐级放大）。
         /// </summary>
         public Rectangle[]? HitTestChain(Point screenPoint, int maxDepth = 15)
         {
-            // 1. 收集所有包含点的矩形，按面积升序（最小 = 最深层）
-            List<Rectangle>? hits = null;
-            Rectangle[] rects = Rects;
-            for (int i = 0; i < rects.Length; i++)
+            SnapshotNode[] nodes = Nodes;
+            List<int>? hits = null;
+            for (int i = 0; i < nodes.Length; i++)
             {
-                if (rects[i].Contains(screenPoint))
-                    (hits ??= new List<Rectangle>(16)).Add(rects[i]);
+                if (nodes[i].HasValidRect && nodes[i].Rect.Contains(screenPoint))
+                    (hits ??= new List<int>(16)).Add(i);
             }
             if (hits == null || hits.Count == 0) return null;
 
-            hits.Sort(static (a, b) => ((long)a.Width * a.Height).CompareTo((long)b.Width * b.Height));
-
-            // 2. 以链首（最小矩形）中心为锚，剔除"包含光标但并非其祖先"的重叠兄弟节点：
-            //    祖先链上的矩形必然同时包含光标与链首中心
-            Rectangle head = hits[0];
-            var anchor = new Point(head.Left + head.Width / 2, head.Top + head.Height / 2);
-
-            var chain = new List<Rectangle>(maxDepth);
-            foreach (Rectangle r in hits)
+            // 前序 DFS 序下，节点 i 的后代严格落在连续区间 (i, SubtreeEnd]；
+            // 因此 hits[k] 为命中集合中的叶节点，当且仅当紧邻的 hits[k+1] 不在其子树内。
+            var leaves = new List<int>(hits.Count);
+            for (int k = 0; k < hits.Count; k++)
             {
-                if (chain.Count >= maxDepth) break;
-                if (!r.Equals(head) && !r.Contains(anchor)) continue;
-                if (ContainsSimilar(chain, r)) continue; // 近似去重（Chromium 常见多层同矩形嵌套）
-                chain.Add(r);
+                int idx = hits[k];
+                bool hasHitDescendant = k + 1 < hits.Count && hits[k + 1] <= nodes[idx].SubtreeEnd;
+                if (!hasHitDescendant)
+                    leaves.Add(idx);
+            }
+            if (leaves.Count == 0) return null;
+
+            // 防止挂载在 body 末尾的近全屏透明容器/遮罩空壳吞掉真实内容命中
+            bool IsNearFullscreen(Rectangle r) =>
+                WindowRect.Width > 0 && WindowRect.Height > 0 &&
+                r.Width >= WindowRect.Width * 0.88 && r.Height >= WindowRect.Height * 0.88;
+
+            int bestLeaf = leaves[0];
+            if (leaves.Count > 1 && IsNearFullscreen(nodes[bestLeaf].Rect))
+            {
+                for (int k = 1; k < leaves.Count; k++)
+                {
+                    if (!IsNearFullscreen(nodes[leaves[k]].Rect))
+                    {
+                        bestLeaf = leaves[k];
+                        break;
+                    }
+                }
             }
 
-            // 3. 窗口矩形收尾（DWM 视觉边框），保证链尾一定是窗口级
+            // 沿真实 ParentIndex 回溯祖先链
+            var chain = new List<Rectangle>(maxDepth);
+            int cur = bestLeaf;
+            while (cur >= 0 && chain.Count < maxDepth)
+            {
+                if (nodes[cur].HasValidRect && !ContainsSimilar(chain, nodes[cur].Rect))
+                    chain.Add(nodes[cur].Rect);
+                cur = nodes[cur].ParentIndex;
+            }
+
+            // 窗口矩形收尾（DWM 视觉边框），保证链尾一定是窗口级
             if (WindowRect.Width > 0 && WindowRect.Height > 0 &&
                 WindowRect.Contains(screenPoint) && !ContainsSimilar(chain, WindowRect) &&
                 chain.Count < maxDepth)

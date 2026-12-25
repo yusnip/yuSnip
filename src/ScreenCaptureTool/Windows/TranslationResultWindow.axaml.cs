@@ -1647,6 +1647,13 @@ public partial class TranslationResultWindow : Window
         InpaintQuality = _config.InpaintQuality,
         LocalTier = _config.LocalTier,
         LocalIdleUnloadMinutes = _config.LocalIdleUnloadMinutes,
+        InpaintIdleUnloadMinutes = _config.InpaintIdleUnloadMinutes,
+        AiProtocol = _config.AiProtocol,
+        AiBaseUrl = _config.AiBaseUrl,
+        AiApiKey = _config.AiApiKey,
+        AiModel = _config.AiModel,
+        AiConfigName = _config.AiConfigName,
+        AiDisableThinking = _config.AiDisableThinking,
         TimeoutMs = _config.TimeoutMs,
     };
 
@@ -1661,6 +1668,7 @@ public partial class TranslationResultWindow : Window
             TranslationProvider.Local => DependencyManager.IsLocalMtBundleReady(
                 _config.LocalTier == LocalMtTier.Lite ? DepIds.MtLite : DepIds.MtPro),
             TranslationProvider.Bing => true,
+            TranslationProvider.Ai => true,
             TranslationProvider.Baidu or TranslationProvider.Youdao => !_config.UseCloudImageTranslation,
             _ => false,
         };
@@ -2409,6 +2417,12 @@ public partial class TranslationResultWindow : Window
 
         CmbEngine.Items.Add(MakeItem("Bing", "微软翻译", true,
             "免配置国内直连，支持百余语种，对残缺或混合外文容错强"));
+        var (aiCfg, aiModel) = live.ResolveTranslateAiTarget();
+        bool aiOk = aiCfg != null && !string.IsNullOrWhiteSpace(aiCfg.BaseUrl) && !string.IsNullOrWhiteSpace(aiModel);
+        CmbEngine.Items.Add(MakeItem("Ai", aiOk ? $"AI · {aiModel}" : "AI 模型（未配置）", aiOk,
+            aiOk
+                ? $"使用「AI 模型」配置：{aiCfg!.Name} / {aiModel}（{(live.TranslateAiDisableThinking ? "已关闭思考" : "已开启思考")}）"
+                : "请先在「设置 → AI 模型」中配置可用的服务商与模型"));
         CmbEngine.Items.Add(MakeItem("LocalPro", "混元 Hy-MT3", true,
             proReady ? "本地高精离线模型（已就绪，102 语种）" : "本地高精离线模型（102 语种，首次切换按需下载）"));
         CmbEngine.Items.Add(MakeItem("LocalLite", "Mozilla Bergamot", true,
@@ -2424,6 +2438,7 @@ public partial class TranslationResultWindow : Window
     private static string GetEngineKey(TranslationConfig cfg) => cfg.Provider switch
     {
         TranslationProvider.Bing => "Bing",
+        TranslationProvider.Ai => "Ai",
         TranslationProvider.Local => cfg.LocalTier == LocalMtTier.Lite ? "LocalLite" : "LocalPro",
         TranslationProvider.Baidu => "Baidu",
         TranslationProvider.Youdao => "Youdao",
@@ -2453,6 +2468,19 @@ public partial class TranslationResultWindow : Window
         var live = AppSettings.Current;
         switch (key)
         {
+            case "Ai":
+                var (aiCfg, aiModel) = live.ResolveTranslateAiTarget();
+                _config.Provider = TranslationProvider.Ai;
+                _config.AppId = string.Empty;
+                _config.SecretKey = string.Empty;
+                _config.AiProtocol = aiCfg != null ? aiCfg.GetProtocolType() : Core.Ai.AiProtocolType.OpenAI;
+                _config.AiBaseUrl = aiCfg != null ? (aiCfg.BaseUrl ?? string.Empty) : string.Empty;
+                _config.AiApiKey = aiCfg != null ? aiCfg.GetEffectiveApiKey() : string.Empty;
+                _config.AiModel = aiModel ?? string.Empty;
+                _config.AiConfigName = aiCfg != null ? (aiCfg.Name ?? string.Empty) : string.Empty;
+                _config.AiDisableThinking = live.TranslateAiDisableThinking;
+                _config.TimeoutMs = Math.Max(30_000, (aiCfg != null && aiCfg.TimeoutSeconds > 0 ? aiCfg.TimeoutSeconds : 60) * 1000);
+                break;
             case "LocalPro":
                 _config.Provider = TranslationProvider.Local;
                 _config.LocalTier = LocalMtTier.Pro;

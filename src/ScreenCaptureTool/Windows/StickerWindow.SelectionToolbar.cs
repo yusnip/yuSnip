@@ -1275,6 +1275,8 @@ public partial class StickerWindow
 
     private static string ProviderName(TranslationProvider provider) => provider switch
     {
+        TranslationProvider.Bing => "微软翻译",
+        TranslationProvider.Ai => "AI 模型",
         TranslationProvider.Baidu => "百度翻译",
         TranslationProvider.Youdao => "有道智云",
         TranslationProvider.Local => "本地模型",

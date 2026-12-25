@@ -410,12 +410,26 @@ internal sealed class ActionWorkflowContext : IDisposable
             config.Provider = providerOverride switch
             {
                 "bing" => TranslationProvider.Bing,
+                "ai" => TranslationProvider.Ai,
                 "local" => TranslationProvider.Local,
                 "baidu" => TranslationProvider.Baidu,
                 "youdao" => TranslationProvider.Youdao,
                 _ => config.Provider,
             };
-            if (config.Provider == TranslationProvider.Baidu)
+            if (config.Provider == TranslationProvider.Ai)
+            {
+                var (aiCfg, aiModel) = settings.ResolveTranslateAiTarget();
+                config.AiProtocol = aiCfg != null ? aiCfg.GetProtocolType() : Core.Ai.AiProtocolType.OpenAI;
+                config.AiBaseUrl = aiCfg != null ? (aiCfg.BaseUrl ?? "") : "";
+                config.AiApiKey = aiCfg != null ? aiCfg.GetEffectiveApiKey() : "";
+                config.AiModel = aiModel ?? "";
+                config.AiConfigName = aiCfg != null ? (aiCfg.Name ?? "") : "";
+                config.AiDisableThinking = settings.TranslateAiDisableThinking;
+                config.TimeoutMs = Math.Max(30_000, (aiCfg != null && aiCfg.TimeoutSeconds > 0 ? aiCfg.TimeoutSeconds : 60) * 1000);
+                if (!config.IsValid)
+                    throw new InvalidOperationException("所选的 AI 模型翻译尚未配置可用服务商或模型，请先在「设置 → AI 模型」中配置。");
+            }
+            else if (config.Provider == TranslationProvider.Baidu)
             {
                 config.AppId = settings.BaiduAppId ?? "";
                 config.SecretKey = settings.BaiduSecretKey ?? "";
