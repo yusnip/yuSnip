@@ -426,6 +426,10 @@ public class PaddleOcrService : IDisposable
     }
 
     public Task<List<OcrLineRegion>> ExtractLinesWithBoxesAsync(Bitmap bitmap)
+        => ExtractLinesWithBoxesAsync(bitmap, onDetCompleted: null);
+
+    public Task<List<OcrLineRegion>> ExtractLinesWithBoxesAsync(
+        Bitmap bitmap, Action<IReadOnlyList<OcrLineRegion>>? onDetCompleted)
     {
         return Task.Run(() =>
         {
@@ -436,7 +440,7 @@ public class PaddleOcrService : IDisposable
                 try
                 {
                     EnsureInitialized();
-                    var result = RunOcrPipeline(bitmap);
+                    var result = RunOcrPipeline(bitmap, onDetCompleted);
                     var lines = new List<OcrLineRegion>();
 
                     foreach (var box in result.Boxes)
@@ -585,7 +589,7 @@ public class PaddleOcrService : IDisposable
     //  核心 OCR 流水线
     // ========================================================
 
-    private OcrResultData RunOcrPipeline(Bitmap bitmap)
+    private OcrResultData RunOcrPipeline(Bitmap bitmap, Action<IReadOnlyList<OcrLineRegion>>? onDetCompleted = null)
     {
         _activeCalls++;
         _idleTimer?.Dispose();
@@ -599,15 +603,15 @@ public class PaddleOcrService : IDisposable
             {
                 using (var whiteBg = FlattenAlpha(bitmap, Color.White))
                 {
-                    var result = RunOcrPipelineCore(whiteBg);
+                    var result = RunOcrPipelineCore(whiteBg, onDetCompleted);
                     if (result.Boxes.Count > 0) return result;
                 }
                 using (var blackBg = FlattenAlpha(bitmap, Color.Black))
                 {
-                    return RunOcrPipelineCore(blackBg);
+                    return RunOcrPipelineCore(blackBg, onDetCompleted);
                 }
             }
-            return RunOcrPipelineCore(bitmap);
+            return RunOcrPipelineCore(bitmap, onDetCompleted);
         }
         finally
         {
@@ -672,7 +676,7 @@ public class PaddleOcrService : IDisposable
         return flattened;
     }
 
-    private OcrResultData RunOcrPipelineCore(Bitmap bitmap)
+    private OcrResultData RunOcrPipelineCore(Bitmap bitmap, Action<IReadOnlyList<OcrLineRegion>>? onDetCompleted = null)
     {
         long started = System.Diagnostics.Stopwatch.GetTimestamp();
         bool detailed = AppLogger.DetailedLoggingEnabled;
@@ -680,16 +684,17 @@ public class PaddleOcrService : IDisposable
         int gc0Before = detailed ? GC.CollectionCount(0) : 0;
         int gc1Before = detailed ? GC.CollectionCount(1) : 0;
         int gc2Before = detailed ? GC.CollectionCount(2) : 0;
+        double detMs = 0, recMs = 0;
         OcrResultData? result = null;
         try
         {
-            result = RunOcrPipelineCoreImpl(bitmap);
+            result = RunOcrPipelineCoreImpl(bitmap, onDetCompleted, out detMs, out recMs);
             return result;
         }
         finally
         {
             double elapsedMs = (System.Diagnostics.Stopwatch.GetTimestamp() - started) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
-            AppLogger.Info($"PERF OCR.Pipeline elapsed={elapsedMs:F2}ms input={bitmap.Width}x{bitmap.Height} "
+            AppLogger.Info($"PERF OCR.Pipeline elapsed={elapsedMs:F2}ms det={detMs:F1}ms rec={recMs:F1}ms input={bitmap.Width}x{bitmap.Height} "
                 + $"lines={result?.Boxes.Count ?? 0} success={result != null && string.IsNullOrEmpty(result.Error)}");
             if (detailed)
                 AppLogger.Debug($"PERF OCR.Allocations threadAllocated={(GC.GetAllocatedBytesForCurrentThread() - allocatedBefore) / 1048576.0:F3}MB "
@@ -698,8 +703,10 @@ public class PaddleOcrService : IDisposable
         }
     }
 
-    private OcrResultData RunOcrPipelineCoreImpl(Bitmap bitmap)
+    private OcrResultData RunOcrPipelineCoreImpl(Bitmap bitmap, Action<IReadOnlyList<OcrLineRegion>>? onDetCompleted, out double detMs, out double recMs)
     {
+        detMs = 0;
+        recMs = 0;
         int origWidth = bitmap.Width;
         int origHeight = bitmap.Height;
         if (AppLogger.DetailedLoggingEnabled) AppLogger.Debug($"========== OCR 开始 ==========");
@@ -734,11 +741,50 @@ public class PaddleOcrService : IDisposable
             Cv2.CopyMakeBorder(processed, padded, padTop, padBottom, padLeft, padRight, BorderTypes.Constant, borderBg);
 
             // --- 阶段1：文本检测 ---
+            long detT0 = System.Diagnostics.Stopwatch.GetTimestamp();
             var detBoxes = RunDetection(padded);
+            detMs = (System.Diagnostics.Stopwatch.GetTimestamp() - detT0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
             if (detBoxes == null || detBoxes.Count == 0)
                 return new OcrResultData();
 
+            if (onDetCompleted != null)
+            {
+                var detStubs = new List<OcrLineRegion>(detBoxes.Count);
+                for (int bi = 0; bi < detBoxes.Count; bi++)
+                {
+                    var q = detBoxes[bi];
+                    var origPoly = new PointF[4];
+                    float dMinX = float.MaxValue, dMinY = float.MaxValue;
+                    float dMaxX = float.MinValue, dMaxY = float.MinValue;
+                    for (int k = 0; k < 4; k++)
+                    {
+                        float ox = Math.Clamp((q[k].X - padLeft) / scale, 0f, origWidth);
+                        float oy = Math.Clamp((q[k].Y - padTop) / scale, 0f, origHeight);
+                        origPoly[k] = new PointF(ox, oy);
+                        if (ox < dMinX) dMinX = ox;
+                        if (oy < dMinY) dMinY = oy;
+                        if (ox > dMaxX) dMaxX = ox;
+                        if (oy > dMaxY) dMaxY = oy;
+                    }
+                    if (dMaxX - dMinX < 3f || dMaxY - dMinY < 3f) continue;
+                    detStubs.Add(new OcrLineRegion
+                    {
+                        Text = string.Empty,
+                        Polygon = origPoly,
+                        Bounds = RectangleF.FromLTRB(dMinX, dMinY, dMaxX, dMaxY),
+                        Score = 1f,
+                        LineIndex = detStubs.Count,
+                    });
+                }
+                if (detStubs.Count > 0)
+                {
+                    try { onDetCompleted(detStubs); }
+                    catch (Exception ex) { AppLogger.Warn($"[OCR] DET 回调异常：{ex.Message}"); }
+                }
+            }
+
             // --- 阶段2：文本识别（按宽度分桶小批推理，提升多行海报/文档吞吐） ---
+            long recT0 = System.Diagnostics.Stopwatch.GetTimestamp();
             var results = new List<OcrResultBox>();
             int lineIndex = 0;
             int totalLines = 0, verticalLines = 0, cwWins = 0, ccwWins = 0;
@@ -787,6 +833,7 @@ public class PaddleOcrService : IDisposable
                 }
 
                 var recOutputs = RunRecognitionBatch(recItems);
+                recMs = (System.Diagnostics.Stopwatch.GetTimestamp() - recT0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
 
                 foreach (var cand in candidates)
                 {
@@ -1063,10 +1110,13 @@ public class PaddleOcrService : IDisposable
             double area = Cv2.ContourArea(contour);
             if (area < 10) continue;
 
-            // box_thresh：轮廓内概率均值过滤低置信框
-            using var mask = new Mat(mapH, mapW, MatType.CV_8UC1, Scalar.Black);
-            Cv2.DrawContours(mask, new[] { contour }, -1, Scalar.White, -1);
-            double score = Cv2.Mean(probMat, mask).Val0;
+            // box_thresh：仅在轮廓局部 ROI 内算概率均值，避免整图分配与扫描
+            Rect br = Cv2.BoundingRect(contour).Intersect(new Rect(0, 0, mapW, mapH));
+            if (br.Width <= 0 || br.Height <= 0) continue;
+            using var mask = new Mat(br.Height, br.Width, MatType.CV_8UC1, Scalar.Black);
+            Cv2.DrawContours(mask, new[] { contour }, -1, Scalar.White, -1, offset: new OpenCvSharp.Point(-br.X, -br.Y));
+            using var probRoi = new Mat(probMat, br);
+            double score = Cv2.Mean(probRoi, mask).Val0;
             if (score < DetDbBoxThresh) continue;
 
             // 最小外接矩形 + unclip 扩张（DB 输出的是向内收缩的文字区域，需扩张还原）

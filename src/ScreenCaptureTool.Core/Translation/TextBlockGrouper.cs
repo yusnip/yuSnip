@@ -236,9 +236,41 @@ public static class TextBlockGrouper
         return new TextGroupingResult(blocks, fullMask, maskBoxes);
     }
 
+    /// <summary>
+    /// 仅基于 DET 四点框快速生成笔画擦除掩膜（跳过文本样式采样与聚类），
+    /// 供背景修复与 OCR REC 识别阶段并行提前起跑。
+    /// </summary>
+    public static (byte[] FullMask, List<Rectangle> MaskBoxes) BuildMaskOnly(
+        int[] pixels, int width, int height, IReadOnlyList<OcrLineRegion> detBoxes)
+    {
+        var fullMask = new byte[width * height];
+        var maskBoxes = new List<Rectangle>(detBoxes.Count);
+        var imageRect = new RectangleF(0, 0, width, height);
+
+        for (int i = 0; i < detBoxes.Count; i++)
+        {
+            var line = detBoxes[i];
+            var b = RectangleF.Intersect(line.Bounds, imageRect);
+            if (b.Width < 3f || b.Height < 3f) continue;
+            if (b.Width < 10f && b.Height < 8f) continue;
+
+            bool isVertical = b.Height > b.Width * 1.8f;
+            float rawAngleDeg = OrientedGeometry.EstimateRawAngleDeg(line.Polygon, isVertical);
+            var (polyW, polyH, _, _) = OrientedGeometry.MeasurePolygonDimensions(line.Polygon, b, isVertical);
+            float lineThickness = isVertical ? polyW : polyH;
+
+            var (_, maskRect) = ExtractStrokeMaskAndStyle(
+                pixels, width, height, line, b, lineThickness, rawAngleDeg, isVertical, string.Empty, fullMask, skipStyle: true);
+            if (maskRect.Width > 0 && maskRect.Height > 0)
+                maskBoxes.Add(maskRect);
+        }
+
+        return (fullMask, maskBoxes);
+    }
+
     private static unsafe (TextBlockStyle Style, Rectangle MaskRect) ExtractStrokeMaskAndStyle(
         int[] pixels, int width, int height, OcrLineRegion line, RectangleF bounds, float lineThickness,
-        float rawAngleDeg, bool isVertical, string trimmedText, byte[] fullMask)
+        float rawAngleDeg, bool isVertical, string trimmedText, byte[] fullMask, bool skipStyle = false)
     {
         int dilateR = lineThickness <= 11.5f
             ? 2
@@ -390,9 +422,11 @@ public static class TextBlockGrouper
             inkCount = polyArea;
         }
 
-        // 3. 从未膨胀的精确墨迹中反推字色、描边、真实墨高与距离变换字重
-        var style = ExtractStyle(pixels, width, rx0, ry0, rw, rh, inkMask, polyArea, inkCount,
-            medBgR, medBgG, medBgB, lineThickness, line.Polygon, bounds, rawAngleDeg, isVertical, trimmedText);
+        // 3. 从未膨胀的精确墨迹中反推字色、描边、真实墨高与距离变换字重（DET 早起跑阶段可跳过样式采样）
+        var style = skipStyle
+            ? new TextBlockStyle(SKColors.Black, false, SKColors.White, 0f, false)
+            : ExtractStyle(pixels, width, rx0, ry0, rw, rh, inkMask, polyArea, inkCount,
+                medBgR, medBgG, medBgB, lineThickness, line.Polygon, bounds, rawAngleDeg, isVertical, trimmedText);
 
         // 3b. 对大字号（>=24px），沿多边形外有限范围内做 8 连通笔画追踪，补齐下沉尾钩/升部（如 y/g/p/j）
         using var grownPolyMask = polyMask.Clone();

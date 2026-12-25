@@ -587,27 +587,24 @@ public sealed class NeuralInpaintingService : IDisposable
     }
 
     /// <summary>
-    /// 按指定 <paramref name="quality"/> 档位执行短边归一化背景修复，
-    /// 返回与原图同尺寸的 <see cref="SKBitmap"/>（非掩膜区域逐像素原样保留）。
+    /// 基于预读 <c>int[]</c> ARGB 像素执行短边归一化背景修复（无 GDI+ 锁竞争，可与 OCR REC 跨线程并行），
+    /// 返回与原图同尺寸的 <c>CV_8UC3</c> BGR <see cref="Mat"/>（由调用方释放）；若无待修复框则返回 <c>null</c>。
     /// </summary>
-    public unsafe SKBitmap InpaintToSkBitmap(Bitmap sourceBitmap, byte[] fullMask, IReadOnlyList<Rectangle> maskBoxes,
+    public unsafe Mat? InpaintToNativeBgr(
+        int[] pixels, int w, int h, byte[] fullMask, IReadOnlyList<Rectangle> maskBoxes,
         InpaintQuality quality = InpaintQuality.Standard, CancellationToken ct = default)
     {
-        if (sourceBitmap == null) throw new ArgumentNullException(nameof(sourceBitmap));
-        int w = sourceBitmap.Width;
-        int h = sourceBitmap.Height;
+        if (pixels == null) throw new ArgumentNullException(nameof(pixels));
         if (fullMask.Length != w * h)
             throw new ArgumentException("掩膜尺寸与原图不匹配。", nameof(fullMask));
-
-        var result = BitmapToPremulSkBitmap(sourceBitmap);
         if (maskBoxes == null || maskBoxes.Count == 0)
-            return result;
+            return null;
 
         EnterCall();
         var sw = Stopwatch.StartNew();
         try
         {
-            using var nativeBgr = BitmapToBgrMat(sourceBitmap);
+            using var nativeBgr = PixelsToBgrMat(pixels, w, h);
             using var nativeMask = new Mat(h, w, MatType.CV_8UC1);
             Marshal.Copy(fullMask, 0, nativeMask.Data, fullMask.Length);
 
@@ -654,7 +651,7 @@ public sealed class NeuralInpaintingService : IDisposable
                     workBoxes.Add(clipped);
             }
             if (workBoxes.Count == 0)
-                return result;
+                return null;
 
             using var workResult = origWorkBgr.Clone();
             using var workSrc = origWorkBgr.Clone();
@@ -730,92 +727,74 @@ public sealed class NeuralInpaintingService : IDisposable
                 finalWork = workResult.Clone();
             }
 
+            Mat nativeOut;
             using (finalWork)
             {
-                // 5. Stage D：放大回原图分辨率 + 严格仅外羽化回贴（掩膜内部恒为 alpha=1.0，零原字回透！）
-                using var nativeOut = needScale ? new Mat() : finalWork.Clone();
+                nativeOut = needScale ? new Mat() : finalWork.Clone();
                 if (needScale)
                     Cv2.Resize(finalWork, nativeOut, new OpenCvSharp.Size(w, h), 0, 0, InterpolationFlags.Cubic);
-
-                int kSize = quality switch
-                {
-                    InpaintQuality.Fast => 3,
-                    InpaintQuality.Ultra => 7,
-                    _ => 5,
-                };
-                double sigma = quality switch
-                {
-                    InpaintQuality.Fast => 0.9,
-                    InpaintQuality.Ultra => 1.8,
-                    _ => 1.3,
-                };
-                using var featherMask = new Mat();
-                Cv2.GaussianBlur(nativeMask, featherMask, new OpenCvSharp.Size(kSize, kSize), sigma);
-
-                byte* inpaintBase = (byte*)nativeOut.DataPointer;
-                int inpaintStep = (int)nativeOut.Step();
-                byte* rawMaskBase = (byte*)nativeMask.DataPointer;
-                int rawMaskStep = (int)nativeMask.Step();
-                byte* alphaBase = (byte*)featherMask.DataPointer;
-                int alphaStep = (int)featherMask.Step();
-                byte* outBase = (byte*)result.GetPixels();
-                int dstStride = result.RowBytes;
-
-                for (int y = 0; y < h; y++)
-                {
-                    byte* ipRow = inpaintBase + (long)y * inpaintStep;
-                    byte* rmRow = rawMaskBase + (long)y * rawMaskStep;
-                    byte* aRow = alphaBase + (long)y * alphaStep;
-                    byte* dstRow = outBase + (long)y * dstStride;
-
-                    for (int x = 0; x < w; x++)
-                    {
-                        byte rawA = rmRow[x];
-                        byte softA = aRow[x];
-                        if (rawA == 0 && softA == 0) continue;
-
-                        // 严格外羽化：原掩膜内部强制 100% 替换，绝不让白字/黑字透出来
-                        float alpha = rawA > 127 ? 1.0f : softA / 255.0f;
-                        int px = x * 4;
-                        byte dstA = dstRow[px + 3];
-                        if (dstA == 0) continue;
-
-                        float inv = 1.0f - alpha;
-                        byte nb = ipRow[x * 3 + 0];
-                        byte ng = ipRow[x * 3 + 1];
-                        byte nr = ipRow[x * 3 + 2];
-
-                        if (dstA < 255)
-                        {
-                            float af = dstA / 255.0f;
-                            dstRow[px + 0] = (byte)Math.Clamp(dstRow[px + 0] * inv + nb * af * alpha, 0f, 255f);
-                            dstRow[px + 1] = (byte)Math.Clamp(dstRow[px + 1] * inv + ng * af * alpha, 0f, 255f);
-                            dstRow[px + 2] = (byte)Math.Clamp(dstRow[px + 2] * inv + nr * af * alpha, 0f, 255f);
-                        }
-                        else
-                        {
-                            dstRow[px + 0] = (byte)Math.Clamp(dstRow[px + 0] * inv + nb * alpha, 0f, 255f);
-                            dstRow[px + 1] = (byte)Math.Clamp(dstRow[px + 1] * inv + ng * alpha, 0f, 255f);
-                            dstRow[px + 2] = (byte)Math.Clamp(dstRow[px + 2] * inv + nr * alpha, 0f, 255f);
-                        }
-                    }
-                }
             }
 
-            result.NotifyPixelsChanged();
             sw.Stop();
             AppLogger.Info($"[图片修复] 完成 档位={quality} 尺寸={w}x{h} 工作={workW}x{workH} Smooth={smoothCount} Macro={macroCount} Atlas={atlasCount} 耗时={sw.ElapsedMilliseconds}ms");
-            return result;
-        }
-        catch
-        {
-            result.Dispose();
-            throw;
+            return nativeOut;
         }
         finally
         {
             ExitCall();
         }
+    }
+
+    /// <summary>
+    /// Stage D：将已修复的原生 BGR 背景按 <paramref name="finalFullMask"/> 外羽化合成为预乘 BGRA32 SKBitmap。
+    /// 掩膜为 0 的区域（如 REC 后确认跳过保留的中文、网址、电话等）100% 原样保留原图像素。
+    /// </summary>
+    public unsafe SKBitmap CompositeNativeBgrToSkBitmap(
+        int[] pixels, int w, int h, Mat? repairedNativeBgr, byte[] finalFullMask,
+        InpaintQuality quality = InpaintQuality.Standard)
+    {
+        var result = PixelsToPremulSkBitmap(pixels, w, h);
+        if (repairedNativeBgr == null || repairedNativeBgr.Empty() || finalFullMask.Length != w * h)
+            return result;
+
+        using var nativeMask = new Mat(h, w, MatType.CV_8UC1);
+        Marshal.Copy(finalFullMask, 0, nativeMask.Data, finalFullMask.Length);
+
+        int kSize = quality switch
+        {
+            InpaintQuality.Fast => 3,
+            InpaintQuality.Ultra => 7,
+            _ => 5,
+        };
+        double sigma = quality switch
+        {
+            InpaintQuality.Fast => 0.9,
+            InpaintQuality.Ultra => 1.8,
+            _ => 1.3,
+        };
+        CompositeMatOntoSkBitmap(result, repairedNativeBgr, nativeMask, kSize, sigma);
+        result.NotifyPixelsChanged();
+        return result;
+    }
+
+    /// <summary>
+    /// 按指定 <paramref name="quality"/> 档位执行短边归一化背景修复，
+    /// 返回与原图同尺寸的 <see cref="SKBitmap"/>（非掩膜区域逐像素原样保留）。
+    /// </summary>
+    public unsafe SKBitmap InpaintToSkBitmap(Bitmap sourceBitmap, byte[] fullMask, IReadOnlyList<Rectangle> maskBoxes,
+        InpaintQuality quality = InpaintQuality.Standard, CancellationToken ct = default)
+    {
+        if (sourceBitmap == null) throw new ArgumentNullException(nameof(sourceBitmap));
+        int w = sourceBitmap.Width;
+        int h = sourceBitmap.Height;
+        if (fullMask.Length != w * h)
+            throw new ArgumentException("掩膜尺寸与原图不匹配。", nameof(fullMask));
+        if (maskBoxes == null || maskBoxes.Count == 0)
+            return BitmapToPremulSkBitmap(sourceBitmap);
+
+        int[] pixels = ReadBitmapPixels(sourceBitmap);
+        using var nativeOut = InpaintToNativeBgr(pixels, w, h, fullMask, maskBoxes, quality, ct);
+        return CompositeNativeBgrToSkBitmap(pixels, w, h, nativeOut, fullMask, quality);
     }
 
     /// <summary>局部背景消除补丁结果（坐标为源图坐标系，像素为直通 BGRA32）。</summary>
@@ -2555,6 +2534,87 @@ public sealed class NeuralInpaintingService : IDisposable
         }
 
         return outBgr;
+    }
+
+    private static unsafe int[] ReadBitmapPixels(Bitmap src)
+    {
+        int w = src.Width, h = src.Height;
+        int[] pixels = new int[w * h];
+        var data = src.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+        try
+        {
+            fixed (int* dstPtr = pixels)
+            {
+                byte* srcBase = (byte*)data.Scan0;
+                int srcStride = data.Stride;
+                int rowBytes = w * 4;
+                for (int y = 0; y < h; y++)
+                    Buffer.MemoryCopy(srcBase + (long)y * srcStride, (byte*)dstPtr + (long)y * rowBytes, rowBytes, rowBytes);
+            }
+        }
+        finally { src.UnlockBits(data); }
+        return pixels;
+    }
+
+    private static unsafe SKBitmap PixelsToPremulSkBitmap(int[] pixels, int w, int h)
+    {
+        var sk = new SKBitmap(new SKImageInfo(w, h, SKColorType.Bgra8888, SKAlphaType.Premul));
+        byte* dstBase = (byte*)sk.GetPixels();
+        int dstStride = sk.RowBytes;
+        fixed (int* srcBase = pixels)
+        {
+            for (int y = 0; y < h; y++)
+            {
+                byte* s = (byte*)srcBase + (long)y * w * 4;
+                byte* d = dstBase + (long)y * dstStride;
+                for (int x = 0; x < w; x++)
+                {
+                    int px = x * 4;
+                    byte a = s[px + 3];
+                    if (a == 255)
+                    {
+                        d[px + 0] = s[px + 0];
+                        d[px + 1] = s[px + 1];
+                        d[px + 2] = s[px + 2];
+                        d[px + 3] = 255;
+                    }
+                    else if (a == 0)
+                    {
+                        d[px + 0] = d[px + 1] = d[px + 2] = d[px + 3] = 0;
+                    }
+                    else
+                    {
+                        d[px + 0] = (byte)(s[px + 0] * a / 255);
+                        d[px + 1] = (byte)(s[px + 1] * a / 255);
+                        d[px + 2] = (byte)(s[px + 2] * a / 255);
+                        d[px + 3] = a;
+                    }
+                }
+            }
+        }
+        return sk;
+    }
+
+    private static unsafe Mat PixelsToBgrMat(int[] pixels, int w, int h)
+    {
+        var mat = new Mat(h, w, MatType.CV_8UC3);
+        byte* dstBase = (byte*)mat.DataPointer;
+        int dstStride = (int)mat.Step();
+        fixed (int* srcBase = pixels)
+        {
+            for (int y = 0; y < h; y++)
+            {
+                byte* s = (byte*)srcBase + (long)y * w * 4;
+                byte* d = dstBase + (long)y * dstStride;
+                for (int x = 0; x < w; x++)
+                {
+                    d[x * 3 + 0] = s[x * 4 + 0];
+                    d[x * 3 + 1] = s[x * 4 + 1];
+                    d[x * 3 + 2] = s[x * 4 + 2];
+                }
+            }
+        }
+        return mat;
     }
 
     private static unsafe SKBitmap BitmapToPremulSkBitmap(Bitmap src)

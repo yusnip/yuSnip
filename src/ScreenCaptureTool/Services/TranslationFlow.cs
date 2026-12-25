@@ -298,7 +298,8 @@ public static class TranslationFlow
             return ImageTranslationResult.Fail(ImageTranslationFailure.Unknown, "背景修复模型未就绪，请重试下载");
         ct.ThrowIfCancellationRequested();
         return await Task.Run(() => LocalImageTranslation.TranslateAsync(png, activeTranslator,
-            bitmap => CaptureSession.GetSharedOcrService().ExtractLinesWithBoxesAsync(bitmap), ct, precomputedOcrLines, precomputedTranslations, precomputedParagraphs, onProgressiveFrame), ct).ConfigureAwait(false);
+            bitmap => CaptureSession.GetSharedOcrService().ExtractLinesWithBoxesAsync(bitmap), ct, precomputedOcrLines, precomputedTranslations, precomputedParagraphs, onProgressiveFrame,
+            recognizeWithDetCallback: (bitmap, onDet) => CaptureSession.GetSharedOcrService().ExtractLinesWithBoxesAsync(bitmap, onDet)), ct).ConfigureAwait(false);
     }
 
     /// <summary>历史分流常量（已废弃）：已取消超过 400 字强制开编辑主窗口的限制，所有文本均统一出浮窗。</summary>

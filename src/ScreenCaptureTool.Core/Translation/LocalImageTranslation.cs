@@ -35,10 +35,16 @@ public static class LocalImageTranslation
         IReadOnlyList<OcrLineRegion>? precomputedLines = null,
         IReadOnlyDictionary<string, string>? precomputedTranslations = null,
         IReadOnlyList<PrecomputedImageParagraph>? precomputedParagraphs = null,
-        Action<ProgressiveImageFrame>? onProgressiveFrame = null)
+        Action<ProgressiveImageFrame>? onProgressiveFrame = null,
+        Func<Bitmap, Action<IReadOnlyList<OcrLineRegion>>?, Task<List<OcrLineRegion>>>? recognizeWithDetCallback = null)
     {
         var timer = System.Diagnostics.Stopwatch.StartNew();
         string stage = "解码";
+        CancellationTokenSource? earlyInpaintCts = null;
+        Task<OpenCvSharp.Mat?>? earlyInpaintTask = null;
+        bool earlyTaskConsumed = false;
+        long detDoneMs = -1, earlyMaskDoneMs = -1, earlyInpaintStartMs = -1, earlyInpaintDoneMs = -1;
+        long firstProgressiveMs = -1, coarseBaseMs = 0, stageDCompositeMs = 0;
         try
         {
             ct.ThrowIfCancellationRequested();
@@ -57,15 +63,67 @@ public static class LocalImageTranslation
             {
                 LocalMtProWorker.Instance.PrewarmAsync(translator.Config.LocalIdleUnloadMinutes, ct);
             }
+            bool useEarlyDetOverlap = precomputedLines == null
+                && NeuralInpaintingService.Instance.IsModelAvailable
+                && image.Width <= 2048
+                && image.Height <= 3072
+                && recognizeWithDetCallback != null;
             if (NeuralInpaintingService.Instance.IsModelAvailable
                 && LikelyNeedsNeuralInpaint(pixels, image.Width, image.Height))
             {
                 int lamaIdle = translator.Config.InpaintIdleUnloadMinutes;
                 NeuralInpaintingService.Instance.PrewarmAsync(lamaIdle);
             }
-            var lines = precomputedLines is { Count: > 0 }
-                ? FilterPrecomputedLines(precomputedLines, image.Width, image.Height)
-                : await RecognizeTiledAsync(image, recognize, ct).ConfigureAwait(false);
+            List<OcrLineRegion> lines;
+            if (precomputedLines is { Count: > 0 })
+            {
+                lines = FilterPrecomputedLines(precomputedLines, image.Width, image.Height);
+            }
+            else if (useEarlyDetOverlap)
+            {
+                earlyInpaintCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                CancellationToken localToken = earlyInpaintCts.Token;
+                var inpaintQuality = translator.Config.InpaintQuality;
+                var lamaIdle = translator.Config.InpaintIdleUnloadMinutes;
+                int imgW = image.Width, imgH = image.Height;
+
+                var rawLines = await recognizeWithDetCallback!(image, detBoxes =>
+                {
+                    detDoneMs = timer.ElapsedMilliseconds;
+                    if (detBoxes.Count == 0 || localToken.IsCancellationRequested) return;
+                    earlyInpaintTask = Task.Run(() =>
+                    {
+                        try
+                        {
+                            localToken.ThrowIfCancellationRequested();
+                            var (earlyMask, earlyBoxes) = TextBlockGrouper.BuildMaskOnly(pixels, imgW, imgH, detBoxes);
+                            earlyMaskDoneMs = timer.ElapsedMilliseconds;
+                            if (earlyBoxes.Count == 0 || localToken.IsCancellationRequested)
+                                return null;
+                            earlyInpaintStartMs = timer.ElapsedMilliseconds;
+                            var mat = NeuralInpaintingService.Instance.InpaintToNativeBgr(
+                                pixels, imgW, imgH, earlyMask, earlyBoxes, inpaintQuality, localToken);
+                            NeuralInpaintingService.Instance.TouchIdleUnload(lamaIdle);
+                            earlyInpaintDoneMs = timer.ElapsedMilliseconds;
+                            return mat;
+                        }
+                        catch (OperationCanceledException)
+                        {
+                            return null;
+                        }
+                        catch (Exception ex)
+                        {
+                            AppLogger.Warn($"[本机图片翻译·早起跑] DET 预修复回退：{ex.Message}");
+                            return null;
+                        }
+                    }, localToken);
+                }).ConfigureAwait(false);
+                lines = FilterPrecomputedLines(rawLines, image.Width, image.Height);
+            }
+            else
+            {
+                lines = await RecognizeTiledAsync(image, recognize, ct).ConfigureAwait(false);
+            }
             long recognizedMs = timer.ElapsedMilliseconds;
             if (lines.Count == 0) return ImageTranslationResult.Fail(ImageTranslationFailure.NoText);
 
@@ -157,8 +215,10 @@ public static class LocalImageTranslation
                     if (onProgressiveFrame != null && activeBlocks.Count > 0)
                     {
                         using var origSk = NeuralInpaintingService.CreateSkBitmapFromGdi(image);
+                        long coarseT0 = timer.ElapsedMilliseconds;
                         coarseBase = NeuralInpaintingService.Instance.BuildCoarseBaseBitmap(
                             image, grouping.FullMask, grouping.MaskBoxes, out bool allBlocksSmooth);
+                        coarseBaseMs = timer.ElapsedMilliseconds - coarseT0;
 
                         var textToIndices = new Dictionary<string, List<int>>(StringComparer.Ordinal);
                         for (int bi = 0; bi < activeBlocks.Count; bi++)
@@ -234,6 +294,8 @@ public static class LocalImageTranslation
                                         int byteLen = frameFrame.Height * frameFrame.RowBytes;
                                         byte[] buf = new byte[byteLen];
                                         Marshal.Copy(frameFrame.GetPixels(), buf, 0, byteLen);
+                                        if (Interlocked.Read(ref firstProgressiveMs) < 0)
+                                            Interlocked.CompareExchange(ref firstProgressiveMs, timer.ElapsedMilliseconds, -1);
                                         onProgressiveFrame(new ProgressiveImageFrame(
                                             frameFrame.Width, frameFrame.Height, buf, frameFrame.RowBytes,
                                             snapDone, activeBlocks.Count, snapRefined));
@@ -350,17 +412,40 @@ public static class LocalImageTranslation
                                 return r;
                             }, ct);
 
-                            var inpaintTask = Task.Run(() =>
+                            var inpaintTask = Task.Run(async () =>
                             {
                                 if (allBlocksSmooth)
                                 {
+                                    earlyInpaintCts?.Cancel();
                                     inpaintDoneMs = timer.ElapsedMilliseconds - parallelStart;
                                     return coarseBase;
                                 }
-                                var sk = NeuralInpaintingService.Instance.InpaintToSkBitmap(
-                                    image, grouping.FullMask, grouping.MaskBoxes, translator.Config.InpaintQuality, ct);
-                                int lamaIdle = translator.Config.InpaintIdleUnloadMinutes;
-                                NeuralInpaintingService.Instance.TouchIdleUnload(lamaIdle);
+                                SKBitmap sk;
+                                if (earlyInpaintTask != null)
+                                {
+                                    earlyTaskConsumed = true;
+                                    using var nativeBgr = await earlyInpaintTask.ConfigureAwait(false);
+                                    if (nativeBgr != null)
+                                    {
+                                        long d0 = timer.ElapsedMilliseconds;
+                                        sk = NeuralInpaintingService.Instance.CompositeNativeBgrToSkBitmap(
+                                            pixels, image.Width, image.Height, nativeBgr, grouping.FullMask, translator.Config.InpaintQuality);
+                                        stageDCompositeMs = timer.ElapsedMilliseconds - d0;
+                                    }
+                                    else
+                                    {
+                                        sk = NeuralInpaintingService.Instance.InpaintToSkBitmap(
+                                            image, grouping.FullMask, grouping.MaskBoxes, translator.Config.InpaintQuality, ct);
+                                        NeuralInpaintingService.Instance.TouchIdleUnload(translator.Config.InpaintIdleUnloadMinutes);
+                                    }
+                                }
+                                else
+                                {
+                                    sk = NeuralInpaintingService.Instance.InpaintToSkBitmap(
+                                        image, grouping.FullMask, grouping.MaskBoxes, translator.Config.InpaintQuality, ct);
+                                    int lamaIdle = translator.Config.InpaintIdleUnloadMinutes;
+                                    NeuralInpaintingService.Instance.TouchIdleUnload(lamaIdle);
+                                }
                                 inpaintDoneMs = timer.ElapsedMilliseconds - parallelStart;
 
                                 bool upgradeNow = false;
@@ -409,12 +494,34 @@ public static class LocalImageTranslation
                             return r;
                         }, ct);
 
-                        var inpaintTask = Task.Run(() =>
+                        var inpaintTask = Task.Run(async () =>
                         {
-                            var sk = NeuralInpaintingService.Instance.InpaintToSkBitmap(
-                                image, grouping.FullMask, grouping.MaskBoxes, translator.Config.InpaintQuality, ct);
-                            int lamaIdle = translator.Config.InpaintIdleUnloadMinutes;
-                            NeuralInpaintingService.Instance.TouchIdleUnload(lamaIdle);
+                            SKBitmap sk;
+                            if (earlyInpaintTask != null)
+                            {
+                                earlyTaskConsumed = true;
+                                using var nativeBgr = await earlyInpaintTask.ConfigureAwait(false);
+                                if (nativeBgr != null)
+                                {
+                                    long d0 = timer.ElapsedMilliseconds;
+                                    sk = NeuralInpaintingService.Instance.CompositeNativeBgrToSkBitmap(
+                                        pixels, image.Width, image.Height, nativeBgr, grouping.FullMask, translator.Config.InpaintQuality);
+                                    stageDCompositeMs = timer.ElapsedMilliseconds - d0;
+                                }
+                                else
+                                {
+                                    sk = NeuralInpaintingService.Instance.InpaintToSkBitmap(
+                                        image, grouping.FullMask, grouping.MaskBoxes, translator.Config.InpaintQuality, ct);
+                                    NeuralInpaintingService.Instance.TouchIdleUnload(translator.Config.InpaintIdleUnloadMinutes);
+                                }
+                            }
+                            else
+                            {
+                                sk = NeuralInpaintingService.Instance.InpaintToSkBitmap(
+                                    image, grouping.FullMask, grouping.MaskBoxes, translator.Config.InpaintQuality, ct);
+                                int lamaIdle = translator.Config.InpaintIdleUnloadMinutes;
+                                NeuralInpaintingService.Instance.TouchIdleUnload(lamaIdle);
+                            }
                             inpaintDoneMs = timer.ElapsedMilliseconds - parallelStart;
                             return sk;
                         }, ct);
@@ -448,7 +555,13 @@ public static class LocalImageTranslation
                     byte[] pngBytes = EncodeSkBitmapFastPng(repairedBitmap);
                     long encodeMs = timer.ElapsedMilliseconds - encodeStart;
 
-                    AppLogger.Info($"[本机图片翻译·神经] 完成 精度={translator.Config.InpaintQuality} 尺寸={image.Width}x{image.Height} OCR行={lines.Count} 段落={activeBlocks.Count} 去重={uniqueBlocks.Length} 复用={reusedCount} 跳过={nSkipped} 解码={decodedMs}ms OCR={recognizedMs - decodedMs}ms 聚类掩膜={groupedMs - recognizedMs}ms 并行翻译={transDoneMs}ms 并行LaMa={inpaintDoneMs}ms Skia排版={renderMs}ms PNG编码={encodeMs}ms 总计={timer.ElapsedMilliseconds}ms");
+                    long lamaTotalMs = earlyInpaintStartMs >= 0 && earlyInpaintDoneMs >= earlyInpaintStartMs
+                        ? (earlyInpaintDoneMs - earlyInpaintStartMs)
+                        : inpaintDoneMs;
+                    string detRecInfo = detDoneMs >= 0
+                        ? $"DET={Math.Max(0, detDoneMs - decodedMs)}ms REC={Math.Max(0, recognizedMs - detDoneMs)}ms"
+                        : $"OCR={recognizedMs - decodedMs}ms";
+                    AppLogger.Info($"[本机图片翻译·神经] 完成 精度={translator.Config.InpaintQuality} 尺寸={image.Width}x{image.Height} OCR行={lines.Count} 段落={activeBlocks.Count} 去重={uniqueBlocks.Length} 复用={reusedCount} 跳过={nSkipped} 解码={decodedMs}ms {detRecInfo} 聚类掩膜={groupedMs - recognizedMs}ms 粗涂={coarseBaseMs}ms 首帧替换={firstProgressiveMs}ms 并行翻译={transDoneMs}ms LaMa总={lamaTotalMs}ms(早掩膜={(earlyMaskDoneMs >= 0 && detDoneMs >= 0 ? earlyMaskDoneMs - detDoneMs : 0)}ms,并行净等={inpaintDoneMs}ms,回贴={stageDCompositeMs}ms) Skia排版={renderMs}ms PNG编码={encodeMs}ms 总计={timer.ElapsedMilliseconds}ms");
                     return ImageTranslationResult.Ok(pngBytes, nSrc, timer.ElapsedMilliseconds, nSkipped, renderedRects);
                 }
             }
@@ -490,6 +603,31 @@ public static class LocalImageTranslation
             AppLogger.Warn($"[本机图片翻译] 失败 阶段={stage} 类型={ex.GetType().Name} 总计={timer.ElapsedMilliseconds}ms");
             AppLogger.Warn("[本机图片翻译] 调用位置=" + ex.StackTrace);
             return Fail(ex is InvalidOperationException ? ex.Message : "本机图片处理失败，请重试或使用图片到文本");
+        }
+        finally
+        {
+            if (!earlyTaskConsumed)
+            {
+                try { earlyInpaintCts?.Cancel(); } catch { }
+                if (earlyInpaintTask != null)
+                {
+                    var ctsToDispose = earlyInpaintCts;
+                    _ = earlyInpaintTask.ContinueWith(t =>
+                    {
+                        if (t.IsCompletedSuccessfully)
+                        {
+                            try { t.Result?.Dispose(); } catch { }
+                        }
+                        else
+                        {
+                            _ = t.Exception;
+                        }
+                        try { ctsToDispose?.Dispose(); } catch { }
+                    }, TaskScheduler.Default);
+                    earlyInpaintCts = null;
+                }
+            }
+            earlyInpaintCts?.Dispose();
         }
     }
 
