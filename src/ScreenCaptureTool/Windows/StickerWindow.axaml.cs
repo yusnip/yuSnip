@@ -75,8 +75,86 @@ public partial class StickerWindow : Window, ScreenCaptureTool.Services.IAnnotat
                 : IsStickerBlurBrushActive
                     ? (toolbar?.BlurBrushSize ?? 28)
                     : (toolbar?.EraserDiameter ?? 1);
+        Annotations.HighlighterTipShape? hlTip = _activeAnnotationTool == ToolMode.Brush
+            && toolbar?.BrushKind == Annotations.BrushKind.Highlighter
+            ? toolbar.HighlighterTipShape : null;
         StickerAnnotationLayer.SetPointerFootprint(position,
-            size * StickerAnnotationLayer.ScreenToDipScale);
+            size * StickerAnnotationLayer.ScreenToDipScale, hlTip);
+    }
+
+    private List<OcrLineRegion>? _ocrLines;
+    private OcrTextBandLayout? _ocrLayout;
+    private int _ocrLayoutVersion = -1;
+    private bool _isSelectingTextHighlight;
+    private int _thAnchorWord = -1;
+    private int _thLastCurWord = -1;
+    private long _thLastPreviewTick;
+    private Guid _thPreviewId = Guid.NewGuid();
+    private System.Drawing.PointF _thDownContentPt;
+    private bool _thDragged;
+    private List<int> _thIndices = new();
+    private static readonly Cursor TextHighlightIbeamCursor = new(StandardCursorType.Ibeam);
+
+    private OcrTextBandLayout? GetStickerOcrLayout()
+    {
+        if (_ocrLayout != null && _ocrLayoutVersion == _wordContentVersion) return _ocrLayout;
+        if (_wordRegions is { Count: > 0 } wr)
+        {
+            _ocrLayout = OcrTextBandLayout.Build(wr);
+            _ocrLayoutVersion = _wordContentVersion;
+            return _ocrLayout;
+        }
+        return null;
+    }
+
+    private bool IsStickerSmartTextHighlighterReady()
+    {
+        if (!_isAnnotating || _isCanvasMode || _bitmap == null) return false;
+        if (_activeAnnotationTool != ToolMode.Brush) return false;
+        var tb = _annotationPalette?.ToolbarControl;
+        if (tb == null || tb.BrushKind != Annotations.BrushKind.Highlighter || !tb.HighlighterSmartText) return false;
+        var layout = GetStickerOcrLayout();
+        return layout != null && !layout.IsEmpty;
+    }
+
+    private void UpdateStickerHighlighterOcrStatus()
+    {
+        var tb = _annotationPalette?.ToolbarControl;
+        if (tb == null || tb.BrushKind != Annotations.BrushKind.Highlighter) return;
+        if (!tb.HighlighterSmartText)
+        {
+            tb.SetHighlighterOcrStatus("");
+            return;
+        }
+        var layout = GetStickerOcrLayout();
+        if (layout != null)
+        {
+            tb.SetHighlighterOcrStatus(layout.IsEmpty ? "未检测到文字（自动手绘）" : $"OCR 就绪（{layout.Words.Count} 字）");
+            return;
+        }
+        if (!Core.Deps.DependencyManager.IsReady(Core.Deps.DepIds.Ocr))
+        {
+            tb.SetHighlighterOcrStatus("OCR 未就绪（自动手绘）");
+            return;
+        }
+        tb.SetHighlighterOcrStatus("文字识别中…");
+        PreWarmStickerOcr();
+    }
+
+    private Annotations.TextHighlightShape? BuildStickerTextHighlightFromIndices(IReadOnlyList<int> indices, Guid id = default)
+    {
+        var layout = GetStickerOcrLayout();
+        var tb = _annotationPalette?.ToolbarControl;
+        if (layout == null || tb == null || indices.Count == 0) return null;
+        var runs = layout.MergeToRuns(indices, out string text);
+        if (runs.Count == 0) return null;
+        var fc = tb.SelectedBrushColor;
+        var fillColor = System.Drawing.Color.FromArgb(fc.A, fc.R, fc.G, fc.B);
+        float opacity = (float)(Math.Clamp(tb.BrushOpacity, Core.AppSettings.MinHighlighterOpacity, Core.AppSettings.MaxHighlighterOpacity) / 100.0);
+        System.Drawing.Color? textColor = tb.HighlighterTextColorEnabled
+            ? System.Drawing.Color.FromArgb(tb.HighlighterTextColor.A, tb.HighlighterTextColor.R, tb.HighlighterTextColor.G, tb.HighlighterTextColor.B)
+            : null;
+        return new Annotations.TextHighlightShape(runs, text, tb.HighlighterFillEnabled, fillColor, opacity, textColor, tb.HighlighterTipShape, id);
     }
 
     private void CancelStickerEraseInpaint()
@@ -1064,7 +1142,9 @@ public partial class StickerWindow : Window, ScreenCaptureTool.Services.IAnnotat
         _activeAnnotationTool = AnnotationToolButton.ModeOfToolKey(toolKey);
         _annotationPalette?.ToolbarControl.SetActiveTool(_activeAnnotationKey);
         _annotationPointerDip = null;
+        StickerAnnotationLayer?.SetOcrHoverRect(null);
         UpdateAnnotationPointerFootprint();
+        if (_activeAnnotationTool == ToolMode.Brush) UpdateStickerHighlighterOcrStatus();
     }
 
     /// <summary>
@@ -1092,6 +1172,8 @@ public partial class StickerWindow : Window, ScreenCaptureTool.Services.IAnnotat
     {
         InvalidateAnnotationPreview();
         UpdateAnnotationPointerFootprint();
+        if (_isAnnotating && _activeAnnotationTool == ToolMode.Brush)
+            UpdateStickerHighlighterOcrStatus();
     }
 
     private System.Drawing.Bitmap? _bitmap;
@@ -3729,6 +3811,42 @@ _sourcePixelHeight = _bitmap.Height;
                 e.Handled = true;
                 return;
             }
+            if (_activeAnnotationTool == ToolMode.Brush
+                && IsStickerSmartTextHighlighterReady()
+                && ((IAnnotationHost)this).TryGetAnnotationPoint(winPos, out Avalonia.Point thPt))
+            {
+                var layout = GetStickerOcrLayout();
+                int hitWord = layout?.HitTestWord((float)thPt.X, (float)thPt.Y, 6f) ?? -1;
+                if (hitWord >= 0 && layout != null)
+                {
+                    if (e.ClickCount >= 2)
+                    {
+                        var lineIndices = layout.SelectLineAt(hitWord);
+                        var lineShape = BuildStickerTextHighlightFromIndices(lineIndices);
+                        if (lineShape != null && _annotationSession != null)
+                        {
+                            _annotationSession.Document.AddShape(lineShape);
+                            Anno.CommitChange();
+                            ClearAllAnnotationSelections();
+                            SelectAnnotationShape(lineShape.Id);
+                        }
+                        e.Handled = true;
+                        return;
+                    }
+                    _isSelectingTextHighlight = true;
+                    _thAnchorWord = hitWord;
+                    _thLastCurWord = -1;
+                    _thLastPreviewTick = 0;
+                    _thPreviewId = Guid.NewGuid();
+                    _thDownContentPt = new System.Drawing.PointF((float)thPt.X, (float)thPt.Y);
+                    _thDragged = false;
+                    _thIndices = new List<int> { hitWord };
+                    StickerAnnotationLayer?.SetOcrHoverRect(null);
+                    Cursor = TextHighlightIbeamCursor;
+                    e.Handled = true;
+                    return;
+                }
+            }
             var settings = CreateGestureSettings(Anno.ArrowScale);
             if (_annotationController.Begin(winPos, settings))
             {
@@ -3972,6 +4090,33 @@ _sourcePixelHeight = _bitmap.Height;
     private void OnWindowPointerMoved(object? sender, PointerEventArgs e)
     {
         if (HandleCanvasMoved(e)) return;
+        if (_isAnnotating && _activeAnnotationTool == ToolMode.Brush && _isSelectingTextHighlight)
+        {
+            if (((IAnnotationHost)this).TryGetAnnotationPoint(e.GetPosition(this), out Avalonia.Point curPt))
+            {
+                float dx = (float)curPt.X - _thDownContentPt.X;
+                float dy = (float)curPt.Y - _thDownContentPt.Y;
+                if (dx * dx + dy * dy >= 16f) _thDragged = true;
+                var layout = GetStickerOcrLayout();
+                if (_thDragged && layout != null)
+                {
+                    int curWord = layout.HitTestWord((float)curPt.X, (float)curPt.Y, 18f);
+                    if (curWord >= 0 && curWord != _thLastCurWord)
+                    {
+                        long nowTick = Environment.TickCount64;
+                        if (nowTick - _thLastPreviewTick >= 16 || _thLastCurWord < 0)
+                        {
+                            _thLastCurWord = curWord;
+                            _thLastPreviewTick = nowTick;
+                            _thIndices = layout.SelectWordSpan(_thAnchorWord, curWord);
+                            StickerAnnotationLayer?.SetPreviewShape(BuildStickerTextHighlightFromIndices(_thIndices, _thPreviewId));
+                        }
+                    }
+                }
+            }
+            e.Handled = true;
+            return;
+        }
         if (_isAnnotating && (_activeAnnotationTool == ToolMode.Brush
             || IsStickerEraseBrushActive
             || IsStickerBlurBrushActive
@@ -3980,16 +4125,34 @@ _sourcePixelHeight = _bitmap.Height;
             && StickerAnnotationLayer is { IsVisible: true } layer)
         {
             Avalonia.Point point = e.GetPosition(layer);
-            _annotationPointerDip = point.X >= 0 && point.Y >= 0
-                && point.X <= layer.Bounds.Width && point.Y <= layer.Bounds.Height
-                ? point : null;
+            bool insideLayer = point.X >= 0 && point.Y >= 0
+                && point.X <= layer.Bounds.Width && point.Y <= layer.Bounds.Height;
+            int hoveredWord = -1;
+            if (insideLayer && IsStickerSmartTextHighlighterReady()
+                && ((IAnnotationHost)this).TryGetAnnotationPoint(e.GetPosition(this), out Avalonia.Point hoverPt))
+            {
+                var layout = GetStickerOcrLayout();
+                hoveredWord = layout?.HitTestWord((float)hoverPt.X, (float)hoverPt.Y, 6f) ?? -1;
+                if (hoveredWord >= 0 && layout != null && layout.TryGetLineBounds(hoveredWord, out System.Drawing.RectangleF lineBounds))
+                    layer.SetOcrHoverRect(lineBounds);
+                else
+                    layer.SetOcrHoverRect(null);
+            }
+            else
+            {
+                layer.SetOcrHoverRect(null);
+            }
+            _annotationPointerDip = insideLayer && hoveredWord < 0 ? point : null;
             UpdateAnnotationPointerFootprint();
-            if (_annotationPointerDip.HasValue && !ReferenceEquals(Cursor, HiddenAnnotationCursor))
+            if (hoveredWord >= 0)
+                Cursor = TextHighlightIbeamCursor;
+            else if (_annotationPointerDip.HasValue && !ReferenceEquals(Cursor, HiddenAnnotationCursor))
                 Cursor = HiddenAnnotationCursor;
         }
         else if (_annotationPointerDip.HasValue)
         {
             _annotationPointerDip = null;
+            StickerAnnotationLayer?.SetOcrHoverRect(null);
             UpdateAnnotationPointerFootprint();
         }
         // 圆角浮条上的移动（含被它捕获时的拖动）不归窗口：不拖贴图、不拖图元、不换光标。
@@ -4840,6 +5003,28 @@ _sourcePixelHeight = _bitmap.Height;
                     StartStickerEraseInpaintJob(maskRes, ptsCopy, diam, loopPoly, null);
                 }
             }
+            e.Handled = true;
+            return;
+        }
+
+        if (_isAnnotating && _isSelectingTextHighlight)
+        {
+            StickerAnnotationLayer?.ClearPreviewShape();
+            var layout = GetStickerOcrLayout();
+            var finalIndices = _thDragged ? _thIndices : (layout?.SelectTokenAt(_thAnchorWord) ?? new List<int>());
+            var committedTh = BuildStickerTextHighlightFromIndices(finalIndices);
+            if (committedTh != null && _annotationSession != null)
+            {
+                _annotationSession.Document.AddShape(committedTh);
+                Anno.CommitChange();
+                ClearAllAnnotationSelections();
+                SelectAnnotationShape(committedTh.Id);
+            }
+            _isSelectingTextHighlight = false;
+            _thAnchorWord = -1;
+            _thLastCurWord = -1;
+            _thDragged = false;
+            _thIndices.Clear();
             e.Handled = true;
             return;
         }
@@ -8121,6 +8306,8 @@ _sourcePixelHeight = _bitmap.Height;
         if (CounterPillHost.IsEditingNote) return;
 
         // 取色器：配置的修饰键按下即出，显示期间复制／切格式走同一改键目录。
+        if (e.Key is Key.LeftShift or Key.RightShift && _isAnnotating && _annotationController?.IsDrawing == true)
+            _annotationController.SetShiftLock(true);
         // 放在所有快捷键之前：取色器可见时那两枚键的语义是"复制色值/切格式"，不能被别的绑定吃掉。
         if (TryHandleColorPickerKey(e)) return;
 
@@ -8345,6 +8532,8 @@ _sourcePixelHeight = _bitmap.Height;
 
     private void OnWindowKeyUp(object? sender, KeyEventArgs e)
     {
+        if (e.Key is Key.LeftShift or Key.RightShift && _isAnnotating && _annotationController?.IsDrawing == true)
+            _annotationController.SetShiftLock(false);
         if (IsColorPickerSummonKey(e.Key)) RefreshColorPicker();
         if (e.Key == Key.LeftCtrl || e.Key == Key.RightCtrl)
         {
@@ -8993,6 +9182,9 @@ private void OnTranslateClick(object? sender, RoutedEventArgs e)
         {
             DropWordMarksForNewPicture();
             _wordRegions = null;
+            _ocrLines = null;
+            _ocrLayout = null;
+            _ocrLayoutVersion = -1;
             _textContent = null;
         }
         ClearWordOverlay();
@@ -9697,6 +9889,8 @@ private void OnTranslateClick(object? sender, RoutedEventArgs e)
                 {
                     _textContent = BuildTextFromWordRegions(_wordRegions);
                 }
+                if (_isAnnotating && _activeAnnotationTool == ToolMode.Brush)
+                    UpdateStickerHighlighterOcrStatus();
             }
             catch (Exception ex)
             {
