@@ -364,7 +364,7 @@ public partial class TranslateMiniWindow : Window
         _cts = new CancellationTokenSource();
         var ct = _cts.Token;
         string source = _sourceText, sourceLang = _effectiveSourceLang, targetLang = _effectiveTargetLang, engine = _engineName;
-        TxtSource.Text = source;
+        TxtSource.Text = FormatMiniPreviewText(source);
         _streaming = _settings.TranslateStreamEnabled;
         bool streaming = _streaming;
         _streamSpans = streaming
@@ -464,7 +464,7 @@ public partial class TranslateMiniWindow : Window
                                 Dispatcher.UIThread.Post(() =>
                                 {
                                     Interlocked.Exchange(ref uiQueued, 0);
-                                    if (ct.IsCancellationRequested || _closing) return;
+                                    if (ct.IsCancellationRequested || _closing || !_translating) return;
 
                                     _streamCompleted = done;
                                     if (streaming)
@@ -494,7 +494,7 @@ public partial class TranslateMiniWindow : Window
                                                 SkeletonPanel.IsVisible = false;
                                                 TxtTarget.IsVisible = true;
                                             }
-                                            TxtTarget.Text = previewText;
+                                            TxtTarget.Text = FormatMiniPreviewText(previewText);
                                             _targetText = previewText;
                                             TxtFooter.Text = $"翻译中 · {done}/{semUnits.Count}";
                                         }
@@ -659,12 +659,22 @@ public partial class TranslateMiniWindow : Window
         UpdateFooter();
     }
 
+    private static string FormatMiniPreviewText(string? text)
+    {
+        if (string.IsNullOrEmpty(text)) return string.Empty;
+        string normalized = text.Replace("\r\n", "\n").Replace('\r', '\n');
+        var lines = normalized.Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Select(l => l.Trim())
+            .Where(l => l.Length > 0);
+        return string.Join('\n', lines);
+    }
+
     private void ShowResult()
     {
         SkeletonPanel.IsVisible = false;
         ErrorPanel.IsVisible = false;
         TxtTarget.IsVisible = !_streaming;
-        TxtTarget.Text = _targetText;
+        TxtTarget.Text = FormatMiniPreviewText(_targetText);
 
         // 提示窗主路径：结果出来即入库剪贴板，用户不用开窗就能粘贴（设置项可关，以免顶掉原有内容）
         if (AutoCopyToClipboard && !string.IsNullOrEmpty(_targetText))

@@ -82,7 +82,9 @@ public partial class TranslationResultWindow : Window
     private DispatcherTimer? _zoomHudTimer;
     private const string RestoreWindowIconPath = "M5 9h10v10H5V9zm2 2v6h6v-6H7zm2-6h10v10h-2V7H9V5z";
 
-    // 文本与翻译状态（分行与合并各自缓存，避免切换重翻或丢段落）
+    private enum TextViewMode { Reading, Compare, Edit }
+
+    // 文本与翻译状态（一次语义翻译，3 个清晰视角零延迟切换）
     private string _lineSourceText = string.Empty;
     private string _lineTargetText = string.Empty;
     private string _mergedSourceText = string.Empty;
@@ -94,13 +96,10 @@ public partial class TranslationResultWindow : Window
     private bool _mergedSourceEdited;
     private IReadOnlyList<TranslationTextPair> _sentencePairs = Array.Empty<TranslationTextPair>();
     private List<AlignedLine> _alignedLines = new();
-    private readonly List<Border> _biCards = new();
-    private readonly List<TextBlock> _biTargetBlocks = new();
-    private readonly List<Border> _sepSrcRows = new();
-    private readonly List<Border> _sepTgtRows = new();
-    private readonly List<TextBlock> _sepTargetBlocks = new();
-    private readonly List<Border> _mergedParaCards = new();
-    private readonly List<SelectableTextBlock> _mergedParaTargetBlocks = new();
+    private readonly List<Border> _readingBlocks = new();
+    private readonly List<SelectableTextBlock> _readingTargetBlocks = new();
+    private readonly List<Border> _compareRows = new();
+    private readonly List<SelectableTextBlock> _compareTargetBlocks = new();
     private readonly Dictionary<int, List<int>> _paraToUnitIndices = new();
 
     private CancellationTokenSource? _cts;
@@ -112,21 +111,18 @@ public partial class TranslationResultWindow : Window
     private bool HasDistinctMergedText =>
         _overlayBoxes.Count > 0 && _mergedSourceParas.Count > 0 && _mergedSourceParas.Count < _overlayBoxes.Count;
 
+    // 有截图且处于「译文 / 对照」视角时静默常开图文联动（无需额外按钮）
     private bool CanUseLinkage =>
-        _hasImage && (!_isMergedMode || (_isBilingual && !_mergedSourceEdited && _paragraphGroups.Count > 0));
+        _hasImage && !_mergedSourceEdited && (_viewMode == TextViewMode.Reading || _viewMode == TextViewMode.Compare);
 
-    private string ActiveSourceText => _isMergedMode ? _mergedSourceText : _lineSourceText;
-    private string ActiveTargetText => _isMergedMode ? _mergedTargetText : _lineTargetText;
-    private bool _syncingSepScroll;
+    private string ActiveSourceText => _viewMode == TextViewMode.Compare ? _lineSourceText : _mergedSourceText;
+    private string ActiveTargetText => _viewMode == TextViewMode.Compare ? _lineTargetText : _mergedTargetText;
     private bool _syncingMergedScroll;
-    private ScrollViewer? _activeSepScroll;
     private ScrollViewer? _activeMergedScroll;
 
     private int _hoverIndex = -1;
     private int _selectedIndex = -1;
-    private bool _isMergedMode;
-    private bool _isBilingual = true;
-    private bool _isLinkage = true;
+    private TextViewMode _viewMode = TextViewMode.Reading;
 
     // 分隔线拖拽
     private bool _splitterDragging;
@@ -189,6 +185,8 @@ public partial class TranslationResultWindow : Window
         }
 
         win.RebuildAlignedLines();
+        win._viewMode = TextViewMode.Edit;
+        win.SyncViewModeTabs();
         win.ApplyAdaptiveLayoutAndSize();
         win.RebuildViews();
         win.UpdateEmptyState();
@@ -221,20 +219,8 @@ public partial class TranslationResultWindow : Window
         {
             win._units = result.Units.ToList();
             win.SyncViewsFromUnits();
-
-            bool shouldDefaultMerged = win.HasDistinctMergedText
-                && win._overlayBoxes.Count >= 6
-                && win._overlayBoxes.Count >= win._mergedSourceParas.Count * 2
-                && win.ComputeAverageSourceLength() >= 35;
-
-            if (shouldDefaultMerged)
-            {
-                win._isMergedMode = true;
-                win._suppressModeSync = true;
-                win.RadModeMerged.IsChecked = true;
-                win.RadModeLines.IsChecked = false;
-                win._suppressModeSync = false;
-            }
+            win._viewMode = win._hasImage ? TextViewMode.Reading : TextViewMode.Edit;
+            win.SyncViewModeTabs();
 
             win.SetMergedSourceTextQuiet(win._mergedSourceText);
             win.TxtTarget.Text = win._mergedTargetText;
@@ -279,20 +265,8 @@ public partial class TranslationResultWindow : Window
         win.RebuildAlignedLines();
         win.RebuildMergedSourceFromCurrent();
 
-        // 长文章/多行段落自动以「合并」打开（如 Passage 2：28 物理行 → 5 自然段）
-        bool fallbackDefaultMerged = win.HasDistinctMergedText
-            && win._overlayBoxes.Count >= 6
-            && win._overlayBoxes.Count >= win._mergedSourceParas.Count * 2
-            && win.ComputeAverageSourceLength() >= 35;
-
-        if (fallbackDefaultMerged)
-        {
-            win._isMergedMode = true;
-            win._suppressModeSync = true;
-            win.RadModeMerged.IsChecked = true;
-            win.RadModeLines.IsChecked = false;
-            win._suppressModeSync = false;
-        }
+        win._viewMode = win._hasImage ? TextViewMode.Reading : TextViewMode.Edit;
+        win.SyncViewModeTabs();
 
         win.SetMergedSourceTextQuiet(win._mergedSourceText);
         win.TxtTarget.Text = win._mergedTargetText;
@@ -301,11 +275,9 @@ public partial class TranslationResultWindow : Window
         win.RebuildViews();
         win.UpdateEmptyState();
 
-        if (fallbackDefaultMerged || string.IsNullOrEmpty(win.ActiveTargetText))
+        if (string.IsNullOrEmpty(win.ActiveTargetText))
         {
             win._skipAutoPreGenOnOpen = true;
-            if (fallbackDefaultMerged)
-                win.SetStatus("正在合并段落并翻译…");
             _ = win.DoTranslateAsync();
         }
         else
@@ -435,7 +407,6 @@ public partial class TranslationResultWindow : Window
             if (!_skipAutoPreGenOnOpen)
                 StartPreGenerateTranslatedImageIfEligible();
         }
-        UpdateBilingualColumns();
         UpdateStatusHint();
     }
 
@@ -466,8 +437,8 @@ public partial class TranslationResultWindow : Window
         TxtSceneBadge.Text = _hasImage ? "截图翻译" : "文本翻译";
         ImgPane.IsVisible = _hasImage;
         MainSplitter.IsVisible = _hasImage;
-        TglLinkage.IsVisible = _hasImage;
-        HighlightOverlay.LinkageEnabled = CanUseLinkage && _isLinkage;
+        TextPaneHead.IsVisible = _hasImage;
+        HighlightOverlay.LinkageEnabled = CanUseLinkage;
 
         // 扁横条判据去 DPI 化（纯粹按宽高比）；超长竖图按适宽顶部对齐展示
         double aspect = _imgPixelH > 0 ? _imgPixelW / _imgPixelH : 1.0;
@@ -595,12 +566,8 @@ public partial class TranslationResultWindow : Window
     {
         double estTextW = _hasImage && !_imageOnTop ? Width * (1.0 - _splitRatio) : Width;
         double availW = TextContentHost.Bounds.Width > 0 ? TextContentHost.Bounds.Width : estTextW;
-        double avgSrcLen = ComputeAverageSourceLength();
-        bool sepSideBySide = availW >= 460 && (avgSrcLen < 24 || _imageOnTop || !_hasImage);
-        ApplySplitGrid(SeparatedLinesGrid, SepSrcPane, SepLinesDivider, SepTgtPane, sepSideBySide);
-
-        bool mergedSideBySide = availW >= 620 || (_imageOnTop && availW >= 540) || (!_hasImage && availW >= 520);
-        ApplySplitGrid(MergedSeparatedGrid, MergedSrcPane, MergedDivider, MergedTgtPane, mergedSideBySide);
+        bool editSideBySide = availW >= 580 || (_imageOnTop && availW >= 520) || (!_hasImage && availW >= 520);
+        ApplySplitGrid(EditSplitGrid, EditSrcPane, EditDivider, EditTgtPane, editSideBySide);
     }
 
     private static void ApplySplitGrid(Grid grid, Control src, Avalonia.Controls.Shapes.Rectangle divider, Control tgt, bool sideBySide)
@@ -841,89 +808,37 @@ public partial class TranslationResultWindow : Window
 
     private void RebuildViews()
     {
-        _biCards.Clear();
-        _biTargetBlocks.Clear();
-        _sepSrcRows.Clear();
-        _sepTgtRows.Clear();
-        _sepTargetBlocks.Clear();
-        _mergedParaCards.Clear();
-        _mergedParaTargetBlocks.Clear();
-        ClearBilingualRowsHost();
-        _bilingualCols = 0;
-        SepSrcList.Children.Clear();
-        SepTgtList.Children.Clear();
-        MergedBilingualHost.Children.Clear();
+        _readingBlocks.Clear();
+        _readingTargetBlocks.Clear();
+        _compareRows.Clear();
+        _compareTargetBlocks.Clear();
+        ReadingHost.Children.Clear();
+        CompareHost.Children.Clear();
 
-        // ① 分行/逐句 + 双语 开（严格上原文 / 下译文，按内容自适应高度，消除短卡片底部白洞）
-        for (int i = 0; i < _alignedLines.Count; i++)
-        {
-            int idx = i;
-            var line = _alignedLines[i];
-
-            var stack = new StackPanel { Spacing = 3 };
-            var srcTb = new TextBlock
-            {
-                Text = line.Source,
-                FontSize = 11.5,
-                LineHeight = 16,
-                TextWrapping = TextWrapping.Wrap,
-            };
-            srcTb.Bind(TextBlock.ForegroundProperty, this.GetResourceObservable("SctTextMutedBrush"));
-            var tgtTb = new TextBlock
-            {
-                Text = string.IsNullOrEmpty(line.Target) ? "…" : line.Target,
-                FontSize = 13.5,
-                LineHeight = 20,
-                FontWeight = FontWeight.Normal,
-                TextWrapping = TextWrapping.Wrap,
-            };
-            tgtTb.Bind(TextBlock.ForegroundProperty, this.GetResourceObservable("SctTextPrimaryBrush"));
-            stack.Children.Add(srcTb);
-            stack.Children.Add(tgtTb);
-
-            var card = new Border
-            {
-                Classes = { "trCard" },
-                Margin = new Thickness(0),
-                VerticalAlignment = VerticalAlignment.Top,
-                Child = stack,
-                ContextMenu = BuildLineContextMenu(line),
-            };
-            WireLinkedItemEvents(card, idx, line);
-            _biCards.Add(card);
-            _biTargetBlocks.Add(tgtTb);
-        }
-
-        // ② 分行/逐句 + 双语 关（左原文 | 右译文，或长句上/下）
-        for (int i = 0; i < _alignedLines.Count; i++)
-        {
-            int idx = i;
-            var line = _alignedLines[i];
-            var srcRow = BuildSeparatedLineRow(idx, line.Source, isSource: true, line, out _);
-            var tgtRow = BuildSeparatedLineRow(idx, string.IsNullOrEmpty(line.Target) ? "…" : line.Target, isSource: false, line, out var tgtTb);
-            _sepSrcRows.Add(srcRow);
-            _sepTgtRows.Add(tgtRow);
-            _sepTargetBlocks.Add(tgtTb);
-            SepSrcList.Children.Add(srcRow);
-            SepTgtList.Children.Add(tgtRow);
-        }
-
-        // ④ 合并 + 双语 开：按自然段成对阅读卡片（左侧引用竖线 + 舒适行高 + 单段复制 + 整段图文联动）
+        // ① 译文（纯净阅读面，无厚重卡片套壳，悬停自动定位原图）
         var pairs = _units.Count > 0 && !_mergedSourceEdited
             ? _mergedSourceParas.Select((s, idx) => (Source: s, Target: idx < _mergedTargetParas.Count ? _mergedTargetParas[idx] : string.Empty)).ToList()
             : AlignParagraphs(_mergedSourceText, _mergedTargetText);
-        int pTotal = pairs.Count;
-        for (int i = 0; i < pTotal; i++)
+        for (int i = 0; i < pairs.Count; i++)
         {
-            var pCard = BuildMergedParagraphCard(i, pTotal, pairs[i].Source, pairs[i].Target, out var paraTgtTb);
-            _mergedParaCards.Add(pCard);
-            _mergedParaTargetBlocks.Add(paraTgtTb);
-            MergedBilingualHost.Children.Add(pCard);
+            var block = BuildReadingBlock(i, pairs[i].Source, pairs[i].Target, out var tgtTb);
+            _readingBlocks.Add(block);
+            _readingTargetBlocks.Add(tgtTb);
+            ReadingHost.Children.Add(block);
         }
 
-        UpdateBilingualColumns(forceRelayout: true);
+        // ② 对照（紧凑发丝线双语清单，零白洞）
+        for (int i = 0; i < _alignedLines.Count; i++)
+        {
+            var row = BuildCompareRow(i, _alignedLines[i], isLast: i == _alignedLines.Count - 1, out var tgtTb);
+            _compareRows.Add(row);
+            _compareTargetBlocks.Add(tgtTb);
+            CompareHost.Children.Add(row);
+        }
+
         ApplySubPaneOrientations();
         UpdateLabels();
+        UpdateCopyButtonText();
         UpdateVisibleTextView();
         if (_hasImage)
             SyncOverlayBoxesForCurrentImageMode();
@@ -983,79 +898,149 @@ public partial class TranslationResultWindow : Window
 
     private static string[] SplitParagraphs(string? text) => SplitParagraphsSmart(text, preferDoubleNewline: true);
 
-    private Border BuildMergedParagraphCard(int index, int totalCount, string src, string tgt, out SelectableTextBlock tgtTextBlock)
+    private Border BuildReadingBlock(int index, string src, string tgt, out SelectableTextBlock tgtTextBlock)
     {
-        var stack = new StackPanel { Spacing = 8 };
-
-        if (totalCount > 1)
-        {
-            var header = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
-            var label = new TextBlock
-            {
-                Text = $"第 {index + 1} 段",
-                FontSize = 11,
-                FontWeight = FontWeight.Medium,
-                VerticalAlignment = VerticalAlignment.Center,
-            };
-            label.Bind(TextBlock.ForegroundProperty, this.GetResourceObservable("SctTextMutedBrush"));
-            var copyBtn = new Button
-            {
-                Classes = { "trGhost" },
-                Content = "复制本段",
-            };
-            ToolTip.SetTip(copyBtn, "复制这一段的原文与译文");
-            copyBtn.Click += (_, _) =>
-                CopyWithStatus(string.IsNullOrEmpty(tgt) ? src : $"{src}\n{tgt}", $"已复制第 {index + 1} 段双语");
-            Grid.SetColumn(label, 0);
-            Grid.SetColumn(copyBtn, 1);
-            header.Children.Add(label);
-            header.Children.Add(copyBtn);
-            stack.Children.Add(header);
-        }
-
-        if (!string.IsNullOrEmpty(src))
-        {
-            var srcTb = new SelectableTextBlock
-            {
-                Text = src,
-                FontSize = 12.5,
-                LineHeight = 21,
-                TextWrapping = TextWrapping.Wrap,
-            };
-            srcTb.Bind(SelectableTextBlock.ForegroundProperty, this.GetResourceObservable("SctTextMutedBrush"));
-
-            var quoteBar = new Border
-            {
-                BorderThickness = new Thickness(2.5, 0, 0, 0),
-                Padding = new Thickness(10, 2, 0, 2),
-                Child = srcTb,
-            };
-            quoteBar.Bind(Border.BorderBrushProperty, this.GetResourceObservable("SctBorderBrush"));
-            stack.Children.Add(quoteBar);
-        }
-
+        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
         var tgtTb = new SelectableTextBlock
         {
             Text = string.IsNullOrEmpty(tgt) ? "…" : tgt,
             FontSize = 14,
-            LineHeight = 25,
+            LineHeight = 23,
+            FontWeight = FontWeight.Normal,
             TextWrapping = TextWrapping.Wrap,
-            Margin = new Thickness(0, 2, 0, 0),
+            SelectionBrush = this.TryFindResource("SctBadgeBgBrush", out var sb) ? sb as IBrush : null,
         };
         tgtTb.Bind(SelectableTextBlock.ForegroundProperty, this.GetResourceObservable("SctTextPrimaryBrush"));
-        stack.Children.Add(tgtTb);
+        Grid.SetColumn(tgtTb, 0);
+        grid.Children.Add(tgtTb);
         tgtTextBlock = tgtTb;
 
-        var card = new Border
+        var copyBtn = new Button
         {
-            Classes = { "trParaCard" },
-            Child = stack,
+            Classes = { "trGhost", "trBlockCopy" },
+            Content = "复制",
+            VerticalAlignment = VerticalAlignment.Top,
+            Margin = new Thickness(8, 0, 0, 0),
+        };
+        ToolTip.SetTip(copyBtn, "复制本段译文");
+        copyBtn.Click += (_, _) =>
+        {
+            string? liveTgt = index < _readingTargetBlocks.Count ? _readingTargetBlocks[index].Text : tgt;
+            CopyWithStatus(liveTgt, "已复制本段译文");
+        };
+        Grid.SetColumn(copyBtn, 1);
+        grid.Children.Add(copyBtn);
+
+        var menu = new ContextMenu();
+        var miCopyTgt = new MenuItem { Header = "复制本段译文" };
+        miCopyTgt.Click += (_, _) =>
+        {
+            string? liveTgt = index < _readingTargetBlocks.Count ? _readingTargetBlocks[index].Text : tgt;
+            CopyWithStatus(liveTgt, "已复制本段译文");
+        };
+        var miCopySrc = new MenuItem { Header = "复制本段原文" };
+        miCopySrc.Click += (_, _) => CopyWithStatus(src, "已复制本段原文");
+        var miEdit = new MenuItem { Header = "在「编辑原文」中修改" };
+        miEdit.Click += (_, _) => JumpToEditAndSelect(src);
+        menu.Items.Add(miCopyTgt);
+        menu.Items.Add(miCopySrc);
+        menu.Items.Add(new Separator());
+        menu.Items.Add(miEdit);
+
+        var block = new Border
+        {
+            Classes = { "trReadBlock" },
+            Child = grid,
+            ContextMenu = menu,
         };
         if (!_mergedSourceEdited && _hasImage && index < _paragraphGroups.Count && _paragraphGroups[index].BoxIndices.Length > 0)
+            WireLinkedParagraphEvents(block, index);
+        return block;
+    }
+
+    private Border BuildCompareRow(int idx, AlignedLine line, bool isLast, out SelectableTextBlock tgtTextBlock)
+    {
+        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+        var stack = new StackPanel { Spacing = 3 };
+
+        var srcTb = new SelectableTextBlock
         {
-            WireLinkedParagraphEvents(card, index);
-        }
-        return card;
+            Text = line.Source,
+            FontSize = 12,
+            LineHeight = 17,
+            TextWrapping = TextWrapping.Wrap,
+            SelectionBrush = this.TryFindResource("SctBadgeBgBrush", out var sb1) ? sb1 as IBrush : null,
+        };
+        srcTb.Bind(SelectableTextBlock.ForegroundProperty, this.GetResourceObservable("SctTextMutedBrush"));
+        var tgtTb = new SelectableTextBlock
+        {
+            Text = string.IsNullOrEmpty(line.Target) ? "…" : line.Target,
+            FontSize = 13.5,
+            LineHeight = 21,
+            FontWeight = FontWeight.Normal,
+            TextWrapping = TextWrapping.Wrap,
+            SelectionBrush = this.TryFindResource("SctBadgeBgBrush", out var sb2) ? sb2 as IBrush : null,
+        };
+        tgtTb.Bind(SelectableTextBlock.ForegroundProperty, this.GetResourceObservable("SctTextPrimaryBrush"));
+        stack.Children.Add(srcTb);
+        stack.Children.Add(tgtTb);
+        Grid.SetColumn(stack, 0);
+        grid.Children.Add(stack);
+        tgtTextBlock = tgtTb;
+
+        var copyBtn = new Button
+        {
+            Classes = { "trGhost", "trBlockCopy" },
+            Content = "复制",
+            VerticalAlignment = VerticalAlignment.Top,
+            Margin = new Thickness(8, 0, 0, 0),
+        };
+        ToolTip.SetTip(copyBtn, "复制此条译文");
+        copyBtn.Click += (_, _) =>
+        {
+            string? liveTgt = idx < _compareTargetBlocks.Count ? _compareTargetBlocks[idx].Text : line.Target;
+            CopyWithStatus(liveTgt, "已复制该条译文");
+        };
+        Grid.SetColumn(copyBtn, 1);
+        grid.Children.Add(copyBtn);
+
+        var row = new Border
+        {
+            Classes = { "trCompareRow" },
+            BorderThickness = isLast ? new Thickness(0) : new Thickness(0, 0, 0, 1),
+            Child = grid,
+            ContextMenu = BuildLineContextMenu(idx, line),
+        };
+        WireLinkedItemEvents(row, idx);
+        return row;
+    }
+
+    private void JumpToEditAndSelect(string snippet)
+    {
+        _viewMode = TextViewMode.Edit;
+        SyncViewModeTabs();
+        SetMergedSourceTextQuiet(_mergedSourceText);
+        TxtTarget.Text = _mergedTargetText;
+        UpdateLinkageEnabledState();
+        ApplyHighlightClasses();
+        UpdateCopyButtonText();
+        UpdateVisibleTextView();
+        UpdateStatusHint();
+
+        Dispatcher.UIThread.Post(() =>
+        {
+            TxtSource.Focus();
+            if (!string.IsNullOrEmpty(snippet))
+            {
+                int pos = _mergedSourceText.IndexOf(snippet, StringComparison.Ordinal);
+                if (pos >= 0)
+                {
+                    TxtSource.SelectionStart = pos;
+                    TxtSource.SelectionEnd = pos + snippet.Length;
+                    TxtSource.CaretIndex = pos + snippet.Length;
+                }
+            }
+        }, DispatcherPriority.Input);
     }
 
     private void WireLinkedParagraphEvents(Border card, int paraIdx)
@@ -1065,7 +1050,7 @@ public partial class TranslationResultWindow : Window
 
         card.PointerEntered += (_, _) =>
         {
-            if (!_isMergedMode || !_isBilingual || !CanUseLinkage || !_isLinkage) return;
+            if (_viewMode != TextViewMode.Reading || !CanUseLinkage) return;
             _hoverIndex = paraIdx;
             HighlightOverlay.SetHoverIndices(GetActiveBoxIndicesForParagraph(paraIdx));
             ApplyHighlightClasses();
@@ -1093,7 +1078,7 @@ public partial class TranslationResultWindow : Window
             var pos = e.GetPosition(card);
             if (Math.Abs(pos.X - pressPos.X) > 5.0 || Math.Abs(pos.Y - pressPos.Y) > 5.0) return;
             if (e.Source is Button) return;
-            if (!_isMergedMode || !_isBilingual || !CanUseLinkage || !_isLinkage) return;
+            if (_viewMode != TextViewMode.Reading || !CanUseLinkage) return;
             _selectedIndex = _selectedIndex == paraIdx ? -1 : paraIdx;
             var boxes = _selectedIndex >= 0 ? GetActiveBoxIndicesForParagraph(paraIdx) : null;
             HighlightOverlay.SetSelectedIndices(boxes);
@@ -1102,67 +1087,44 @@ public partial class TranslationResultWindow : Window
         }, RoutingStrategies.Bubble, true);
     }
 
-    private Border BuildSeparatedLineRow(int idx, string text, bool isSource, AlignedLine line, out TextBlock bodyTextBlock)
-    {
-        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("18,*") };
-        var num = new TextBlock
-        {
-            Text = (idx + 1).ToString(),
-            FontSize = 10.5,
-            VerticalAlignment = VerticalAlignment.Top,
-            Margin = new Thickness(0, 2, 0, 0),
-        };
-        num.Bind(TextBlock.ForegroundProperty, this.GetResourceObservable("SctTextMutedBrush"));
-        var body = new TextBlock
-        {
-            Text = text,
-            FontSize = 12.5,
-            LineHeight = 19,
-            TextWrapping = TextWrapping.Wrap,
-        };
-        body.Bind(TextBlock.ForegroundProperty,
-            this.GetResourceObservable(isSource ? "SctTextSecondaryBrush" : "SctTextPrimaryBrush"));
-        Grid.SetColumn(num, 0);
-        Grid.SetColumn(body, 1);
-        grid.Children.Add(num);
-        grid.Children.Add(body);
-        bodyTextBlock = body;
-
-        var row = new Border
-        {
-            Classes = { "trLineRow" },
-            Child = grid,
-            ContextMenu = BuildLineContextMenu(line),
-        };
-        WireLinkedItemEvents(row, idx, line);
-        return row;
-    }
-
-    private ContextMenu BuildLineContextMenu(AlignedLine line)
+    private ContextMenu BuildLineContextMenu(int idx, AlignedLine line)
     {
         var menu = new ContextMenu();
         var copyTgt = new MenuItem { Header = "复制译文" };
-        copyTgt.Click += (_, _) => CopyWithStatus(line.Target, "已复制该行译文");
+        copyTgt.Click += (_, _) =>
+        {
+            string? liveTgt = idx < _compareTargetBlocks.Count ? _compareTargetBlocks[idx].Text : line.Target;
+            CopyWithStatus(liveTgt, "已复制该条译文");
+        };
         var copySrc = new MenuItem { Header = "复制原文" };
-        copySrc.Click += (_, _) => CopyWithStatus(line.Source, "已复制该行原文");
+        copySrc.Click += (_, _) => CopyWithStatus(line.Source, "已复制该条原文");
         var copyBoth = new MenuItem { Header = "复制双语" };
-        copyBoth.Click += (_, _) => CopyWithStatus($"{line.Source}\n{line.Target}", "已复制该组双语");
+        copyBoth.Click += (_, _) =>
+        {
+            string? liveTgt = idx < _compareTargetBlocks.Count ? _compareTargetBlocks[idx].Text : line.Target;
+            CopyWithStatus($"{line.Source}\n{liveTgt}", "已复制该组双语");
+        };
+        var editItem = new MenuItem { Header = "在「编辑原文」中修改" };
+        editItem.Click += (_, _) => JumpToEditAndSelect(line.Source);
         menu.Items.Add(copyTgt);
         menu.Items.Add(copySrc);
         menu.Items.Add(copyBoth);
+        menu.Items.Add(new Separator());
+        menu.Items.Add(editItem);
         return menu;
     }
 
-    private void WireLinkedItemEvents(Border item, int lineIdx, AlignedLine line)
+    private void WireLinkedItemEvents(Border item, int lineIdx)
     {
+        bool pressCandidate = false;
+        AvaloniaPoint pressPos = default;
+
         item.PointerEntered += (_, _) =>
         {
+            if (_viewMode != TextViewMode.Compare || !CanUseLinkage) return;
             _hoverIndex = lineIdx;
-            if (CanUseLinkage && _isLinkage && !_isMergedMode)
-            {
-                var boxes = GetActiveBoxIndicesForUnit(lineIdx);
-                HighlightOverlay.SetHoverIndices(boxes.Length > 0 ? boxes : null);
-            }
+            var boxes = GetActiveBoxIndicesForUnit(lineIdx);
+            HighlightOverlay.SetHoverIndices(boxes.Length > 0 ? boxes : null);
             ApplyHighlightClasses();
         };
         item.PointerExited += (_, _) =>
@@ -1174,25 +1136,34 @@ public partial class TranslationResultWindow : Window
                 ApplyHighlightClasses();
             }
         };
-        item.PointerPressed += (_, e) =>
+        item.AddHandler(PointerPressedEvent, (_, e) =>
         {
             if (!e.GetCurrentPoint(item).Properties.IsLeftButtonPressed) return;
+            if (e.Source is Button) return;
+            pressCandidate = true;
+            pressPos = e.GetPosition(item);
+        }, RoutingStrategies.Bubble, true);
+        item.AddHandler(PointerReleasedEvent, (_, e) =>
+        {
+            if (!pressCandidate) return;
+            pressCandidate = false;
+            var pos = e.GetPosition(item);
+            if (Math.Abs(pos.X - pressPos.X) > 5.0 || Math.Abs(pos.Y - pressPos.Y) > 5.0) return;
+            if (e.Source is Button) return;
+            if (_viewMode != TextViewMode.Compare || !CanUseLinkage) return;
             _selectedIndex = _selectedIndex == lineIdx ? -1 : lineIdx;
-            if (CanUseLinkage && _isLinkage && !_isMergedMode)
+            var boxes = _selectedIndex >= 0 ? GetActiveBoxIndicesForUnit(lineIdx) : Array.Empty<int>();
+            if (boxes.Length > 0)
             {
-                var boxes = _selectedIndex >= 0 ? GetActiveBoxIndicesForUnit(lineIdx) : Array.Empty<int>();
-                if (boxes.Length > 0)
-                {
-                    HighlightOverlay.SetSelectedIndices(boxes);
-                    ScrollImageToBoxes(boxes);
-                }
-                else
-                {
-                    HighlightOverlay.SetSelectedIndices(null);
-                }
+                HighlightOverlay.SetSelectedIndices(boxes);
+                ScrollImageToBoxes(boxes);
+            }
+            else
+            {
+                HighlightOverlay.SetSelectedIndices(null);
             }
             ApplyHighlightClasses();
-        };
+        }, RoutingStrategies.Bubble, true);
     }
 
     private IReadOnlyList<OcrResultBox> GetActiveOverlayBoxes()
@@ -1318,21 +1289,22 @@ public partial class TranslationResultWindow : Window
 
     private void SyncOverlayBoxesForCurrentImageMode()
     {
-        HighlightOverlay.MergeMultiBoxAsGroupFrame = _isMergedMode;
+        bool groupAsParagraph = _viewMode == TextViewMode.Reading;
+        HighlightOverlay.MergeMultiBoxAsGroupFrame = groupAsParagraph;
         var activeBoxes = GetActiveOverlayBoxes();
         HighlightOverlay.SetBoxes(activeBoxes.Count > 0 ? activeBoxes : null);
         HighlightOverlay.Scale = _imgScale;
-        HighlightOverlay.LinkageEnabled = CanUseLinkage && _isLinkage;
+        HighlightOverlay.LinkageEnabled = CanUseLinkage;
         HighlightOverlay.IsVisible = true;
 
         if (_selectedIndex >= 0)
         {
-            var sel = _isMergedMode ? GetActiveBoxIndicesForParagraph(_selectedIndex) : GetActiveBoxIndicesForUnit(_selectedIndex);
+            var sel = groupAsParagraph ? GetActiveBoxIndicesForParagraph(_selectedIndex) : GetActiveBoxIndicesForUnit(_selectedIndex);
             HighlightOverlay.SetSelectedIndices(sel.Length > 0 ? sel : null);
         }
         if (_hoverIndex >= 0)
         {
-            var hov = _isMergedMode ? GetActiveBoxIndicesForParagraph(_hoverIndex) : GetActiveBoxIndicesForUnit(_hoverIndex);
+            var hov = groupAsParagraph ? GetActiveBoxIndicesForParagraph(_hoverIndex) : GetActiveBoxIndicesForUnit(_hoverIndex);
             HighlightOverlay.SetHoverIndices(hov.Length > 0 ? hov : null);
         }
     }
@@ -1382,34 +1354,24 @@ public partial class TranslationResultWindow : Window
 
     private void ApplyHighlightClasses()
     {
-        bool lineHighlight = !_isMergedMode;
-        bool paraHighlight = _isMergedMode && _isBilingual;
-        for (int i = 0; i < _biCards.Count; i++)
+        bool paraHighlight = _viewMode == TextViewMode.Reading && CanUseLinkage;
+        bool lineHighlight = _viewMode == TextViewMode.Compare && CanUseLinkage;
+        for (int i = 0; i < _readingBlocks.Count; i++)
         {
-            _biCards[i].Classes.Set("linked", lineHighlight && i == _hoverIndex);
-            _biCards[i].Classes.Set("selected", lineHighlight && i == _selectedIndex);
+            _readingBlocks[i].Classes.Set("linked", paraHighlight && i == _hoverIndex);
+            _readingBlocks[i].Classes.Set("selected", paraHighlight && i == _selectedIndex);
         }
-        for (int i = 0; i < _sepSrcRows.Count; i++)
+        for (int i = 0; i < _compareRows.Count; i++)
         {
-            _sepSrcRows[i].Classes.Set("linked", lineHighlight && i == _hoverIndex);
-            _sepSrcRows[i].Classes.Set("selected", lineHighlight && i == _selectedIndex);
-        }
-        for (int i = 0; i < _sepTgtRows.Count; i++)
-        {
-            _sepTgtRows[i].Classes.Set("linked", lineHighlight && i == _hoverIndex);
-            _sepTgtRows[i].Classes.Set("selected", lineHighlight && i == _selectedIndex);
-        }
-        for (int i = 0; i < _mergedParaCards.Count; i++)
-        {
-            _mergedParaCards[i].Classes.Set("linked", paraHighlight && i == _hoverIndex);
-            _mergedParaCards[i].Classes.Set("selected", paraHighlight && i == _selectedIndex);
+            _compareRows[i].Classes.Set("linked", lineHighlight && i == _hoverIndex);
+            _compareRows[i].Classes.Set("selected", lineHighlight && i == _selectedIndex);
         }
     }
 
     private void OnOverlayBoxHoverChanged(int boxIdx)
     {
-        if (!CanUseLinkage || !_isLinkage) return;
-        if (_isMergedMode && _isBilingual)
+        if (!CanUseLinkage) return;
+        if (_viewMode == TextViewMode.Reading)
         {
             int pIdx = FindParagraphIndexByActiveBox(boxIdx);
             _hoverIndex = pIdx;
@@ -1417,15 +1379,18 @@ public partial class TranslationResultWindow : Window
             ApplyHighlightClasses();
             return;
         }
-        _hoverIndex = FindUnitIndexByActiveBox(boxIdx);
-        HighlightOverlay.SetHoverIndices(_hoverIndex >= 0 ? GetActiveBoxIndicesForUnit(_hoverIndex) : null);
-        ApplyHighlightClasses();
+        if (_viewMode == TextViewMode.Compare)
+        {
+            _hoverIndex = FindUnitIndexByActiveBox(boxIdx);
+            HighlightOverlay.SetHoverIndices(_hoverIndex >= 0 ? GetActiveBoxIndicesForUnit(_hoverIndex) : null);
+            ApplyHighlightClasses();
+        }
     }
 
     private void OnOverlayBoxClicked(int boxIdx)
     {
-        if (!CanUseLinkage || !_isLinkage) return;
-        if (_isMergedMode && _isBilingual)
+        if (!CanUseLinkage) return;
+        if (_viewMode == TextViewMode.Reading)
         {
             int pIdx = FindParagraphIndexByActiveBox(boxIdx);
             if (pIdx < 0) return;
@@ -1435,12 +1400,15 @@ public partial class TranslationResultWindow : Window
             ScrollLineIntoView(pIdx);
             return;
         }
-        int lineIdx = FindUnitIndexByActiveBox(boxIdx);
-        if (lineIdx < 0) return;
-        _selectedIndex = lineIdx;
-        HighlightOverlay.SetSelectedIndices(GetActiveBoxIndicesForUnit(lineIdx));
-        ApplyHighlightClasses();
-        ScrollLineIntoView(lineIdx);
+        if (_viewMode == TextViewMode.Compare)
+        {
+            int lineIdx = FindUnitIndexByActiveBox(boxIdx);
+            if (lineIdx < 0) return;
+            _selectedIndex = lineIdx;
+            HighlightOverlay.SetSelectedIndices(GetActiveBoxIndicesForUnit(lineIdx));
+            ApplyHighlightClasses();
+            ScrollLineIntoView(lineIdx);
+        }
     }
 
     private int FindParagraphIndexByActiveBox(int boxIdx)
@@ -1467,92 +1435,14 @@ public partial class TranslationResultWindow : Window
 
     private void ScrollLineIntoView(int lineIdx)
     {
-        if (_isMergedMode && _isBilingual && lineIdx >= 0 && lineIdx < _mergedParaCards.Count)
-            _mergedParaCards[lineIdx].BringIntoView();
-        else if (!_isMergedMode && _isBilingual && lineIdx >= 0 && lineIdx < _biCards.Count)
-            _biCards[lineIdx].BringIntoView();
-        else if (!_isMergedMode && !_isBilingual && lineIdx >= 0 && lineIdx < _sepTgtRows.Count)
-        {
-            _sepSrcRows[lineIdx].BringIntoView();
-            _sepTgtRows[lineIdx].BringIntoView();
-        }
-    }
-
-    private int _bilingualCols;
-
-    private void ClearBilingualRowsHost()
-    {
-        for (int i = 0; i < BilingualRowsHost.Children.Count; i++)
-        {
-            if (BilingualRowsHost.Children[i] is Grid rowGrid)
-                rowGrid.Children.Clear();
-        }
-        BilingualRowsHost.Children.Clear();
-    }
-
-    private void UpdateBilingualColumns(bool forceRelayout = false)
-    {
-        int cols = 1;
-        if (_alignedLines.Count > 0)
-        {
-            double avgLen = ComputeAverageSourceLength();
-            int maxLen = _alignedLines.Max(l => l.Source.Length);
-            // 仅当全部条目都较短时才启用多列，避免长短混排海报把长段落挤进窄列
-            if (avgLen < 20 && maxLen < 36)
-            {
-                double availW = TextContentHost.Bounds.Width > 0 ? TextContentHost.Bounds.Width - 26 : 480;
-                cols = Math.Clamp((int)(availW / 200.0), 1, 4);
-            }
-        }
-        BilingualRowsHost.MaxWidth = cols > 1 ? double.PositiveInfinity : 920;
-
-        if (!forceRelayout && cols == _bilingualCols)
-            return;
-
-        _bilingualCols = cols;
-        ClearBilingualRowsHost();
-
-        if (_biCards.Count == 0)
-            return;
-
-        if (cols == 1)
-        {
-            for (int i = 0; i < _biCards.Count; i++)
-            {
-                var card = _biCards[i];
-                card.Margin = new Thickness(0);
-                card.VerticalAlignment = VerticalAlignment.Top;
-                BilingualRowsHost.Children.Add(card);
-            }
-            return;
-        }
-
-        for (int i = 0; i < _biCards.Count; i += cols)
-        {
-            var colDefs = new ColumnDefinitions();
-            for (int c = 0; c < cols; c++)
-                colDefs.Add(new ColumnDefinition(1, GridUnitType.Star));
-            var rowGrid = new Grid
-            {
-                ColumnDefinitions = colDefs,
-                VerticalAlignment = VerticalAlignment.Top,
-            };
-            int rowCount = Math.Min(cols, _biCards.Count - i);
-            for (int c = 0; c < rowCount; c++)
-            {
-                var card = _biCards[i + c];
-                card.Margin = c < cols - 1 ? new Thickness(0, 0, 6, 0) : new Thickness(0);
-                card.VerticalAlignment = VerticalAlignment.Stretch;
-                Grid.SetColumn(card, c);
-                rowGrid.Children.Add(card);
-            }
-            BilingualRowsHost.Children.Add(rowGrid);
-        }
+        if (_viewMode == TextViewMode.Reading && lineIdx >= 0 && lineIdx < _readingBlocks.Count)
+            _readingBlocks[lineIdx].BringIntoView();
+        else if (_viewMode == TextViewMode.Compare && lineIdx >= 0 && lineIdx < _compareRows.Count)
+            _compareRows[lineIdx].BringIntoView();
     }
 
     private void OnTextContentHostSizeChanged(object? sender, SizeChangedEventArgs e)
     {
-        UpdateBilingualColumns(forceRelayout: true);
         ApplySubPaneOrientations();
     }
 
@@ -1560,14 +1450,13 @@ public partial class TranslationResultWindow : Window
     {
         string activeSrc = ActiveSourceText;
         bool empty = string.IsNullOrWhiteSpace(activeSrc);
-        bool showSkeleton = _loading && !empty && !HasAnyVisibleTranslation();
+        bool showSkeleton = _loading && !empty && !HasAnyVisibleTranslation() && _viewMode != TextViewMode.Edit;
 
-        EmptyPanel.IsVisible = empty;
+        EmptyPanel.IsVisible = empty && _viewMode != TextViewMode.Edit;
         SkeletonPanel.IsVisible = showSkeleton;
-        BilingualScroll.IsVisible = !empty && !showSkeleton && !_isMergedMode && _isBilingual;
-        SeparatedLinesGrid.IsVisible = !empty && !showSkeleton && !_isMergedMode && !_isBilingual;
-        MergedSeparatedGrid.IsVisible = !empty && !showSkeleton && _isMergedMode && !_isBilingual;
-        MergedBilingualScroll.IsVisible = !empty && !showSkeleton && _isMergedMode && _isBilingual;
+        ReadingScroll.IsVisible = !empty && !showSkeleton && _viewMode == TextViewMode.Reading;
+        CompareScroll.IsVisible = !empty && !showSkeleton && _viewMode == TextViewMode.Compare;
+        EditSplitGrid.IsVisible = _viewMode == TextViewMode.Edit;
 
         BtnReTranslate.IsEnabled = !empty && !_loading && activeSrc.Length <= MaxInputChars;
     }
@@ -1583,9 +1472,8 @@ public partial class TranslationResultWindow : Window
     private void UpdateLinkageEnabledState()
     {
         bool canLink = CanUseLinkage;
-        TglLinkage.IsEnabled = canLink;
-        HighlightOverlay.LinkageEnabled = canLink && _isLinkage;
-        if (!HighlightOverlay.LinkageEnabled)
+        HighlightOverlay.LinkageEnabled = canLink;
+        if (!canLink)
         {
             HighlightOverlay.SetHoverIndices(null);
             HighlightOverlay.SetSelectedIndices(null);
@@ -2090,96 +1978,72 @@ public partial class TranslationResultWindow : Window
         }
     }
 
-    // ── 文本栏头开关事件 ──────────────────────────────────────
+    // ── 文本栏头视角切换（译文 / 对照 / 编辑原文） ─────────────────────────
 
-    private void OnTextModeChanged(object? sender, RoutedEventArgs e)
+    private void SyncViewModeTabs()
     {
-        if (_suppressModeSync || RadModeLines == null || RadModeMerged == null) return;
-        bool wantMerged = RadModeMerged.IsChecked == true;
-        if (wantMerged == _isMergedMode) return;
-        _isMergedMode = wantMerged;
+        _suppressModeSync = true;
+        try
+        {
+            if (RadViewReading != null) RadViewReading.IsChecked = _viewMode == TextViewMode.Reading;
+            if (RadViewCompare != null) RadViewCompare.IsChecked = _viewMode == TextViewMode.Compare;
+            if (RadViewEdit != null) RadViewEdit.IsChecked = _viewMode == TextViewMode.Edit;
+        }
+        finally
+        {
+            _suppressModeSync = false;
+        }
+    }
+
+    private void OnViewModeChanged(object? sender, RoutedEventArgs e)
+    {
+        if (_suppressModeSync || RadViewReading == null || RadViewCompare == null || RadViewEdit == null) return;
+        TextViewMode next = RadViewEdit.IsChecked == true
+            ? TextViewMode.Edit
+            : RadViewCompare.IsChecked == true
+                ? TextViewMode.Compare
+                : TextViewMode.Reading;
+        if (next == _viewMode) return;
+
+        _viewMode = next;
         _hoverIndex = -1;
         _selectedIndex = -1;
         HighlightOverlay.SetHoverIndices(null);
         HighlightOverlay.SetSelectedIndices(null);
 
-        if (_isMergedMode)
+        if (_viewMode == TextViewMode.Edit)
         {
             SetMergedSourceTextQuiet(_mergedSourceText);
             TxtTarget.Text = _mergedTargetText;
-            // 有语义单元缓存时 0ms 瞬切，绝不重翻！
-            if (_units.Count == 0 && HasDistinctMergedText && string.IsNullOrEmpty(_mergedTargetText) && !string.IsNullOrWhiteSpace(_mergedSourceText))
-            {
-                SetStatus("正在合并段落并翻译…");
-                _ = DoTranslateAsync();
-            }
-        }
-        else if (_units.Count == 0 && string.IsNullOrEmpty(_lineTargetText) && !string.IsNullOrWhiteSpace(_lineSourceText))
-        {
-            _ = DoTranslateAsync();
         }
 
         UpdateLinkageEnabledState();
         SyncOverlayBoxesForCurrentImageMode();
         ApplyHighlightClasses();
+        UpdateCopyButtonText();
         UpdateLabels();
         UpdateVisibleTextView();
-        UpdateStatusHint();
-    }
-
-    private void OnBilingualChanged(object? sender, RoutedEventArgs e)
-    {
-        if (TglBilingual == null) return;
-        _isBilingual = TglBilingual.IsChecked == true;
-        _hoverIndex = -1;
-        _selectedIndex = -1;
-        HighlightOverlay.SetHoverIndices(null);
-        HighlightOverlay.SetSelectedIndices(null);
-        UpdateLinkageEnabledState();
-        ApplyHighlightClasses();
-        UpdateCopyButtonText();
-        UpdateVisibleTextView();
-        UpdateStatusHint();
-    }
-
-    private void OnLinkageChanged(object? sender, RoutedEventArgs e)
-    {
-        if (TglLinkage == null) return;
-        _isLinkage = TglLinkage.IsChecked == true;
-        UpdateLinkageEnabledState();
-        if (!_isLinkage)
-        {
-            _hoverIndex = -1;
-            _selectedIndex = -1;
-            ApplyHighlightClasses();
-        }
         UpdateStatusHint();
     }
 
     private void UpdateCopyButtonText()
     {
         if (BtnCopy != null)
-            BtnCopy.Content = _isBilingual ? "复制双语" : "复制译文";
+        {
+            BtnCopy.Content = _viewMode == TextViewMode.Compare ? "复制双语" : "复制译文";
+            ToolTip.SetTip(BtnCopy, _viewMode == TextViewMode.Compare ? "复制双语对照内容（Ctrl+Shift+C）" : "复制全部译文（Ctrl+Shift+C）");
+        }
+        if (BtnCopyAux != null)
+        {
+            BtnCopyAux.Content = _viewMode == TextViewMode.Compare ? "复制译文" : "复制原文";
+            ToolTip.SetTip(BtnCopyAux, _viewMode == TextViewMode.Compare ? "复制全部译文" : "复制全部原文");
+        }
     }
 
     // ── 同步滚动 ──────────────────────────────────────────────
 
-    private void OnSepSrcEntered(object? sender, PointerEventArgs e) => _activeSepScroll = SepSrcScroll;
-    private void OnSepTgtEntered(object? sender, PointerEventArgs e) => _activeSepScroll = SepTgtScroll;
     private void OnMergedSrcEntered(object? sender, PointerEventArgs e) => _activeMergedScroll = SrcScroll;
     private void OnMergedTgtEntered(object? sender, PointerEventArgs e) => _activeMergedScroll = TgtScroll;
-
-    private void OnSepSrcScrollChanged(object? sender, ScrollChangedEventArgs e)
-    {
-        if (_syncingSepScroll || (_activeSepScroll != null && _activeSepScroll != SepSrcScroll)) return;
-        SyncScroll(SepSrcScroll, SepTgtScroll, ref _syncingSepScroll);
-    }
-
-    private void OnSepTgtScrollChanged(object? sender, ScrollChangedEventArgs e)
-    {
-        if (_syncingSepScroll || (_activeSepScroll != null && _activeSepScroll != SepTgtScroll)) return;
-        SyncScroll(SepTgtScroll, SepSrcScroll, ref _syncingSepScroll);
-    }
 
     private void OnMergedSrcScrollChanged(object? sender, ScrollChangedEventArgs e)
     {
@@ -2241,8 +2105,6 @@ public partial class TranslationResultWindow : Window
         TxtTargetLab.Text = mergedTgtLen > 0
             ? (paraCount > 1 ? $"译文 · {targetLang} · {paraCount} 段 / {mergedTgtLen} 字" : $"译文 · {targetLang} · {mergedTgtLen} 字")
             : $"译文 · {targetLang}";
-        TxtSepSrcLab.Text = _alignedLines.Count > 0 ? $"原文 · {sourceLang} · {_alignedLines.Count} 行" : $"原文 · {sourceLang}";
-        TxtSepTgtLab.Text = _alignedLines.Count > 0 ? $"译文 · {targetLang} · {_alignedLines.Count} 行" : $"译文 · {targetLang}";
     }
 
     private static int IndexOfLanguage(ComboBox combo, string code)
@@ -2284,7 +2146,7 @@ public partial class TranslationResultWindow : Window
 
     private void ClearInactiveTranslationCache()
     {
-        if (_isMergedMode)
+        if (_viewMode != TextViewMode.Compare)
         {
             _lineTargetText = string.Empty;
             _sentencePairs = Array.Empty<TranslationTextPair>();
@@ -2312,7 +2174,7 @@ public partial class TranslationResultWindow : Window
         InvalidateTranslatedImageCache();
         SyncLanguageCombos();
 
-        if (_isMergedMode)
+        if (_viewMode != TextViewMode.Compare)
         {
             string oldSrc = _mergedSourceText;
             _mergedSourceText = _mergedTargetText;
@@ -2371,10 +2233,8 @@ public partial class TranslationResultWindow : Window
         _units[unitIdx] = _units[unitIdx] with { Target = targetText };
         string display = string.IsNullOrEmpty(targetText) ? "…" : targetText;
 
-        if (unitIdx < _biTargetBlocks.Count)
-            _biTargetBlocks[unitIdx].Text = display;
-        if (unitIdx < _sepTargetBlocks.Count)
-            _sepTargetBlocks[unitIdx].Text = display;
+        if (unitIdx < _compareTargetBlocks.Count)
+            _compareTargetBlocks[unitIdx].Text = display;
         if (unitIdx < _alignedLines.Count)
             _alignedLines[unitIdx] = _alignedLines[unitIdx] with { Target = targetText };
 
@@ -2391,15 +2251,14 @@ public partial class TranslationResultWindow : Window
                 sb.Append(t.Trim());
             }
             string mergedPara = sb.ToString();
-            // 段落索引在 _paraToUnitIndices 按插入序与 _mergedParaTargetBlocks 一一对应
             int visualParaIdx = 0;
             foreach (var key in _paraToUnitIndices.Keys)
             {
                 if (key == pIdx) break;
                 visualParaIdx++;
             }
-            if (visualParaIdx < _mergedParaTargetBlocks.Count)
-                _mergedParaTargetBlocks[visualParaIdx].Text = string.IsNullOrEmpty(mergedPara) ? "…" : mergedPara;
+            if (visualParaIdx < _readingTargetBlocks.Count)
+                _readingTargetBlocks[visualParaIdx].Text = string.IsNullOrEmpty(mergedPara) ? "…" : mergedPara;
             if (visualParaIdx < _mergedTargetParas.Count)
                 _mergedTargetParas[visualParaIdx] = mergedPara;
         }
@@ -2410,7 +2269,7 @@ public partial class TranslationResultWindow : Window
 
     internal async Task TranslateAsync(TranslationService translator)
     {
-        bool forMerged = _isMergedMode;
+        bool forMerged = _viewMode != TextViewMode.Compare;
         string text = ActiveSourceText;
         if (string.IsNullOrWhiteSpace(text))
         {
@@ -2503,7 +2362,7 @@ public partial class TranslationResultWindow : Window
                                 Dispatcher.UIThread.Post(() =>
                                 {
                                     Interlocked.Exchange(ref sseQueued, 0);
-                                    if (ct.IsCancellationRequested || _mergedSourceEdited) return;
+                                    if (ct.IsCancellationRequested || _mergedSourceEdited || !_loading) return;
                                     string cur = sseBuf.ToString();
                                     UpdateUnitTranslationInPlace(0, cur);
                                     TxtTarget.Text = cur;
@@ -2577,7 +2436,7 @@ public partial class TranslationResultWindow : Window
                     int done = alreadyDone + Interlocked.Increment(ref doneNew);
                     Dispatcher.UIThread.Post(() =>
                     {
-                        if (ct.IsCancellationRequested || _mergedSourceEdited) return;
+                        if (ct.IsCancellationRequested || _mergedSourceEdited || !_loading) return;
                         if (SkeletonPanel.IsVisible)
                         {
                             SkeletonPanel.IsVisible = false;
@@ -2686,11 +2545,13 @@ public partial class TranslationResultWindow : Window
     private void UpdateStatusHint()
     {
         if (!_hasImage)
-            TxtHint.Text = _isMergedMode ? "Ctrl+Enter 翻译" : "纯文本紧凑视图";
+            TxtHint.Text = "Ctrl+Enter 翻译";
+        else if (_viewMode == TextViewMode.Edit)
+            TxtHint.Text = "修改原文后按 Ctrl+Enter 翻译";
         else if (_isTallImage)
             TxtHint.Text = "滚轮浏览 · Ctrl+滚轮缩放 · 双击适应";
         else
-            TxtHint.Text = "滚轮缩放 · 拖拽平移 · 双击适应";
+            TxtHint.Text = "滚轮缩放 · 拖拽平移 · 悬停文本自动定位";
     }
 
     private void SetMergedSourceTextQuiet(string text)
@@ -2730,26 +2591,29 @@ public partial class TranslationResultWindow : Window
 
     private void OnCopyClick(object? sender, RoutedEventArgs e)
     {
-        if (_isMergedMode && !_isBilingual && !string.IsNullOrEmpty(TxtTarget.SelectedText))
+        if (_viewMode == TextViewMode.Edit && !string.IsNullOrEmpty(TxtTarget.SelectedText))
         {
             CopyWithStatus(TxtTarget.SelectedText, "已复制选中译文");
             return;
         }
-        if (_isBilingual)
+        if (_viewMode == TextViewMode.Compare)
         {
-            string combined = _isMergedMode
-                ? string.Join("\n\n", AlignParagraphs(_mergedSourceText, _mergedTargetText).Select(p => $"{p.Source}\n{p.Target}"))
-                : string.Join("\n\n", _alignedLines.Select(l => $"{l.Source}\n{l.Target}"));
+            string combined = string.Join("\n\n", _alignedLines.Select(l => $"{l.Source}\n{l.Target}"));
             CopyWithStatus(combined, "双语内容已复制到剪贴板");
         }
         else
         {
-            CopyWithStatus(ActiveTargetText, "译文已复制到剪贴板");
+            CopyWithStatus(_mergedTargetText, "译文已复制到剪贴板");
         }
     }
 
-    private void OnCopySourceClick(object? sender, RoutedEventArgs e) =>
-        CopyWithStatus(ActiveSourceText, "原文已复制到剪贴板");
+    private void OnCopyAuxClick(object? sender, RoutedEventArgs e)
+    {
+        if (_viewMode == TextViewMode.Compare)
+            CopyWithStatus(_mergedTargetText, "译文已复制到剪贴板");
+        else
+            CopyWithStatus(_mergedSourceText, "原文已复制到剪贴板");
+    }
 
     private void CopyWithStatus(string? text, string message)
     {
