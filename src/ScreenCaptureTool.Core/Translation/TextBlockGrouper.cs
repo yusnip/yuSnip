@@ -1085,6 +1085,7 @@ public static class TextBlockGrouper
         string cleaned = LeadingIconGlyphRegex.Replace(text, "");
         cleaned = DigitOConfusionRegex.Replace(cleaned, "0");
         cleaned = StuckWordAfterNumberRegex.Replace(cleaned, " ");
+        cleaned = OcrNaturalFlow.NormalizeMisreadClosingQuote(cleaned);
         return cleaned;
     }
 

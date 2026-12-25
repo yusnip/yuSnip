@@ -250,7 +250,10 @@ public static class OcrWordSplitter
         if (gaps.Count < 3) return;
         gaps.Sort();
         int medGap = gaps[gaps.Count / 2];
-        int threshold = Math.Max(3, (int)Math.Ceiling(Math.Max(1, medGap) * 2.6));
+        bool hasSpaces = text.IndexOf(' ') >= 0;
+        int threshold = hasSpaces
+            ? Math.Max(5, (int)Math.Ceiling(Math.Max(1, medGap) * 3.2))
+            : Math.Max(4, (int)Math.Ceiling(Math.Max(1, medGap) * 3.0));
 
         List<int>? insertAt = null;
         for (int i = 0; i < text.Length - 1; i++)
@@ -258,8 +261,19 @@ public static class OcrWordSplitter
             if (!IsAsciiOrExtendedLatinLetter(text[i]) || !IsAsciiOrExtendedLatinLetter(text[i + 1]))
                 continue;
             int g = runs[i + 1].Start - runs[i].End;
-            if (g >= threshold)
-                (insertAt ??= new List<int>()).Add(i + 1);
+            if (g < threshold) continue;
+
+            // 提取当前连续字母词，避免将已知完整英文词或短词（如 own / way）拆断
+            int tStart = i;
+            while (tStart > 0 && IsAsciiOrExtendedLatinLetter(text[tStart - 1])) tStart--;
+            int tEnd = i + 1;
+            while (tEnd + 1 < text.Length && IsAsciiOrExtendedLatinLetter(text[tEnd + 1])) tEnd++;
+            int tLen = tEnd - tStart + 1;
+            if (hasSpaces && tLen < 6) continue;
+            string tokenUpper = text.Substring(tStart, tLen).ToUpperInvariant();
+            if (WordLogScores.ContainsKey(tokenUpper) || KeepWholeWhitelist.Contains(tokenUpper)) continue;
+
+            (insertAt ??= new List<int>()).Add(i + 1);
         }
         if (insertAt == null || insertAt.Count == 0) return;
 

@@ -21,6 +21,7 @@ public static class OcrNaturalFlow
     private static readonly Regex LowerHeadRegex = new(@"^[a-z]", RegexOptions.Compiled);
     private static readonly Regex CjkToAlnumRegex = new(@"([一-龥])([A-Za-z0-9@#$])", RegexOptions.Compiled);
     private static readonly Regex AlnumToCjkRegex = new(@"([A-Za-z0-9%)])([一-龥])", RegexOptions.Compiled);
+    private static readonly Regex TrailingMisreadQuoteRegex = new(@"([.!?])\s+(?:9|99)$", RegexOptions.Compiled);
     private static readonly HashSet<string> CommonAbbrs = new(StringComparer.OrdinalIgnoreCase) { "mr.", "mrs.", "ms.", "dr.", "prof.", "vs.", "etc.", "e.g.", "i.e.", "no.", "fig.", "inc.", "co.", "ltd." };
 
     public static string FormatNaturalText(IReadOnlyList<OcrResultBox>? boxes)
@@ -271,6 +272,19 @@ public static class OcrNaturalFlow
             }
             spans = remapped;
         }
+        string normalized = NormalizeMisreadClosingQuote(spaced);
+        if (!string.Equals(normalized, spaced, StringComparison.Ordinal))
+        {
+            int maxLen = normalized.Length;
+            for (int k = 0; k < spans.Count; k++)
+            {
+                var sp = spans[k];
+                int ns = Math.Min(sp.Start, maxLen);
+                int ne = Math.Min(sp.End, maxLen);
+                spans[k] = (ns, Math.Max(ns, ne), sp.BoxIndex);
+            }
+            return normalized;
+        }
         return spaced;
     }
 
@@ -306,6 +320,10 @@ public static class OcrNaturalFlow
             }
             int end = i + 1;
             while (end < text.Length && "。！？!?\"'”’」』)）]】".IndexOf(text[end]) >= 0) end++;
+            // 若句末之后仅剩 1~2 个不含字母的残余字符（如引号被误识为 "9" / "99"），并入当前句，不单拆空壳对照项
+            string tail = text.Substring(end).Trim();
+            if (tail.Length > 0 && tail.Length <= 2 && !tail.Any(char.IsLetter))
+                end = text.Length;
             Add(end);
             start = end;
             i = end - 1;
@@ -687,7 +705,7 @@ public static class OcrNaturalFlow
         }
 
         float pairH = (prevH + currH) * 0.5f;
-        if (IsLikelyHeading(prevText, currText, prevH, currH)) return true;
+        if (IsLikelyHeading(prevText, currText, prevH, currH, gapY)) return true;
         if (IsSentenceEnd(prevText))
         {
             // 若句号后紧跟小写字母开头行，多为 OCR 将逗号误识为句号（如 "brilliance. and special"），不强行断段
@@ -728,16 +746,34 @@ public static class OcrNaturalFlow
         return false;
     }
 
-    private static bool IsLikelyHeading(string prevText, string currText, float prevH, float currH)
+    private static bool IsLikelyHeading(string prevText, string currText, float prevH, float currH, float gapY)
     {
         if (prevText.Length > 16) return false;
         char last = prevText[^1];
         if (last == '，' || last == '、' || last == ',' || last == '-' || last == '—' || last == '：' || last == ':') return false;
         if (currText.Length > 0 && char.IsLower(currText[0])) return false;
-        if (currH > 4f && prevH >= currH * 1.18f) return true;
+        if (gapY >= 0f && currH > 4f && prevH >= currH * 1.28f) return true;
         bool hasPunct = prevText.Any(c => char.IsPunctuation(c) || char.IsSymbol(c));
         if (!hasPunct && prevText.Length <= 10 && currText.Length >= 15) return true;
         return false;
+    }
+
+    /// <summary>
+    /// 仅在存在未闭合前双引号（“ 或奇数个 "）且句末标点后紧跟 "9"/"99" 时，将手绘右引号误识还原为闭合引号。
+    /// </summary>
+    public static string NormalizeMisreadClosingQuote(string text)
+    {
+        if (string.IsNullOrEmpty(text) || text.Length < 4) return text;
+        string trimmed = text.TrimEnd();
+        if (!TrailingMisreadQuoteRegex.IsMatch(trimmed)) return text;
+
+        int openCurly = trimmed.LastIndexOf('“');
+        bool unclosedCurly = openCurly >= 0 && trimmed.IndexOf('”', openCurly + 1) < 0;
+        bool unclosedAscii = !unclosedCurly && trimmed.TrimStart().StartsWith('"') && trimmed.Count(c => c == '"') % 2 == 1;
+        if (!unclosedCurly && !unclosedAscii) return text;
+
+        string closeQuote = unclosedCurly ? "”" : "\"";
+        return TrailingMisreadQuoteRegex.Replace(trimmed, "$1" + closeQuote);
     }
 
     public static string JoinParagraphLines(IEnumerable<string> lines)
@@ -762,7 +798,7 @@ public static class OcrNaturalFlow
             else if (last != (char)0 && (IsCjkPunct(last) || IsCjkPunct(first))) acc.Append(s);
             else acc.Append(' ').Append(s);
         }
-        return ApplySpacing(acc.ToString());
+        return NormalizeMisreadClosingQuote(ApplySpacing(acc.ToString()));
     }
 
     private static bool IsCjk(char c) =>
