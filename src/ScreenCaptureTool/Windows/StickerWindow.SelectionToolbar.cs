@@ -1450,6 +1450,36 @@ public partial class StickerWindow
             return;
         }
 
+        if (kind == "hl" && !_isCanvasMode && _bitmap != null && StickerImage is { IsVisible: true })
+        {
+            var layout = GetStickerOcrLayout();
+            if (layout != null && !layout.IsEmpty)
+            {
+                var runs = layout.MergeToRuns(orderedIndices, out string hlText);
+                if (runs.Count > 0)
+                {
+                    var s = AppSettings.Current;
+                    var fillCol = System.Drawing.Color.FromArgb(s.HighlighterColor);
+                    float opacity = (float)(Math.Clamp(s.HighlighterOpacity, AppSettings.MinHighlighterOpacity, AppSettings.MaxHighlighterOpacity) / 100.0);
+                    System.Drawing.Color? txtCol = s.HighlighterTextColorEnabled
+                        ? System.Drawing.Color.FromArgb(s.HighlighterTextColor) : null;
+                    var tip = AppSettings.ParseHighlighterTipShape(s.HighlighterTipShape);
+                    var thShape = new ScreenCaptureTool.Core.Capture.Annotations.TextHighlightShape(
+                        runs, hlText, s.HighlighterFillEnabled, fillCol, opacity, txtCol, tip);
+                    EnsureAnnotationSession();
+                    _annotationSession!.Document.AddShape(thShape);
+                    _annotationSession.Commit();
+                    BakeAnnotationCompositeToDisplay();
+                    _selectedWordIndices.Clear();
+                    ApplyWordSelection();
+                    HideSelectionToolbar();
+                    SaveArchiveSnapshot();
+                    AppLogger.Info("[划词标注] kind=hl 图片贴图已写入 TextHighlightShape 共 " + runs.Count + " 段");
+                    return;
+                }
+            }
+        }
+
         var rects = MergeWordRunsInOcrPixels(orderedIndices);
         if (rects.Count == 0)
         {

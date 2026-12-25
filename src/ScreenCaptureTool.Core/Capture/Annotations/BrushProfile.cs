@@ -64,4 +64,13 @@ public readonly struct BrushProfile
         taperStrength: 0.35f,
         smoothing: 0.40f,
         minWidthRatio: 0.25f);
+
+    /// <summary>
+    /// 荧光笔默认画像：60% 不透明度、等宽无笔锋、轻度平滑。
+    /// </summary>
+    public static BrushProfile DefaultHighlighter { get; } = new(
+        opacity: 0.60f,
+        taperStrength: 0.0f,
+        smoothing: 0.25f,
+        minWidthRatio: 1.0f);
 }

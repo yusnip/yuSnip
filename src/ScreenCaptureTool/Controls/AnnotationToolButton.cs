@@ -47,6 +47,7 @@ public sealed class AnnotationToolButton : Button
     public static string? ToolKeyOfShapeKind(AnnotationShapeKind kind) => kind switch
     {
         AnnotationShapeKind.Stroke => "brush",
+        AnnotationShapeKind.TextHighlight => "brush",
         AnnotationShapeKind.Arrow => "arrow",
         AnnotationShapeKind.Rectangle => "rectangle",
         AnnotationShapeKind.Blur => "mosaic",

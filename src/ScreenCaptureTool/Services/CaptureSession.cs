@@ -1033,12 +1033,26 @@ public sealed class CaptureSession
         PointF brushStartPoint = default;                   // 画笔落笔起点（物理像素）
         double brushStartTimeMs = 0.0;                      // 画笔落笔时刻（高精度毫秒）
         PointF lastBrushMousePoint = default;               // 画笔拖拽中最新鼠标位置（供按键事件触发直线吸附重算）
-        Avalonia.Point? brushPointerDip = null;             // 画笔/橡皮擦在标注层上的圆形光标中心
+        Avalonia.Point? brushPointerDip = null;             // 画笔/橡皮擦在标注层上的光标中心
         bool isBrushShiftConstrained = false;               // 当前笔迹是否处于按住 Shift 约束为直线的状态
+        bool isSelectingTextHighlight = false;              // 荧光笔智能选字拖选/点击态
+        int textHighlightAnchorWord = -1;
+        int textHighlightLastCurWord = -1;
+        long lastTextHighlightPreviewTick = 0;
+        Guid textHighlightPreviewId = Guid.NewGuid();
+        PointF textHighlightDownPoint = default;
+        bool textHighlightDragged = false;
+        List<int> textHighlightIndices = new();
+        bool usingLiveHighlighterBuffer = false;
+        OcrTextBandLayout? highlighterOcrLayout = null;
+        Rectangle highlighterOcrRect = Rectangle.Empty;
+        bool highlighterOcrRunning = false;
+        int highlighterOcrVersion = 0;
+        Cursor textSelectCursor = new(StandardCursorType.Ibeam);
         // 六类作画手势是否正在进行。Shift 有两个互斥语义：拖图途中那一下是"锁比例/锁直线"，
         // 空手按一下则是"切放大镜色值格式"——同一个按键只能靠"当时有没有在拖"分流。
         // 2026-09-20 形状/箭头/序号引线也开始吃 Shift，判据从原先的"只认画笔"扩成这一份。
-        bool ShapeGestureInFlight() => drawingStroke || drawingArrow || drawingRectangle
+        bool ShapeGestureInFlight() => drawingStroke || isSelectingTextHighlight || drawingArrow || drawingRectangle
             || drawingMosaic || drawingEraseInpaint || drawingSpotlight || draggingCounterTail;
         // 画笔输入整形（One-Euro 平滑 + 最小点距）：与贴图标注共用 Core 那一份实现
         BrushInputSmoother brushSmoother = new();
@@ -2613,9 +2627,17 @@ public sealed class CaptureSession
             currentStrokePoints.Clear();
             freehandStrokePoints.Clear();
             isBrushShiftConstrained = false;
+            window.Annotation.ClearLiveHighlighter();
+            usingLiveHighlighterBuffer = false;
             window.Annotation.ClearPreviewShape();
+            isSelectingTextHighlight = false;
+            textHighlightAnchorWord = -1;
+            textHighlightDragged = false;
+            textHighlightIndices.Clear();
+            window.Annotation.SetOcrHoverRect(null);
             brushPointerDip = null;
             window.Annotation.SetPointerFootprint(null, 0);
+            if (activeAnnotationTool == AnnotationTool.Brush) EnsureHighlighterOcrAsync();
             if (tool != AnnotationTool.Mosaic)
             {
                 SelectBlurShape(null);
@@ -2646,9 +2668,17 @@ public sealed class CaptureSession
             currentStrokePoints.Clear();
             freehandStrokePoints.Clear();
             isBrushShiftConstrained = false;
+            window.Annotation.ClearLiveHighlighter();
+            usingLiveHighlighterBuffer = false;
             window.Annotation.ClearPreviewShape();
+            isSelectingTextHighlight = false;
+            textHighlightAnchorWord = -1;
+            textHighlightDragged = false;
+            textHighlightIndices.Clear();
+            window.Annotation.SetOcrHoverRect(null);
             brushPointerDip = null;
             window.Annotation.SetPointerFootprint(null, 0);
+            if (activeAnnotationTool == AnnotationTool.Brush) EnsureHighlighterOcrAsync();
             if (tool != AnnotationTool.Mosaic)
             {
                 SelectBlurShape(null);
@@ -2751,7 +2781,8 @@ public sealed class CaptureSession
                 case ArrowShape arrow: window.SyncArrowToolState(arrow); break;
                 case RectangleShape rect: window.SyncShapeToolState(rect); break;
                 case CounterShape counter: window.SyncCounterToolState(counter); break;
-                case StrokeShape stroke: window.SyncStrokeToolColor(stroke.Color); break;
+                case StrokeShape stroke: window.SyncStrokeToolColor(stroke.Color, stroke.BrushKind); break;
+                case TextHighlightShape th: window.SyncTextHighlightToolState(th); break;
             }
         }
 
@@ -2805,6 +2836,12 @@ public sealed class CaptureSession
         {
             AnnotationShape? selected = GetSelectedShape();
             if (selected == null) return;
+            if (selected is TextHighlightShape && parts == AnnotationStylePart.Color)
+            {
+                parts = window.HighlighterColorTarget == 1
+                    ? AnnotationStylePart.TextHighlightTextColor
+                    : AnnotationStylePart.TextHighlightFill;
+            }
             AnnotationShape? next = AnnotationStyleApplier.Apply(selected, window.GetAnnotationGestureSettings(), parts);
             if (next == null) return;
             captureHistory.CommitSnapshot();
@@ -2994,6 +3031,7 @@ public sealed class CaptureSession
                 SpotlightShape => "聚光灯",
                 BlurShape => "模糊/马赛克",
                 StrokeShape => "画笔",
+                TextHighlightShape => "文字高亮",
                 ArrowShape => "箭头",
                 RectangleShape => "矩形/椭圆",
                 CounterShape => "序号",
@@ -3083,6 +3121,7 @@ public sealed class CaptureSession
             CounterShape => AnnotationTool.Counter,
             ArrowShape => AnnotationTool.Arrow,
             RectangleShape => AnnotationTool.Rectangle,
+            TextHighlightShape => AnnotationTool.Brush,
             StrokeShape => AnnotationTool.Brush,
             _ => AnnotationTool.None,
         };
@@ -3246,7 +3285,18 @@ public sealed class CaptureSession
             if (!isBrushShiftConstrained)
             {
                 currentStrokePoints.Add(sp);
-                SetBrushPreviewThrottled();
+                if (window.SelectedBrushKind == BrushKind.Highlighter)
+                {
+                    usingLiveHighlighterBuffer = true;
+                    window.Annotation.SetLiveHighlighterStroke(
+                        currentStrokePoints, window.SelectedBrushThickness,
+                        window.SelectedBrushColor, window.SelectedBrushProfile.Opacity,
+                        window.SelectedHighlighterTipShape);
+                }
+                else
+                {
+                    SetBrushPreviewThrottled();
+                }
             }
         }
 
@@ -3256,6 +3306,11 @@ public sealed class CaptureSession
             if (isShiftDown)
             {
                 isBrushShiftConstrained = true;
+                if (usingLiveHighlighterBuffer)
+                {
+                    window.Annotation.ClearLiveHighlighter();
+                    usingLiveHighlighterBuffer = false;
+                }
                 float dx = lastBrushMousePoint.X - brushStartPoint.X;
                 float dy = lastBrushMousePoint.Y - brushStartPoint.Y;
                 currentStrokePoints.Clear();
@@ -3297,10 +3352,140 @@ public sealed class CaptureSession
             if (currentStrokePoints.Count == 0) return;
             window.Annotation.SetPreviewShape(new StrokeShape(
                 currentStrokePoints.ToArray(),
-                window.SelectedAnnotationColor,
-                window.SelectedStrokeThickness,
+                window.SelectedBrushColor,
+                window.SelectedBrushThickness,
                 window.SelectedBrushProfile,
-                window.SelectedBrushLineStyle));
+                window.SelectedBrushLineStyle,
+                brushKind: window.SelectedBrushKind,
+                tipShape: window.SelectedHighlighterTipShape));
+        }
+
+        bool IsSmartTextHighlighterReady()
+            => activeAnnotationTool == AnnotationTool.Brush
+               && window.SelectedBrushKind == BrushKind.Highlighter
+               && window.HighlighterSmartText
+               && hasManualSelection && selection.HasSelection
+               && highlighterOcrLayout != null
+               && !highlighterOcrLayout.IsEmpty
+               && highlighterOcrRect == selection.Region;
+
+        int HitTestHighlighterWord(System.Drawing.Point screenPt)
+        {
+            if (!IsSmartTextHighlighterReady() || highlighterOcrLayout == null) return -1;
+            return highlighterOcrLayout.HitTestWord(
+                screenPt.X - highlighterOcrRect.X,
+                screenPt.Y - highlighterOcrRect.Y,
+                6f);
+        }
+
+        TextHighlightShape? BuildTextHighlightFromIndices(IReadOnlyList<int> indices, Guid id = default)
+        {
+            if (highlighterOcrLayout == null || indices.Count == 0) return null;
+            var localRuns = highlighterOcrLayout.MergeToRuns(indices, out string text);
+            if (localRuns.Count == 0) return null;
+            float ox = highlighterOcrRect.X;
+            float oy = highlighterOcrRect.Y;
+            var runs = new List<TextHighlightRun>(localRuns.Count);
+            foreach (var r in localRuns) runs.Add(r.Translate(ox, oy));
+            Color? textColor = window.HighlighterTextColorEnabled ? window.SelectedHighlighterTextColor : null;
+            return new TextHighlightShape(
+                runs,
+                text,
+                window.HighlighterFillEnabled,
+                window.SelectedBrushColor,
+                window.SelectedBrushProfile.Opacity,
+                textColor,
+                window.SelectedHighlighterTipShape,
+                id);
+        }
+
+        void EnsureHighlighterOcrAsync()
+        {
+            if (activeAnnotationTool != AnnotationTool.Brush
+                || window.SelectedBrushKind != BrushKind.Highlighter
+                || !window.HighlighterSmartText
+                || !hasManualSelection || !selection.HasSelection)
+                return;
+
+            Rectangle curRect = selection.Region;
+            if (curRect.Width < 8 || curRect.Height < 8) return;
+            if (highlighterOcrLayout != null && highlighterOcrRect == curRect)
+            {
+                window.SetHighlighterOcrStatus(highlighterOcrLayout.IsEmpty ? "未检测到文字（自动手绘）" : $"OCR 就绪（{highlighterOcrLayout.Words.Count} 字）");
+                return;
+            }
+            if (highlighterOcrRunning && highlighterOcrRect == curRect) return;
+            if (!Core.Deps.DependencyManager.IsReady(Core.Deps.DepIds.Ocr))
+            {
+                window.SetHighlighterOcrStatus("OCR 未就绪（自动手绘）");
+                return;
+            }
+
+            if (frame?.FullScreen == null)
+            {
+                window.SetHighlighterOcrStatus("OCR 暂不可用（自动手绘）");
+                return;
+            }
+            highlighterOcrRunning = true;
+            highlighterOcrRect = curRect;
+            highlighterOcrLayout = null;
+            int version = ++highlighterOcrVersion;
+            window.SetHighlighterOcrStatus("文字识别中…");
+
+            Bitmap? crop = null;
+            try
+            {
+                Rectangle srcRect = new(
+                    curRect.X - frame.VirtualScreenRect.X,
+                    curRect.Y - frame.VirtualScreenRect.Y,
+                    curRect.Width,
+                    curRect.Height);
+                Rectangle clamped = Rectangle.Intersect(srcRect, new Rectangle(0, 0, frame.FullScreen.Width, frame.FullScreen.Height));
+                if (clamped.Width < 8 || clamped.Height < 8)
+                {
+                    highlighterOcrRunning = false;
+                    window.SetHighlighterOcrStatus("未检测到文字（自动手绘）");
+                    return;
+                }
+                crop = frame.FullScreen.Clone(clamped, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+            }
+            catch
+            {
+                crop?.Dispose();
+                highlighterOcrRunning = false;
+                window.SetHighlighterOcrStatus("OCR 启动失败（自动手绘）");
+                return;
+            }
+
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    using var ownedCrop = crop;
+                    var lines = await GetSharedOcrService().ExtractLinesWithBoxesAsync(ownedCrop).ConfigureAwait(false);
+                    var layout = OcrTextBandLayout.Build(lines);
+                    Dispatcher.UIThread.Post(() =>
+                    {
+                        if (version != highlighterOcrVersion || tcs.Task.IsCompleted) return;
+                        highlighterOcrRunning = false;
+                        highlighterOcrLayout = layout;
+                        window.SetHighlighterOcrStatus(layout.IsEmpty
+                            ? "未检测到文字（自动手绘）"
+                            : $"OCR 就绪（{lines.Count} 行）");
+                    });
+                }
+                catch (Exception ex)
+                {
+                    AppLogger.Warn("CaptureSession: 荧光笔智能选字 OCR 失败（已降级手绘）: " + ex.Message);
+                    Dispatcher.UIThread.Post(() =>
+                    {
+                        if (version != highlighterOcrVersion || tcs.Task.IsCompleted) return;
+                        highlighterOcrRunning = false;
+                        highlighterOcrLayout = null;
+                        window.SetHighlighterOcrStatus("识别失败（自动手绘）");
+                    });
+                }
+            });
         }
 
         void RevertDoubleClickCandidateAnnotation(System.Drawing.Point currentPt)
@@ -3336,6 +3521,11 @@ public sealed class CaptureSession
 
         void FinishStroke()
         {
+            if (usingLiveHighlighterBuffer)
+            {
+                window.Annotation.ClearLiveHighlighter();
+                usingLiveHighlighterBuffer = false;
+            }
             window.Annotation.ClearPreviewShape();
             // 门槛放宽到 1 个采样：单击也要落一个笔点，而不是像旧版那样什么都不画
             if (currentStrokePoints.Count >= 1)
@@ -3343,17 +3533,20 @@ public sealed class CaptureSession
                 captureHistory.CommitSnapshot();
                 var shape = AnnotationInteractionController.CreateStroke(
                     currentStrokePoints.ToArray(),
-                    window.SelectedAnnotationColor,
-                    window.SelectedStrokeThickness,
+                    window.SelectedBrushColor,
+                    window.SelectedBrushThickness,
                     window.SelectedBrushProfile,
-                    window.SelectedBrushLineStyle);
+                    window.SelectedBrushLineStyle,
+                    window.SelectedBrushKind,
+                    window.SelectedHighlighterTipShape);
                 annotations.AddShape(shape);
                 // 绘制完成自动选中，显示可编辑状态
                 ClearAllSelections();
                 SelectShape(shape.Id);
                 if (AppLogger.DetailedLoggingEnabled) AppLogger.Debug("CaptureSession.FinishStroke: 已添加并选中画笔，samples=" + currentStrokePoints.Count
-                    + ", color=" + window.SelectedAnnotationColor
-                    + ", thickness=" + window.SelectedStrokeThickness
+                    + ", kind=" + window.SelectedBrushKind
+                    + ", color=" + window.SelectedBrushColor
+                    + ", thickness=" + window.SelectedBrushThickness
                     + ", lineStyle=" + window.SelectedBrushLineStyle);
 
                 long elapsed = Environment.TickCount64 - lastClick1TickMs;
@@ -3572,7 +3765,7 @@ public sealed class CaptureSession
         {
             return activeAnnotationTool switch
             {
-                AnnotationTool.Brush => shape is StrokeShape,
+                AnnotationTool.Brush => shape is StrokeShape or TextHighlightShape,
                 AnnotationTool.Arrow => shape is ArrowShape,
                 AnnotationTool.Rectangle => shape is RectangleShape,
                 AnnotationTool.Mosaic => shape is BlurShape or InpaintShape,
@@ -4022,12 +4215,14 @@ public sealed class CaptureSession
                 window.Annotation.SetPointerFootprint(null, 0);
                 return;
             }
-            double size = isBrush ? window.SelectedStrokeThickness
+            double size = isBrush ? window.SelectedBrushThickness
                 : isEraseInpaintBrush ? window.SelectedEraseBrushSize
                 : isBlurBrush ? window.SelectedBlurBrushSize
                 : window.SelectedEraserDiameter;
+            HighlighterTipShape? hlTip = isBrush && window.SelectedBrushKind == BrushKind.Highlighter
+                ? window.SelectedHighlighterTipShape : null;
             window.Annotation.SetPointerFootprint(brushPointerDip,
-                size * window.Annotation.ScreenToDipScale);
+                size * window.Annotation.ScreenToDipScale, hlTip);
         }
         window.AnnotationThicknessChanged += (_, _) => UpdateBrushPointerFootprint();
         window.EraserSizeChanged += (_, _) => UpdateBrushPointerFootprint();
@@ -4497,23 +4692,41 @@ public sealed class CaptureSession
             }
 
             var screenPt = window.WindowDipToScreenPoint(dip);
-            brushPointerDip = hasManualSelection && selection.HasSelection
+            int hoveredTextWord = !drawingStroke && !isSelectingTextHighlight && mode != InteractionMode.ResizingHandle
+                ? HitTestHighlighterWord(screenPt) : -1;
+            if (hoveredTextWord >= 0 && highlighterOcrLayout != null && highlighterOcrLayout.TryGetLineBounds(hoveredTextWord, out RectangleF lineBounds))
+            {
+                window.Annotation.SetOcrHoverRect(new RectangleF(
+                    lineBounds.X + highlighterOcrRect.X,
+                    lineBounds.Y + highlighterOcrRect.Y,
+                    lineBounds.Width, lineBounds.Height));
+            }
+            else if (!isSelectingTextHighlight)
+            {
+                window.Annotation.SetOcrHoverRect(null);
+            }
+
+            bool brushUsesFootprint = hasManualSelection && selection.HasSelection
                 && IsPointInsideManualSelection(screenPt)
+                && hoveredTextWord < 0
+                && !isSelectingTextHighlight
                 && (activeAnnotationTool == AnnotationTool.Brush
                     || activeAnnotationTool == AnnotationTool.Eraser
                         && window.SelectedEraserMode == EraserGestureMode.Brush
                     || activeAnnotationTool == AnnotationTool.Mosaic
                         && ((window.IsEraseMode && window.SelectedEraseGestureMode == InpaintGestureMode.Brush)
-                            || (!window.IsEraseMode && window.SelectedBlurGestureMode == BlurGestureMode.Brush)))
-                ? dip : null;
+                            || (!window.IsEraseMode && window.SelectedBlurGestureMode == BlurGestureMode.Brush)));
+            brushPointerDip = brushUsesFootprint ? dip : null;
             UpdateBrushPointerFootprint();
             bool brushCursorActive = brushPointerDip.HasValue && mode != InteractionMode.ResizingHandle;
-            if (brushCursorActive && !ReferenceEquals(window.Cursor, noneCursor))
+            if (hoveredTextWord >= 0 || isSelectingTextHighlight)
+                window.Cursor = textSelectCursor;
+            else if (brushCursorActive && !ReferenceEquals(window.Cursor, noneCursor))
                 window.Cursor = noneCursor;
             else if (activeAnnotationTool == AnnotationTool.Eraser
                 && window.SelectedEraserMode == EraserGestureMode.Rectangle)
                 window.Cursor = rectangleEraserCursor;
-            else if (!brushCursorActive && !guidelineShown && ReferenceEquals(window.Cursor, noneCursor))
+            else if (!brushCursorActive && !guidelineShown && (ReferenceEquals(window.Cursor, noneCursor) || ReferenceEquals(window.Cursor, textSelectCursor)))
                 window.Cursor = null;
             guidelinePointerScreen = screenPt;
 
@@ -4529,6 +4742,35 @@ public sealed class CaptureSession
                 }
                 lastPointerScreen = screenPt;
                 lastPointerTickMs = nowMs;
+            }
+
+            if (activeAnnotationTool == AnnotationTool.Brush && isSelectingTextHighlight && highlighterOcrLayout != null)
+            {
+                PointF curPt = new(screenPt.X, screenPt.Y);
+                float dx = curPt.X - textHighlightDownPoint.X;
+                float dy = curPt.Y - textHighlightDownPoint.Y;
+                if (dx * dx + dy * dy >= 16f) textHighlightDragged = true;
+                if (textHighlightDragged)
+                {
+                    int curWord = highlighterOcrLayout.HitTestWord(
+                        curPt.X - highlighterOcrRect.X,
+                        curPt.Y - highlighterOcrRect.Y,
+                        18f);
+                    if (curWord >= 0 && curWord != textHighlightLastCurWord)
+                    {
+                        long nowTick = Environment.TickCount64;
+                        if (nowTick - lastTextHighlightPreviewTick >= 16 || textHighlightLastCurWord < 0)
+                        {
+                            textHighlightLastCurWord = curWord;
+                            lastTextHighlightPreviewTick = nowTick;
+                            textHighlightIndices = highlighterOcrLayout.SelectWordSpan(textHighlightAnchorWord, curWord);
+                            var preview = BuildTextHighlightFromIndices(textHighlightIndices, textHighlightPreviewId);
+                            window.Annotation.SetPreviewShape(preview);
+                        }
+                    }
+                }
+                e.Handled = true;
+                return;
             }
 
             if (activeAnnotationTool == AnnotationTool.Brush && drawingStroke)
@@ -4549,6 +4791,11 @@ public sealed class CaptureSession
                 {
                     shiftPressedAlone = false;
                     isBrushShiftConstrained = true;
+                    if (usingLiveHighlighterBuffer)
+                    {
+                        window.Annotation.ClearLiveHighlighter();
+                        usingLiveHighlighterBuffer = false;
+                    }
                     float dx = lastBrushMousePoint.X - brushStartPoint.X;
                     float dy = lastBrushMousePoint.Y - brushStartPoint.Y;
                     currentStrokePoints.Clear();
@@ -4920,6 +5167,24 @@ public sealed class CaptureSession
                             }
                         }
 
+                        // 荧光笔智能选字：双击文字 → 快选整行高亮，阻断双击完成截图（空白区仍保持双击完成截图）
+                        int dblWord = HitTestHighlighterWord(screenPt);
+                        if (dblWord >= 0 && highlighterOcrLayout != null)
+                        {
+                            e.Handled = true;
+                            RevertDoubleClickCandidateAnnotation(screenPt);
+                            var lineIndices = highlighterOcrLayout.SelectLineAt(dblWord);
+                            var lineShape = BuildTextHighlightFromIndices(lineIndices);
+                            if (lineShape != null)
+                            {
+                                captureHistory.CommitSnapshot();
+                                annotations.AddShape(lineShape);
+                                ClearAllSelections();
+                                SelectShape(lineShape.Id);
+                            }
+                            return;
+                        }
+
                         e.Handled = true;
                         RevertDoubleClickCandidateAnnotation(screenPt);
                         ConfirmCurrentSelection();
@@ -5146,11 +5411,30 @@ public sealed class CaptureSession
                     else if (!aimCursorActive && window.Cursor != null) window.Cursor = null;
                     if (activeAnnotationTool == AnnotationTool.Brush)
                     {
+                        int hitWord = HitTestHighlighterWord(screenPt);
+                        if (hitWord >= 0)
+                        {
+                            isSelectingTextHighlight = true;
+                            textHighlightAnchorWord = hitWord;
+                            textHighlightLastCurWord = -1;
+                            lastTextHighlightPreviewTick = 0;
+                            textHighlightPreviewId = Guid.NewGuid();
+                            textHighlightDownPoint = new PointF(screenPt.X, screenPt.Y);
+                            textHighlightDragged = false;
+                            textHighlightIndices = new List<int> { hitWord };
+                            window.Annotation.SetOcrHoverRect(null);
+                            brushPointerDip = null;
+                            window.Annotation.SetPointerFootprint(null, 0);
+                            window.Cursor = textSelectCursor;
+                            return;
+                        }
                         drawingStroke = true;
                         currentStrokePoints.Clear();
                         freehandStrokePoints.Clear();
                         brushSmoother.Reset();
                         lastBrushPreviewTick = 0;
+                        usingLiveHighlighterBuffer = false;
+                        window.Annotation.ClearLiveHighlighter();
                         window.Annotation.ClearPreviewShape();
 
                         PointF pt = new PointF(screenPt.X, screenPt.Y);
@@ -5431,7 +5715,27 @@ public sealed class CaptureSession
                 var dip = e.GetPosition(window);
                 var screenPt = window.WindowDipToScreenPoint(dip);
 
-                if (activeAnnotationTool == AnnotationTool.Brush && drawingStroke)
+                if (activeAnnotationTool == AnnotationTool.Brush && isSelectingTextHighlight)
+                {
+                    window.Annotation.ClearPreviewShape();
+                    var finalIndices = textHighlightDragged
+                        ? textHighlightIndices
+                        : (highlighterOcrLayout?.SelectTokenAt(textHighlightAnchorWord) ?? new List<int>());
+                    var thShape = BuildTextHighlightFromIndices(finalIndices);
+                    if (thShape != null)
+                    {
+                        captureHistory.CommitSnapshot();
+                        annotations.AddShape(thShape);
+                        ClearAllSelections();
+                        SelectShape(thShape.Id);
+                    }
+                    isSelectingTextHighlight = false;
+                    textHighlightAnchorWord = -1;
+                    textHighlightLastCurWord = -1;
+                    textHighlightDragged = false;
+                    textHighlightIndices.Clear();
+                }
+                else if (activeAnnotationTool == AnnotationTool.Brush && drawingStroke)
                 {
                     bool isShift = isBrushShiftConstrained || e.KeyModifiers.HasFlag(KeyModifiers.Shift);
                     if (isShift)
@@ -6304,6 +6608,12 @@ public sealed class CaptureSession
         // 一支事件对应一档，粒度不许合并：一次动作灌整把样式，就会把用户没碰的档静默换成工具栏记忆值。
         // 原先颜色与粗细共用一条 AnnotationCommonSettingsChanged，正是这条合并让"改个颜色"顺手改了粗细。
         window.AnnotationColorChanged += (_, _) => ApplyStyleToSelection(AnnotationStylePart.Color);
+        window.HighlighterStyleChanged += (_, part) => ApplyStyleToSelection(part);
+        window.HighlighterOptionsChanged += (_, _) =>
+        {
+            UpdateBrushPointerFootprint();
+            EnsureHighlighterOcrAsync();
+        };
         window.AnnotationThicknessChanged += (_, _) => ApplyStyleToSelection(AnnotationStylePart.Thickness);
         window.ShapeKindChanged += (_, _) => ApplyStyleToSelection(AnnotationStylePart.ShapeKind);
         window.ShapeLineStyleChanged += (_, _) => ApplyStyleToSelection(AnnotationStylePart.ShapeLineStyle);
@@ -7470,43 +7780,67 @@ public sealed class CaptureSession
             if (beforeSpotlights != null) RestoreErasedPixels(bitmap, beforeSpotlights, selectedScreenRect, spotlightMarks);
         }
 
-        using Graphics g = Graphics.FromImage(bitmap);
-        g.SmoothingMode = SmoothingMode.AntiAlias;
-        g.CompositingQuality = CompositingQuality.HighQuality;
-        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-
-        foreach (AnnotationShape shape in annotations.Shapes)
+        Graphics? g = null;
+        Graphics EnsureGraphics()
         {
-            if (shape is not (StrokeShape or ArrowShape or RectangleShape or CounterShape)) continue;
-            ErasureMark[] marks = ErasureMarksFor(erasures, shape.Id, shape.Bounds);
-            GraphicsState? state = null;
-            if (marks.Length > 0)
-            {
-                state = g.Save();
-                using Region eraseRegion = CreateErasureRegion(marks, selectedScreenRect);
-                g.ExcludeClip(eraseRegion);
-            }
-            try
-            {
-            if (shape is StrokeShape stroke)
-            {
-                RenderStroke(g, selectedScreenRect, stroke);
-            }
-            else if (shape is ArrowShape arrow)
-            {
-                RenderArrow(g, selectedScreenRect, arrow);
-            }
-            else if (shape is RectangleShape rect)
-            {
-                RenderAnnotationRectangle(g, selectedScreenRect, rect);
-            }
-            else if (shape is CounterShape counter)
-            {
-                RenderCounter(g, selectedScreenRect, counter);
-            }
-            }
-            finally { if (state != null) g.Restore(state); }
+            if (g != null) return g;
+            g = Graphics.FromImage(bitmap);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.CompositingQuality = CompositingQuality.HighQuality;
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            return g;
         }
+        try
+        {
+            foreach (AnnotationShape shape in annotations.Shapes)
+            {
+                if (shape is not (StrokeShape or TextHighlightShape or ArrowShape or RectangleShape or CounterShape)) continue;
+                ErasureMark[] marks = ErasureMarksFor(erasures, shape.Id, shape.Bounds);
+                if (shape is StrokeShape highlighter && highlighter.IsHighlighter)
+                {
+                    g?.Dispose();
+                    g = null;
+                    RenderHighlighterStroke(bitmap, selectedScreenRect, highlighter, marks);
+                    continue;
+                }
+                if (shape is TextHighlightShape textHighlight)
+                {
+                    g?.Dispose();
+                    g = null;
+                    RenderTextHighlightShape(bitmap, selectedScreenRect, textHighlight, marks);
+                    continue;
+                }
+                Graphics activeG = EnsureGraphics();
+                GraphicsState? state = null;
+                if (marks.Length > 0)
+                {
+                    state = activeG.Save();
+                    using Region eraseRegion = CreateErasureRegion(marks, selectedScreenRect);
+                    activeG.ExcludeClip(eraseRegion);
+                }
+                try
+                {
+                if (shape is StrokeShape stroke)
+                {
+                    RenderStroke(activeG, selectedScreenRect, stroke);
+                }
+                else if (shape is ArrowShape arrow)
+                {
+                    RenderArrow(activeG, selectedScreenRect, arrow);
+                }
+                else if (shape is RectangleShape rect)
+                {
+                    RenderAnnotationRectangle(activeG, selectedScreenRect, rect);
+                }
+                else if (shape is CounterShape counter)
+                {
+                    RenderCounter(activeG, selectedScreenRect, counter);
+                }
+                }
+                finally { if (state != null) activeG.Restore(state); }
+            }
+        }
+        finally { g?.Dispose(); }
     }
 
     private static ErasureMark[] ErasureMarksFor(IReadOnlyList<ErasureShape> erasures, Guid id,
@@ -7585,6 +7919,65 @@ public sealed class CaptureSession
         BlitCoverage(g, coverage, stroke.Color, opacity,
             coverage.OriginX - selectedScreenRect.X,
             coverage.OriginY - selectedScreenRect.Y);
+    }
+
+    private static unsafe void RenderHighlighterStroke(
+        Bitmap bitmap, Rectangle selectedScreenRect, StrokeShape stroke, IReadOnlyList<ErasureMark> marks)
+    {
+        BrushCoverage coverage = BrushRasterizer.Build(stroke);
+        float opacity = BrushRasterizer.GetInkOpacity(stroke);
+        if (coverage.Width <= 0 || coverage.Height <= 0 || opacity <= 0.0f) return;
+
+        using Bitmap? before = marks.Count > 0 ? (Bitmap)bitmap.Clone() : null;
+        var lockFormat = bitmap.PixelFormat == System.Drawing.Imaging.PixelFormat.Format32bppPArgb
+            ? System.Drawing.Imaging.PixelFormat.Format32bppPArgb
+            : System.Drawing.Imaging.PixelFormat.Format32bppArgb;
+        bool dstIsPremul = lockFormat == System.Drawing.Imaging.PixelFormat.Format32bppPArgb;
+        var data = bitmap.LockBits(
+            new Rectangle(0, 0, bitmap.Width, bitmap.Height),
+            System.Drawing.Imaging.ImageLockMode.ReadWrite,
+            lockFormat);
+        try
+        {
+            BrushRasterizer.CompositeMultiply(
+                (byte*)data.Scan0, data.Stride,
+                bitmap.Width, bitmap.Height,
+                selectedScreenRect.X, selectedScreenRect.Y,
+                coverage, stroke.Color, opacity, dstIsPremul);
+        }
+        finally
+        {
+            bitmap.UnlockBits(data);
+        }
+        if (before != null) RestoreErasedPixels(bitmap, before, selectedScreenRect, marks);
+    }
+
+    private static unsafe void RenderTextHighlightShape(
+        Bitmap bitmap, Rectangle selectedScreenRect, TextHighlightShape shape, IReadOnlyList<ErasureMark> marks)
+    {
+        if (shape.Runs.Count == 0) return;
+        using Bitmap? before = marks.Count > 0 ? (Bitmap)bitmap.Clone() : null;
+        var lockFormat = bitmap.PixelFormat == System.Drawing.Imaging.PixelFormat.Format32bppPArgb
+            ? System.Drawing.Imaging.PixelFormat.Format32bppPArgb
+            : System.Drawing.Imaging.PixelFormat.Format32bppArgb;
+        bool dstIsPremul = lockFormat == System.Drawing.Imaging.PixelFormat.Format32bppPArgb;
+        var data = bitmap.LockBits(
+            new Rectangle(0, 0, bitmap.Width, bitmap.Height),
+            System.Drawing.Imaging.ImageLockMode.ReadWrite,
+            lockFormat);
+        try
+        {
+            TextHighlightRenderer.Composite(
+                (byte*)data.Scan0, data.Stride,
+                bitmap.Width, bitmap.Height,
+                selectedScreenRect.X, selectedScreenRect.Y,
+                shape, dstIsPremul);
+        }
+        finally
+        {
+            bitmap.UnlockBits(data);
+        }
+        if (before != null) RestoreErasedPixels(bitmap, before, selectedScreenRect, marks);
     }
 
     /// <summary>

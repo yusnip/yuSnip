@@ -33,6 +33,17 @@ public partial class StrokeThicknessControl : UserControl
         SizeSlider.Value = Math.Clamp(Math.Round(SizeSlider.Value + Math.Sign(delta)), SizeSlider.Minimum, SizeSlider.Maximum);
     }
 
+    public void SetRange(double min, double max)
+    {
+        if (max < min) max = min;
+        SizeSlider.Minimum = min;
+        SizeSlider.Maximum = max;
+        double clamped = Math.Clamp(SizeSlider.Value, min, max);
+        if (Math.Abs(clamped - SizeSlider.Value) > 1e-6)
+            SizeSlider.Value = clamped;
+        UpdateValue();
+    }
+
     private void UpdateValue()
     {
         double value = SizeSlider.Value;

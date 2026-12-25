@@ -369,48 +369,20 @@ public class PaddleOcrService : IDisposable
                 {
                     EnsureInitialized();
                     var result = RunOcrPipeline(bitmap);
-                    var regions = new List<OcrWordRegion>();
-
-                    int ctcLines = 0, uniformLines = 0;
+                    var lines = new List<OcrLineRegion>(result.Boxes.Count);
                     foreach (var box in result.Boxes)
                     {
-                        var characters = SplitCharacters(box.Text);
-                        int n = characters.Count;
-                        if (n <= 0) continue;
-
-                        // 🔴 逐字刀口优先取识别器自己的 CTC 帧位（模型读到某个字时它落在输入的第几列）。
-                        // 这条路不猜间距：空格被识别吞掉、拉丁宽窄悬殊、字号混排都不会让后面的字整体挪位——
-                        // 而那正是"想选 BC 却选中 AB"的成因。拿不到帧位（竖排行／字数与解码不符）才按字数均分。
-                        float[] edges;
-                        float[]? charX = box.CharX;
-                        if (charX != null && charX.Length == n + 1)
+                        lines.Add(new OcrLineRegion
                         {
-                            edges = charX;
-                            ctcLines++;
-                        }
-                        else
-                        {
-                            edges = new float[n + 1];
-                            for (int i = 0; i <= n; i++) edges[i] = box.Bounds.Left + box.Bounds.Width * i / n;
-                            uniformLines++;
-                        }
-
-                        for (int i = 0; i < n; i++)
-                        {
-                            float left = Math.Min(edges[i], edges[i + 1]);
-                            float right = Math.Max(edges[i + 1], left + 0.5f);   // 永不留零宽：零宽的字永远点不到
-                            regions.Add(new OcrWordRegion
-                            {
-                                Text = characters[i],
-                                Bounds = RectangleF.FromLTRB(left, box.Bounds.Top, right, box.Bounds.Bottom),
-                                LineIndex = box.LineIndex
-                            });
-                        }
+                            Text = box.Text,
+                            Bounds = box.Bounds,
+                            LineIndex = box.LineIndex,
+                            Score = box.Score,
+                            Polygon = box.Polygon,
+                            CharX = box.CharX
+                        });
                     }
-
-                    if (AppLogger.DetailedLoggingEnabled) AppLogger.Debug($"PP-OCRv6 字框定位：{ctcLines} 行按 CTC 帧位、{uniformLines} 行按字数均分");
-
-                    return regions;
+                    return BuildWordRegionsFromLines(lines);
                 }
                 catch (Exception ex)
                 {
@@ -419,6 +391,56 @@ public class PaddleOcrService : IDisposable
                 }
             }
         });
+    }
+
+    /// <summary>
+    /// 从行级 OCR 结果构建逐字区域列表（优先按 CTC 帧位 <see cref="OcrLineRegion.CharX"/> 切分，
+    /// 拿不到时按字数均分）。供截图/贴图单次 OCR 推理同时产出「行多边形 + 逐字框」。
+    /// </summary>
+    public static List<OcrWordRegion> BuildWordRegionsFromLines(IReadOnlyList<OcrLineRegion> lines)
+    {
+        var regions = new List<OcrWordRegion>();
+        if (lines == null || lines.Count == 0) return regions;
+
+        int ctcLines = 0, uniformLines = 0;
+        for (int li = 0; li < lines.Count; li++)
+        {
+            OcrLineRegion line = lines[li];
+            if (line == null || string.IsNullOrEmpty(line.Text)) continue;
+
+            var characters = SplitCharacters(line.Text);
+            int n = characters.Count;
+            if (n <= 0) continue;
+
+            float[] edges;
+            float[]? charX = line.CharX;
+            if (charX != null && charX.Length == n + 1)
+            {
+                edges = charX;
+                ctcLines++;
+            }
+            else
+            {
+                edges = new float[n + 1];
+                for (int i = 0; i <= n; i++) edges[i] = line.Bounds.Left + line.Bounds.Width * i / n;
+                uniformLines++;
+            }
+
+            for (int i = 0; i < n; i++)
+            {
+                float left = Math.Min(edges[i], edges[i + 1]);
+                float right = Math.Max(edges[i + 1], left + 0.5f);   // 永不留零宽：零宽的字永远点不到
+                regions.Add(new OcrWordRegion
+                {
+                    Text = characters[i],
+                    Bounds = RectangleF.FromLTRB(left, line.Bounds.Top, right, line.Bounds.Bottom),
+                    LineIndex = line.LineIndex
+                });
+            }
+        }
+
+        if (AppLogger.DetailedLoggingEnabled) AppLogger.Debug($"PP-OCRv6 字框定位：{ctcLines} 行按 CTC 帧位、{uniformLines} 行按字数均分");
+        return regions;
     }
 
     public Task<List<OcrLineRegion>> ExtractLinesWithBoxesAsync(Bitmap bitmap)

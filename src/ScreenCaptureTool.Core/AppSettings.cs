@@ -466,6 +466,42 @@ namespace ScreenCaptureTool.Core
         public double BrushTaperStrength = 35;
         /// <summary>画笔输入平滑百分比 0-100（默认 40，越大越圆滑但跟手越迟）。</summary>
         public double BrushSmoothing = 40;
+        /// <summary>画笔子模式：Pen / Highlighter（默认 Pen）。</summary>
+        public string BrushToolMode = "Pen";
+        /// <summary>荧光笔颜色 ARGB 默认值（经典荧光黄 #FFFFE600）。</summary>
+        public const int DefaultHighlighterColorArgb = unchecked((int)0xFFFFE600);
+        /// <summary>荧光笔默认粗细（物理像素）。</summary>
+        public const double DefaultHighlighterThickness = 22;
+        /// <summary>荧光笔最小粗细（物理像素）。</summary>
+        public const double MinHighlighterThickness = 4;
+        /// <summary>荧光笔最大粗细（物理像素）。</summary>
+        public const double MaxHighlighterThickness = 80;
+        /// <summary>荧光笔默认不透明度百分比。</summary>
+        public const double DefaultHighlighterOpacity = 60;
+        /// <summary>荧光笔最小不透明度百分比。</summary>
+        public const double MinHighlighterOpacity = 5;
+        /// <summary>荧光笔最大不透明度百分比。</summary>
+        public const double MaxHighlighterOpacity = 100;
+        /// <summary>荧光笔颜色 ARGB（默认 #FFFFE600 经典荧光黄，与普通画笔独立）。</summary>
+        public int HighlighterColor = DefaultHighlighterColorArgb;
+        /// <summary>荧光笔粗细 4-80（默认 22，与普通画笔独立）。</summary>
+        public double HighlighterThickness = DefaultHighlighterThickness;
+        /// <summary>荧光笔整笔不透明度百分比 5-100（默认 60，与普通画笔独立）。</summary>
+        public double HighlighterOpacity = DefaultHighlighterOpacity;
+        /// <summary>荧光笔笔尖形态默认值（斜头矩形 Chisel）。</summary>
+        public const string DefaultHighlighterTipShape = "Chisel";
+        /// <summary>荧光笔文字改色默认 ARGB（醒目红 #FFE53935）。</summary>
+        public const int DefaultHighlighterTextColorArgb = unchecked((int)0xFFE53935);
+        /// <summary>荧光笔笔尖形态：Chisel（斜头矩形，默认）/ Round（圆形）。</summary>
+        public string HighlighterTipShape = DefaultHighlighterTipShape;
+        /// <summary>荧光笔智能文字识别选字开关（默认开启）。</summary>
+        public bool HighlighterSmartText = true;
+        /// <summary>荧光笔高亮底色开关（默认开启，关闭可实现仅改文字颜色）。</summary>
+        public bool HighlighterFillEnabled = true;
+        /// <summary>荧光笔独立文字改色开关（默认关闭，保持原字色）。</summary>
+        public bool HighlighterTextColorEnabled = false;
+        /// <summary>荧光笔独立文字改色 ARGB（默认醒目红 #FFE53935）。</summary>
+        public int HighlighterTextColor = DefaultHighlighterTextColorArgb;
         /// <summary>画笔笔锋最细处相对基准粗细的百分比 5-100（默认 25）。</summary>
         public double BrushMinWidthRatio = 25;
         /// <summary>箭头样式：Designed / Sharp（默认 Designed）。</summary>
@@ -1292,6 +1328,15 @@ namespace ScreenCaptureTool.Core
             lines.Add("BrushTaperStrength=" + BrushTaperStrength.ToString(System.Globalization.CultureInfo.InvariantCulture));
             lines.Add("BrushSmoothing=" + BrushSmoothing.ToString(System.Globalization.CultureInfo.InvariantCulture));
             lines.Add("BrushMinWidthRatio=" + BrushMinWidthRatio.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            lines.Add("BrushToolMode=" + NormalizeBrushToolMode(BrushToolMode));
+            lines.Add("HighlighterColor=" + HighlighterColor.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            lines.Add("HighlighterThickness=" + ClampHighlighterThickness(HighlighterThickness).ToString(System.Globalization.CultureInfo.InvariantCulture));
+            lines.Add("HighlighterOpacity=" + ClampHighlighterOpacity(HighlighterOpacity).ToString(System.Globalization.CultureInfo.InvariantCulture));
+            lines.Add("HighlighterTipShape=" + NormalizeHighlighterTipShape(HighlighterTipShape));
+            lines.Add("HighlighterSmartText=" + HighlighterSmartText.ToString());
+            lines.Add("HighlighterFillEnabled=" + HighlighterFillEnabled.ToString());
+            lines.Add("HighlighterTextColorEnabled=" + HighlighterTextColorEnabled.ToString());
+            lines.Add("HighlighterTextColor=" + HighlighterTextColor.ToString(System.Globalization.CultureInfo.InvariantCulture));
             lines.Add("ArrowStyle=" + (ArrowStyle ?? "Designed"));
             lines.Add("ShapeKind=" + (ShapeKind ?? "Rectangle"));
             lines.Add("ShapeLineStyle=" + (ShapeLineStyle ?? "Solid"));
@@ -1561,6 +1606,15 @@ namespace ScreenCaptureTool.Core
             BrushTaperStrength = other.BrushTaperStrength;
             BrushSmoothing = other.BrushSmoothing;
             BrushMinWidthRatio = other.BrushMinWidthRatio;
+            BrushToolMode = NormalizeBrushToolMode(other.BrushToolMode);
+            HighlighterColor = other.HighlighterColor;
+            HighlighterThickness = ClampHighlighterThickness(other.HighlighterThickness);
+            HighlighterOpacity = ClampHighlighterOpacity(other.HighlighterOpacity);
+            HighlighterTipShape = NormalizeHighlighterTipShape(other.HighlighterTipShape);
+            HighlighterSmartText = other.HighlighterSmartText;
+            HighlighterFillEnabled = other.HighlighterFillEnabled;
+            HighlighterTextColorEnabled = other.HighlighterTextColorEnabled;
+            HighlighterTextColor = other.HighlighterTextColor;
             ArrowStyle = other.ArrowStyle;
             ShapeKind = other.ShapeKind;
             ShapeLineStyle = other.ShapeLineStyle;
@@ -2136,6 +2190,38 @@ namespace ScreenCaptureTool.Core
             else if (string.Equals(key, "BrushMinWidthRatio", StringComparison.OrdinalIgnoreCase))
             {
                 double v; if (double.TryParse(value, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out v)) BrushMinWidthRatio = v;
+            }
+            else if (string.Equals(key, "BrushToolMode", StringComparison.OrdinalIgnoreCase))
+                BrushToolMode = NormalizeBrushToolMode(value);
+            else if (string.Equals(key, "HighlighterColor", StringComparison.OrdinalIgnoreCase))
+            {
+                int v; if (int.TryParse(value, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out v)) HighlighterColor = v;
+            }
+            else if (string.Equals(key, "HighlighterThickness", StringComparison.OrdinalIgnoreCase))
+            {
+                double v; if (double.TryParse(value, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out v) && double.IsFinite(v)) HighlighterThickness = ClampHighlighterThickness(v);
+            }
+            else if (string.Equals(key, "HighlighterOpacity", StringComparison.OrdinalIgnoreCase))
+            {
+                double v; if (double.TryParse(value, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out v) && double.IsFinite(v)) HighlighterOpacity = ClampHighlighterOpacity(v);
+            }
+            else if (string.Equals(key, "HighlighterTipShape", StringComparison.OrdinalIgnoreCase))
+                HighlighterTipShape = NormalizeHighlighterTipShape(value);
+            else if (string.Equals(key, "HighlighterSmartText", StringComparison.OrdinalIgnoreCase))
+            {
+                if (bool.TryParse(value, out bool v)) HighlighterSmartText = v;
+            }
+            else if (string.Equals(key, "HighlighterFillEnabled", StringComparison.OrdinalIgnoreCase))
+            {
+                if (bool.TryParse(value, out bool v)) HighlighterFillEnabled = v;
+            }
+            else if (string.Equals(key, "HighlighterTextColorEnabled", StringComparison.OrdinalIgnoreCase))
+            {
+                if (bool.TryParse(value, out bool v)) HighlighterTextColorEnabled = v;
+            }
+            else if (string.Equals(key, "HighlighterTextColor", StringComparison.OrdinalIgnoreCase))
+            {
+                int v; if (int.TryParse(value, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out v)) HighlighterTextColor = v;
             }
             else if (string.Equals(key, "ArrowStyle", StringComparison.OrdinalIgnoreCase)) ArrowStyle = value;
             else if (string.Equals(key, "ShapeKind", StringComparison.OrdinalIgnoreCase)) ShapeKind = value;
@@ -2720,6 +2806,40 @@ namespace ScreenCaptureTool.Core
             "Ultra" => Translation.InpaintQuality.Ultra,
             _ => Translation.InpaintQuality.Standard,
         };
+
+        /// <summary>规范化画笔子模式字符串（默认 Pen）。</summary>
+        public static string NormalizeBrushToolMode(string value) =>
+            string.Equals(value?.Trim(), "Highlighter", StringComparison.OrdinalIgnoreCase) ? "Highlighter" : "Pen";
+
+        /// <summary>解析画笔子模式枚举。</summary>
+        public static Capture.Annotations.BrushKind ParseBrushToolMode(string value) =>
+            NormalizeBrushToolMode(value) == "Highlighter"
+                ? Capture.Annotations.BrushKind.Highlighter
+                : Capture.Annotations.BrushKind.Pen;
+
+        /// <summary>规范化荧光笔笔尖形态字符串（默认 Chisel 斜头矩形，支持 Rect / Round）。</summary>
+        public static string NormalizeHighlighterTipShape(string value)
+        {
+            string trimmed = value?.Trim();
+            if (string.Equals(trimmed, "Round", StringComparison.OrdinalIgnoreCase)) return "Round";
+            if (string.Equals(trimmed, "Rect", StringComparison.OrdinalIgnoreCase)) return "Rect";
+            return "Chisel";
+        }
+
+        /// <summary>解析荧光笔笔尖形态枚举。</summary>
+        public static Capture.Annotations.HighlighterTipShape ParseHighlighterTipShape(string value) =>
+            NormalizeHighlighterTipShape(value) switch
+            {
+                "Round" => Capture.Annotations.HighlighterTipShape.Round,
+                "Rect" => Capture.Annotations.HighlighterTipShape.Rect,
+                _ => Capture.Annotations.HighlighterTipShape.Chisel,
+            };
+
+        private static double ClampHighlighterThickness(double value) =>
+            double.IsFinite(value) ? Math.Clamp(value, MinHighlighterThickness, MaxHighlighterThickness) : DefaultHighlighterThickness;
+
+        private static double ClampHighlighterOpacity(double value) =>
+            double.IsFinite(value) ? Math.Clamp(value, MinHighlighterOpacity, MaxHighlighterOpacity) : DefaultHighlighterOpacity;
 
         /// <summary>规范化模糊/马赛克手势模式字符串（默认 Rectangle）。</summary>
         public static string NormalizeBlurGestureMode(string value) =>
