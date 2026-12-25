@@ -38,6 +38,7 @@
                     <!-- Workspace 新主题：设置窗口先迁移，其他窗口按需引入 Workspace.axaml。 -->
                     <Color x:Key="SctWorkspaceCanvasColor">#F8F7FB</Color>
                     <Color x:Key="SctWorkspaceSidebarColor">#F3F1F9</Color>
+                    <Color x:Key="SctTrImgBackdropColor">#E5E1EE</Color>
                     <Color x:Key="SctWorkspaceCardColor">#FFFFFF</Color>
                     <Color x:Key="SctWorkspaceElevatedColor">#FFFFFF</Color>
                     <Color x:Key="SctWorkspaceFieldColor">#F9F8FC</Color>
@@ -272,6 +273,7 @@
                     <!-- Workspace 新主题：设置窗口先迁移，其他窗口按需引入 Workspace.axaml。 -->
                     <Color x:Key="SctWorkspaceCanvasColor">#1C1A23</Color>
                     <Color x:Key="SctWorkspaceSidebarColor">#24212E</Color>
+                    <Color x:Key="SctTrImgBackdropColor">#191724</Color>
                     <Color x:Key="SctWorkspaceCardColor">#292632</Color>
                     <Color x:Key="SctWorkspaceElevatedColor">#302C3B</Color>
                     <Color x:Key="SctWorkspaceFieldColor">#211E2A</Color>
@@ -485,6 +487,7 @@
                     <!-- Workspace 新主题：设置窗口先迁移，其他窗口按需引入 Workspace.axaml。 -->
                     <Color x:Key="SctWorkspaceCanvasColor">#F8F7FB</Color>
                     <Color x:Key="SctWorkspaceSidebarColor">#F3F1F9</Color>
+                    <Color x:Key="SctTrImgBackdropColor">#E5E1EE</Color>
                     <Color x:Key="SctWorkspaceCardColor">#FFFFFF</Color>
                     <Color x:Key="SctWorkspaceElevatedColor">#FFFFFF</Color>
                     <Color x:Key="SctWorkspaceFieldColor">#F9F8FC</Color>
@@ -678,6 +681,7 @@
             <SolidColorBrush x:Key="SctAccentHoverBrush" Color="{DynamicResource SctAccentHoverColor}" />
             <SolidColorBrush x:Key="SctAccentPressedBrush" Color="{DynamicResource SctAccentPressedColor}" />
             <SolidColorBrush x:Key="SctBackgroundBrush" Color="{DynamicResource SctBackgroundColor}" />
+            <SolidColorBrush x:Key="SctTrImgBackdropBrush" Color="{DynamicResource SctTrImgBackdropColor}" />
             <SolidColorBrush x:Key="SctCardBrush" Color="{DynamicResource SctCardColor}" />
             <SolidColorBrush x:Key="SctPanelBrush" Color="{DynamicResource SctPanelColor}" />
             <SolidColorBrush x:Key="SctCardFillBrush" Color="{DynamicResource SctCardFillColor}" />

@@ -85,12 +85,19 @@ public partial class TranslationResultWindow : Window
     private Task? _imgTranslateTask;
     private CancellationTokenSource? _imgTranslateCts;
 
-    // 图像拖拽平移与瞬态缩放 HUD
+    // 图像拖拽平移与丝滑缩放动画
     private bool _imgPanning;
     private bool _imgPanCaptured;
     private AvaloniaPoint _imgPanStart;
     private Vector _imgPanStartOffset;
-    private DispatcherTimer? _zoomHudTimer;
+    private double _imgTargetScale = 1.0;
+    private DispatcherTimer? _zoomAnimTimer;
+    private double _zoomAnchorImgX;
+    private double _zoomAnchorImgY;
+    private double _zoomAnchorViewX;
+    private double _zoomAnchorViewY;
+    private bool _hasZoomAnchor;
+    private DispatcherTimer? _editDebounceTimer;
     private const string RestoreWindowIconPath = "M5 9h10v10H5V9zm2 2v6h6v-6H7zm2-6h10v10h-2V7H9V5z";
 
     private enum TextViewMode { Reading, Compare, Edit }
@@ -136,7 +143,7 @@ public partial class TranslationResultWindow : Window
 
     private int _hoverIndex = -1;
     private int _selectedIndex = -1;
-    private TextViewMode _viewMode = TextViewMode.Reading;
+    private TextViewMode _viewMode = TextViewMode.Edit;
 
     // 分隔线拖拽
     private bool _splitterDragging;
@@ -234,8 +241,9 @@ public partial class TranslationResultWindow : Window
         {
             win._units = result.Units.ToList();
             win.SyncViewsFromUnits();
-            win._viewMode = win._hasImage ? TextViewMode.Reading : TextViewMode.Edit;
+            win._viewMode = TextViewMode.Edit;
             win.SyncViewModeTabs();
+            win.ApplyDefaultTranslatedImageMode();
 
             win.SetMergedSourceTextQuiet(win._mergedSourceText);
             win.TxtTarget.Text = win._mergedTargetText;
@@ -247,6 +255,11 @@ public partial class TranslationResultWindow : Window
             if (hasPending)
             {
                 win._skipAutoPreGenOnOpen = true;
+                if (win._hasImage && win._translatedAvaloniaBitmap == null)
+                {
+                    win._autoRefreshTranslatedImageAfterText = true;
+                    win.ImgTranslatingOverlay.IsVisible = true;
+                }
                 int doneInit = win._units.Count(u => !string.IsNullOrWhiteSpace(u.Target));
                 win.SetStatus($"正在续翻剩余 {win._units.Count - doneInit}/{win._units.Count} 句…");
                 _ = win.DoTranslateAsync();
@@ -281,8 +294,9 @@ public partial class TranslationResultWindow : Window
         win.RebuildAlignedLines();
         win.RebuildMergedSourceFromCurrent();
 
-        win._viewMode = win._hasImage ? TextViewMode.Reading : TextViewMode.Edit;
+        win._viewMode = TextViewMode.Edit;
         win.SyncViewModeTabs();
+        win.ApplyDefaultTranslatedImageMode();
 
         win.SetMergedSourceTextQuiet(win._mergedSourceText);
         win.TxtTarget.Text = win._mergedTargetText;
@@ -294,6 +308,11 @@ public partial class TranslationResultWindow : Window
         if (string.IsNullOrEmpty(win.ActiveTargetText))
         {
             win._skipAutoPreGenOnOpen = true;
+            if (win._hasImage && win._translatedAvaloniaBitmap == null)
+            {
+                win._autoRefreshTranslatedImageAfterText = true;
+                win.ImgTranslatingOverlay.IsVisible = true;
+            }
             _ = win.DoTranslateAsync();
         }
         else
@@ -336,8 +355,37 @@ public partial class TranslationResultWindow : Window
         IconClose.Data = StreamGeometry.Parse(WorkspaceIconGeometry.Close);
         IconSwap.Data = StreamGeometry.Parse(TranslateIconGeometry.Swap);
         IconStatusEngineSpark.Data = StreamGeometry.Parse(TranslateIconGeometry.Spark);
-        IconRefresh.Data = StreamGeometry.Parse(TranslateIconGeometry.Refresh);
         IconEmpty.Data = StreamGeometry.Parse(TranslateIconGeometry.Document);
+    }
+
+    private void ApplyDefaultTranslatedImageMode()
+    {
+        if (!_hasImage) return;
+        _wantTranslatedImage = true;
+        _suppressImgEvents = true;
+        try
+        {
+            RadImgOriginal.IsChecked = false;
+            RadImgTranslated.IsChecked = true;
+        }
+        finally
+        {
+            _suppressImgEvents = false;
+        }
+
+        if (_translatedAvaloniaBitmap != null)
+        {
+            _showingTranslatedImage = true;
+            ImgTranslatingOverlay.IsVisible = false;
+            ImgPreview.Source = _translatedAvaloniaBitmap;
+            SyncOverlayBoxesForCurrentImageMode();
+        }
+        else
+        {
+            _showingTranslatedImage = false;
+            ImgPreview.Source = _origAvaloniaBitmap;
+            SyncOverlayBoxesForCurrentImageMode();
+        }
     }
 
     private void LoadSourceImageIfPresent()
@@ -421,7 +469,9 @@ public partial class TranslationResultWindow : Window
         if (_hasImage)
         {
             Dispatcher.UIThread.Post(() => FitImage(), DispatcherPriority.Loaded);
-            if (!_skipAutoPreGenOnOpen)
+            if (!_skipAutoPreGenOnOpen && _wantTranslatedImage && _translatedAvaloniaBitmap == null)
+                _ = EnsureTranslatedImageTaskAsync(interactive: true);
+            else if (!_skipAutoPreGenOnOpen)
                 StartPreGenerateTranslatedImageIfEligible();
         }
         UpdateStatusHint();
@@ -437,8 +487,11 @@ public partial class TranslationResultWindow : Window
         _imgTranslateCts?.Dispose();
         _imgTranslateCts = null;
 
-        _zoomHudTimer?.Stop();
-        _zoomHudTimer = null;
+        _zoomAnimTimer?.Stop();
+        _zoomAnimTimer = null;
+
+        _editDebounceTimer?.Stop();
+        _editDebounceTimer = null;
 
         _engineCache.Clear();
 
@@ -567,7 +620,6 @@ public partial class TranslationResultWindow : Window
         double w = Bounds.Width;
         if (w <= 0) return;
         TxtAppTitle.IsVisible = w >= 860;
-        TxtReTranslateLabel.IsVisible = w >= 720;
 
         if (!_hasImage || _isWideStrip) return;
 
@@ -1548,8 +1600,6 @@ public partial class TranslationResultWindow : Window
         ReadingScroll.IsVisible = !empty && !showSkeleton && _viewMode == TextViewMode.Reading;
         CompareScroll.IsVisible = !empty && !showSkeleton && _viewMode == TextViewMode.Compare;
         EditSplitGrid.IsVisible = _viewMode == TextViewMode.Edit;
-
-        BtnReTranslate.IsEnabled = !empty && !_loading && activeSrc.Length <= MaxInputChars;
     }
 
     private bool HasAnyVisibleTranslation()
@@ -1852,9 +1902,9 @@ public partial class TranslationResultWindow : Window
     {
         if (!_hasImage || _imgPixelW <= 0 || _imgPixelH <= 0) return 1.0;
         double estW = _imageOnTop ? Width : Width * _splitRatio;
-        double estH = _imageOnTop ? Height * _splitRatio : Height - 105;
-        double vw = ImgCanvasHost.Bounds.Width > 40 ? ImgCanvasHost.Bounds.Width - 36 : Math.Max(120, estW - 36);
-        double vh = ImgCanvasHost.Bounds.Height > 40 ? ImgCanvasHost.Bounds.Height - 36 : Math.Max(120, estH - 72);
+        double estH = _imageOnTop ? Height * _splitRatio : Height - 108;
+        double vw = ImgCanvasHost.Bounds.Width > 40 ? ImgCanvasHost.Bounds.Width - 42 : Math.Max(120, estW - 42);
+        double vh = ImgCanvasHost.Bounds.Height > 40 ? ImgCanvasHost.Bounds.Height - 42 : Math.Max(120, estH - 108);
         if (vw <= 10 || vh <= 10) return 1.0;
 
         // 超长竖图按适宽顶部对齐展示，普通图适应整图；自动适应上限锁定 1.0（只缩小不模糊放大）
@@ -1866,11 +1916,13 @@ public partial class TranslationResultWindow : Window
 
     private void FitImage(bool showHud = false)
     {
+        _zoomAnimTimer?.Stop();
+        _hasZoomAnchor = false;
         _imgAutoFit = true;
         ImgPaperFrame.VerticalAlignment = _isTallImage ? VerticalAlignment.Top : VerticalAlignment.Center;
-        ApplyImageScale(ComputeFitScale());
-        if (showHud)
-            ShowZoomHud($"已适应 · {Math.Round(_imgScale * 100)}%");
+        double fit = ComputeFitScale();
+        _imgTargetScale = fit;
+        ApplyImageScale(fit);
     }
 
     private void ApplyImageScale(double scale)
@@ -1882,23 +1934,136 @@ public partial class TranslationResultWindow : Window
         ImgContainer.Width = w;
         ImgContainer.Height = h;
         HighlightOverlay.Scale = _imgScale;
+        if (TxtZoomPct != null) TxtZoomPct.Text = $"{Math.Round(_imgScale * 100)}%";
+        UpdateZoomFitToggleUi();
     }
 
-    private void ShowZoomHud(string text)
+    private void UpdateZoomFitToggleUi()
     {
-        TxtZoomHud.Text = text;
-        ZoomHudPill.Opacity = 1;
-        _zoomHudTimer?.Stop();
-        _zoomHudTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1200) };
-        _zoomHudTimer.Tick += (_, _) =>
-        {
-            _zoomHudTimer?.Stop();
-            ZoomHudPill.Opacity = 0;
-        };
-        _zoomHudTimer.Start();
+        if (BtnZoomFitToggle == null || IconZoomOneToOne == null || IconZoomFit == null) return;
+        bool isOneToOne = !_imgAutoFit && Math.Abs(_imgScale - 1.0) < 0.015;
+        IconZoomOneToOne.IsVisible = !isOneToOne;
+        IconZoomFit.IsVisible = isOneToOne;
+        ToolTip.SetTip(BtnZoomFitToggle, isOneToOne ? "适应窗口 (Ctrl+0)" : "原始大小 (100%)");
     }
 
-    private void OnImgCanvasDoubleTapped(object? sender, TappedEventArgs e) => FitImage(showHud: true);
+    private void StartSmoothZoomTo(double targetScale, AvaloniaPoint? anchorInScroll = null, AvaloniaPoint? anchorInImg = null)
+    {
+        if (!_hasImage) return;
+        _imgTargetScale = Math.Clamp(targetScale, MinZoom, MaxZoom);
+
+        if (anchorInScroll.HasValue && anchorInImg.HasValue)
+        {
+            _zoomAnchorViewX = anchorInScroll.Value.X;
+            _zoomAnchorViewY = anchorInScroll.Value.Y;
+            _zoomAnchorImgX = anchorInImg.Value.X / Math.Max(0.01, _imgScale);
+            _zoomAnchorImgY = anchorInImg.Value.Y / Math.Max(0.01, _imgScale);
+            _hasZoomAnchor = true;
+        }
+        else if (!_hasZoomAnchor)
+        {
+            double vpW = ImgScroll.Viewport.Width > 1 ? ImgScroll.Viewport.Width : ImgCanvasHost.Bounds.Width;
+            double vpH = ImgScroll.Viewport.Height > 1 ? ImgScroll.Viewport.Height : ImgCanvasHost.Bounds.Height;
+            const double framePad = 21.0;
+            _zoomAnchorViewX = vpW * 0.5;
+            _zoomAnchorViewY = vpH * 0.5;
+            _zoomAnchorImgX = ImgContainer.Width + framePad * 2 > vpW
+                ? (ImgScroll.Offset.X + _zoomAnchorViewX - framePad) / Math.Max(0.01, _imgScale)
+                : _imgPixelW * 0.5;
+            _zoomAnchorImgY = ImgContainer.Height + framePad * 2 > vpH
+                ? (ImgScroll.Offset.Y + _zoomAnchorViewY - framePad) / Math.Max(0.01, _imgScale)
+                : _imgPixelH * 0.5;
+            _hasZoomAnchor = true;
+        }
+
+        if (_zoomAnimTimer == null)
+        {
+            _zoomAnimTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(16) };
+            _zoomAnimTimer.Tick += OnZoomAnimTick;
+        }
+        if (!_zoomAnimTimer.IsEnabled)
+            _zoomAnimTimer.Start();
+    }
+
+    private void OnZoomAnimTick(object? sender, EventArgs e)
+    {
+        if (!_hasImage)
+        {
+            _zoomAnimTimer?.Stop();
+            return;
+        }
+
+        double diff = _imgTargetScale - _imgScale;
+        double next = Math.Abs(diff) < 0.0015 ? _imgTargetScale : _imgScale + diff * 0.35;
+        ApplyImageScale(next);
+
+        if (_hasZoomAnchor)
+        {
+            ImgScroll.UpdateLayout();
+            const double framePad = 21.0;
+            double vpW = ImgScroll.Viewport.Width;
+            double vpH = ImgScroll.Viewport.Height;
+            double contentW = ImgContainer.Width + framePad * 2;
+            double contentH = ImgContainer.Height + framePad * 2;
+
+            double offX = contentW > vpW
+                ? Math.Clamp(framePad + _zoomAnchorImgX * _imgScale - _zoomAnchorViewX, 0, Math.Max(0, ImgScroll.Extent.Width - vpW))
+                : 0;
+            double offY = contentH > vpH
+                ? Math.Clamp(framePad + _zoomAnchorImgY * _imgScale - _zoomAnchorViewY, 0, Math.Max(0, ImgScroll.Extent.Height - vpH))
+                : 0;
+            ImgScroll.Offset = new Vector(offX, offY);
+        }
+
+        if (Math.Abs(_imgTargetScale - _imgScale) < 0.0015)
+        {
+            _zoomAnimTimer?.Stop();
+            _hasZoomAnchor = false;
+        }
+    }
+
+    private void OnZoomOutClick(object? sender, RoutedEventArgs e)
+    {
+        if (!_hasImage) return;
+        _imgAutoFit = false;
+        _hasZoomAnchor = false;
+        StartSmoothZoomTo(_imgTargetScale / 1.2);
+    }
+
+    private void OnZoomInClick(object? sender, RoutedEventArgs e)
+    {
+        if (!_hasImage) return;
+        _imgAutoFit = false;
+        _hasZoomAnchor = false;
+        StartSmoothZoomTo(_imgTargetScale * 1.2);
+    }
+
+    private void OnZoomFitToggleClick(object? sender, RoutedEventArgs e)
+    {
+        if (!_hasImage) return;
+        _hasZoomAnchor = false;
+        bool isOneToOne = !_imgAutoFit && Math.Abs(_imgScale - 1.0) < 0.015;
+        if (isOneToOne)
+        {
+            _imgAutoFit = true;
+            ImgPaperFrame.VerticalAlignment = _isTallImage ? VerticalAlignment.Top : VerticalAlignment.Center;
+            StartSmoothZoomTo(ComputeFitScale());
+        }
+        else
+        {
+            _imgAutoFit = false;
+            StartSmoothZoomTo(1.0);
+        }
+    }
+
+    private void OnImgCanvasDoubleTapped(object? sender, TappedEventArgs e)
+    {
+        if (!_hasImage) return;
+        _hasZoomAnchor = false;
+        _imgAutoFit = true;
+        ImgPaperFrame.VerticalAlignment = _isTallImage ? VerticalAlignment.Top : VerticalAlignment.Center;
+        StartSmoothZoomTo(ComputeFitScale());
+    }
 
     private void OnImgCanvasWheel(object? sender, PointerWheelEventArgs e)
     {
@@ -1907,30 +2072,21 @@ public partial class TranslationResultWindow : Window
         if (_isTallImage && !e.KeyModifiers.HasFlag(KeyModifiers.Control)) return;
         if (Math.Abs(e.Delta.Y) < 1e-6) return;
 
-        double oldScale = _imgScale;
-        double newScale = Math.Clamp(oldScale * (e.Delta.Y > 0 ? 1.15 : 1.0 / 1.15), MinZoom, MaxZoom);
-        if (Math.Abs(newScale - oldScale) < 0.001) return;
-
-        var cursorInScroll = e.GetPosition(ImgScroll);
-        double relX = (ImgScroll.Offset.X + cursorInScroll.X) / Math.Max(0.01, oldScale);
-        double relY = (ImgScroll.Offset.Y + cursorInScroll.Y) / Math.Max(0.01, oldScale);
+        double factor = Math.Pow(1.14, e.Delta.Y);
+        double baseTarget = _zoomAnimTimer?.IsEnabled == true ? _imgTargetScale : _imgScale;
+        double target = Math.Clamp(baseTarget * factor, MinZoom, MaxZoom);
+        if (Math.Abs(target - _imgScale) < 0.001 && Math.Abs(target - _imgTargetScale) < 0.001) return;
 
         _imgAutoFit = false;
-        ApplyImageScale(newScale);
-
-        double maxOffX = Math.Max(0, ImgContainer.Width - ImgScroll.Viewport.Width + 36);
-        double maxOffY = Math.Max(0, ImgContainer.Height - ImgScroll.Viewport.Height + 36);
-        ImgScroll.Offset = new Vector(
-            Math.Clamp(relX * newScale - cursorInScroll.X, 0, maxOffX),
-            Math.Clamp(relY * newScale - cursorInScroll.Y, 0, maxOffY));
-
-        ShowZoomHud($"{Math.Round(newScale * 100)}%");
+        StartSmoothZoomTo(target, e.GetPosition(ImgScroll), e.GetPosition(ImgContainer));
         e.Handled = true;
     }
 
     private void OnImgCanvasPointerPressed(object? sender, PointerPressedEventArgs e)
     {
         if (!_hasImage || !e.GetCurrentPoint(ImgCanvasHost).Properties.IsLeftButtonPressed) return;
+        _zoomAnimTimer?.Stop();
+        _hasZoomAnchor = false;
         _imgPanning = true;
         _imgPanCaptured = false;
         _imgPanStart = e.GetPosition(ImgCanvasHost);
@@ -2139,13 +2295,13 @@ public partial class TranslationResultWindow : Window
     {
         if (BtnCopy != null)
         {
-            BtnCopy.Content = _viewMode == TextViewMode.Compare ? "复制双语" : "复制译文";
-            ToolTip.SetTip(BtnCopy, _viewMode == TextViewMode.Compare ? "复制双语对照内容（Ctrl+Shift+C）" : "复制全部译文（Ctrl+Shift+C）");
+            BtnCopy.Content = "复制译文";
+            ToolTip.SetTip(BtnCopy, "复制全部译文（Ctrl+Shift+C）");
         }
-        if (BtnCopyAux != null)
+        if (BtnCopySource != null)
         {
-            BtnCopyAux.Content = _viewMode == TextViewMode.Compare ? "复制译文" : "复制原文";
-            ToolTip.SetTip(BtnCopyAux, _viewMode == TextViewMode.Compare ? "复制全部译文" : "复制全部原文");
+            BtnCopySource.Content = "复制原文";
+            ToolTip.SetTip(BtnCopySource, "复制全部原文");
         }
     }
 
@@ -2359,73 +2515,7 @@ public partial class TranslationResultWindow : Window
 
         if (_engineCache.TryGetValue((newKey, _currentSourceLang, _currentTargetLang), out var snap))
         {
-            _loading = false;
-            StatusDot.Classes.Set("busy", false);
-
-            _units = snap.Units.ToList();
-            _lineSourceText = snap.LineSourceText;
-            _lineTargetText = snap.LineTargetText;
-            _mergedSourceText = snap.MergedSourceText;
-            _mergedTargetText = snap.MergedTargetText;
-            _detectedSourceLang = snap.DetectedSourceLang;
-            if (_units.Count > 0)
-                SyncViewsFromUnits();
-            else
-            {
-                SyncMergedTargetParagraphs();
-                RebuildAlignedLines();
-            }
-            SetMergedSourceTextQuiet(_mergedSourceText);
-            TxtTarget.Text = _mergedTargetText;
-            SyncLanguageCombos();
-            RebuildViews();
-
-            _translatedAvaloniaBitmap?.Dispose();
-            _translatedAvaloniaBitmap = null;
-            _translatedImagePng = snap.TranslatedImagePng;
-            _translatedBlocks = snap.TranslatedBlocks ?? Array.Empty<RenderedTextBlockRect>();
-            RebuildTranslatedOverlayMapping();
-            if (_translatedImagePng is { Length: > 0 })
-            {
-                try
-                {
-                    using var ms = new MemoryStream(_translatedImagePng);
-                    _translatedAvaloniaBitmap = new AvaloniaBitmap(ms);
-                }
-                catch { }
-            }
-
-            if (wasShowingTranslatedImg)
-            {
-                if (_translatedAvaloniaBitmap != null)
-                {
-                    _wantTranslatedImage = true;
-                    _showingTranslatedImage = true;
-                    ImgTranslatingOverlay.IsVisible = false;
-                    ImgPreview.Source = _translatedAvaloniaBitmap;
-                    SyncOverlayBoxesForCurrentImageMode();
-                    SetStatus($"已切换至 {_engineName}");
-                }
-                else
-                {
-                    _wantTranslatedImage = true;
-                    _showingTranslatedImage = false;
-                    ImgPreview.Source = _origAvaloniaBitmap;
-                    SyncOverlayBoxesForCurrentImageMode();
-                    _ = EnsureTranslatedImageTaskAsync(interactive: true);
-                    SetStatus($"已切换至 {_engineName} · 正在生成翻译图…");
-                }
-            }
-            else
-            {
-                ImgTranslatingOverlay.IsVisible = false;
-                ImgPreview.Source = _origAvaloniaBitmap;
-                _showingTranslatedImage = false;
-                SyncOverlayBoxesForCurrentImageMode();
-                if (_translatedAvaloniaBitmap == null)
-                    StartPreGenerateTranslatedImageIfEligible();
-                SetStatus($"已切换至 {_engineName}");
-            }
+            RestoreSnapshot(snap, wasShowingTranslatedImg);
             return;
         }
 
@@ -2509,16 +2599,85 @@ public partial class TranslationResultWindow : Window
         return 0;
     }
 
+    private void RestoreSnapshot(EngineSnapshot snap, bool wasShowingTranslatedImg)
+    {
+        _loading = false;
+        StatusDot.Classes.Set("busy", false);
+
+        _units = snap.Units.ToList();
+        _lineSourceText = snap.LineSourceText;
+        _lineTargetText = snap.LineTargetText;
+        _mergedSourceText = snap.MergedSourceText;
+        _mergedTargetText = snap.MergedTargetText;
+        _detectedSourceLang = snap.DetectedSourceLang;
+        if (_units.Count > 0)
+            SyncViewsFromUnits();
+        else
+        {
+            SyncMergedTargetParagraphs();
+            RebuildAlignedLines();
+        }
+        SetMergedSourceTextQuiet(_mergedSourceText);
+        TxtTarget.Text = _mergedTargetText;
+        SyncLanguageCombos();
+        RebuildViews();
+
+        _translatedAvaloniaBitmap?.Dispose();
+        _translatedAvaloniaBitmap = null;
+        _translatedImagePng = snap.TranslatedImagePng;
+        _translatedBlocks = snap.TranslatedBlocks ?? Array.Empty<RenderedTextBlockRect>();
+        RebuildTranslatedOverlayMapping();
+        if (_translatedImagePng is { Length: > 0 })
+        {
+            try
+            {
+                using var ms = new MemoryStream(_translatedImagePng);
+                _translatedAvaloniaBitmap = new AvaloniaBitmap(ms);
+            }
+            catch { }
+        }
+
+        if (wasShowingTranslatedImg)
+        {
+            if (_translatedAvaloniaBitmap != null)
+            {
+                _wantTranslatedImage = true;
+                _showingTranslatedImage = true;
+                ImgTranslatingOverlay.IsVisible = false;
+                ImgPreview.Source = _translatedAvaloniaBitmap;
+                SyncOverlayBoxesForCurrentImageMode();
+                SetStatus($"已切换至 {_engineName}");
+            }
+            else
+            {
+                _wantTranslatedImage = true;
+                _showingTranslatedImage = false;
+                ImgPreview.Source = _origAvaloniaBitmap;
+                SyncOverlayBoxesForCurrentImageMode();
+                _ = EnsureTranslatedImageTaskAsync(interactive: true);
+                SetStatus($"已切换至 {_engineName} · 正在生成翻译图…");
+            }
+        }
+        else
+        {
+            ImgTranslatingOverlay.IsVisible = false;
+            ImgPreview.Source = _origAvaloniaBitmap;
+            _showingTranslatedImage = false;
+            SyncOverlayBoxesForCurrentImageMode();
+            if (_translatedAvaloniaBitmap == null)
+                StartPreGenerateTranslatedImageIfEligible();
+            SetStatus($"已切换至 {_engineName}");
+        }
+    }
+
     private void OnSourceLangChanged(object? sender, SelectionChangedEventArgs e)
     {
         if (_suppressLangEvents) return;
         if (CmbSourceLang.SelectedItem is ComboBoxItem item)
         {
-            _currentSourceLang = item.Tag?.ToString() ?? TranslationLanguage.Auto;
-            ClearInactiveTranslationCache();
-            InvalidateTranslatedImageCache();
-            SyncLanguageCombos();
-            _ = DoTranslateAsync();
+            string next = item.Tag?.ToString() ?? TranslationLanguage.Auto;
+            if (string.Equals(next, _currentSourceLang, StringComparison.OrdinalIgnoreCase)) return;
+            TriggerLanguageChangeTranslate(next, _currentTargetLang);
         }
     }
 
@@ -2527,12 +2686,44 @@ public partial class TranslationResultWindow : Window
         if (_suppressLangEvents) return;
         if (CmbTargetLang.SelectedItem is ComboBoxItem item)
         {
-            _currentTargetLang = item.Tag?.ToString() ?? TranslationLanguage.ChineseSimplified;
-            ClearInactiveTranslationCache();
-            InvalidateTranslatedImageCache();
-            SyncLanguageCombos();
-            _ = DoTranslateAsync();
+            string next = item.Tag?.ToString() ?? TranslationLanguage.ChineseSimplified;
+            if (string.Equals(next, _currentTargetLang, StringComparison.OrdinalIgnoreCase)) return;
+            TriggerLanguageChangeTranslate(_currentSourceLang, next);
         }
+    }
+
+    private void TriggerLanguageChangeTranslate(string nextSrc, string nextTgt)
+    {
+        _editDebounceTimer?.Stop();
+        bool wasImg = _showingTranslatedImage || _wantTranslatedImage;
+        SaveCurrentToEngineCache();
+        _currentSourceLang = nextSrc;
+        _currentTargetLang = nextTgt;
+        SyncLanguageCombos();
+
+        if (_engineCache.TryGetValue((GetEngineKey(_config), _currentSourceLang, _currentTargetLang), out var cached))
+        {
+            RestoreSnapshot(cached, wasImg);
+            return;
+        }
+
+        _cts?.Cancel();
+        _cts?.Dispose();
+        _cts = null;
+        ClearInactiveTranslationCache();
+        InvalidateTranslatedImageCache(preserveTranslatedTab: wasImg);
+        if (wasImg && _hasImage && _sourceImagePng != null)
+        {
+            _autoRefreshTranslatedImageAfterText = true;
+            _wantTranslatedImage = true;
+            ImgTranslatingOverlay.IsVisible = true;
+        }
+        for (int k = 0; k < _units.Count; k++)
+            _units[k] = _units[k] with { Target = string.Empty };
+        _mergedTargetText = string.Empty;
+        _lineTargetText = string.Empty;
+        _mergedTargetParas.Clear();
+        _ = DoTranslateAsync();
     }
 
     private void ClearInactiveTranslationCache()
@@ -2559,11 +2750,19 @@ public partial class TranslationResultWindow : Window
                 ? TranslateDetectedToInternal(_detectedSourceLang)
                 : TranslationLanguage.ChineseSimplified;
         }
+        _editDebounceTimer?.Stop();
+        bool wasImg = _showingTranslatedImage || _wantTranslatedImage;
         _currentSourceLang = newSource;
         _currentTargetLang = newTarget;
         _engineCache.Clear();
         _units.Clear();
-        InvalidateTranslatedImageCache();
+        InvalidateTranslatedImageCache(preserveTranslatedTab: wasImg);
+        if (wasImg && _hasImage && _sourceImagePng != null)
+        {
+            _autoRefreshTranslatedImageAfterText = true;
+            _wantTranslatedImage = true;
+            ImgTranslatingOverlay.IsVisible = true;
+        }
         SyncLanguageCombos();
 
         if (_viewMode != TextViewMode.Compare)
@@ -2617,7 +2816,11 @@ public partial class TranslationResultWindow : Window
 
     // ── 翻译执行 ──────────────────────────────────────────────
 
-    private Task DoTranslateAsync() => TranslateAsync(new TranslationService(_config));
+    private Task DoTranslateAsync()
+    {
+        _editDebounceTimer?.Stop();
+        return TranslateAsync(new TranslationService(_config));
+    }
 
     private void UpdateUnitTranslationInPlace(int unitIdx, string targetText)
     {
@@ -2697,7 +2900,6 @@ public partial class TranslationResultWindow : Window
                 requestUnits = _units.ToList();
         }
 
-        TxtReTranslateLabel.Text = "重新翻译";
         SetLoading(true);
         var sw = Stopwatch.StartNew();
 
@@ -2952,7 +3154,7 @@ public partial class TranslationResultWindow : Window
         if (!_hasImage)
             TxtHint.Text = "Ctrl+Enter 翻译";
         else if (_viewMode == TextViewMode.Edit)
-            TxtHint.Text = "修改原文后按 Ctrl+Enter 翻译";
+            TxtHint.Text = "修改原文自动翻译 · Ctrl+Enter 立即翻译";
         else if (_isTallImage)
             TxtHint.Text = "滚轮浏览 · Ctrl+滚轮缩放 · 双击适应";
         else
@@ -2979,25 +3181,41 @@ public partial class TranslationResultWindow : Window
         _mergedSourceParas = SplitParagraphs(_mergedSourceText).ToList();
         _mergedSourceEdited = true;
         _units.Clear();
-        TxtReTranslateLabel.Text = "翻译";
         if (!HasDistinctMergedText)
             _lineSourceText = _mergedSourceText;
         UpdateLinkageEnabledState();
         UpdateLabels();
         UpdateVisibleTextView();
+
+        if (string.IsNullOrWhiteSpace(newText))
+        {
+            _editDebounceTimer?.Stop();
+            return;
+        }
+        if (_editDebounceTimer == null)
+        {
+            _editDebounceTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(650) };
+            _editDebounceTimer.Tick += (_, _) =>
+            {
+                _editDebounceTimer?.Stop();
+                if (!string.IsNullOrWhiteSpace(_mergedSourceText))
+                    _ = DoTranslateAsync();
+            };
+        }
+        _editDebounceTimer.Stop();
+        _editDebounceTimer.Start();
     }
 
-    // ── 复制与标题栏交互 ──────────────────────────────────────
+    // ── 复制、设置与标题栏交互 ──────────────────────────────────
 
-    private void OnReTranslateClick(object? sender, RoutedEventArgs e)
+    private void OnCopySourceClick(object? sender, RoutedEventArgs e)
     {
-        _engineCache.Remove((GetEngineKey(_config), _currentSourceLang, _currentTargetLang));
-        bool wasImg = _showingTranslatedImage || _wantTranslatedImage;
-        InvalidateTranslatedImageCache(preserveTranslatedTab: wasImg);
-        _autoRefreshTranslatedImageAfterText = wasImg && _hasImage && _sourceImagePng != null;
-        for (int k = 0; k < _units.Count; k++)
-            _units[k] = _units[k] with { Target = string.Empty };
-        _ = DoTranslateAsync();
+        if (_viewMode == TextViewMode.Edit && !string.IsNullOrEmpty(TxtSource.SelectedText))
+        {
+            CopyWithStatus(TxtSource.SelectedText, "已复制选中原文");
+            return;
+        }
+        CopyWithStatus(_mergedSourceText, "原文已复制到剪贴板");
     }
 
     private void OnCopyClick(object? sender, RoutedEventArgs e)
@@ -3007,23 +3225,13 @@ public partial class TranslationResultWindow : Window
             CopyWithStatus(TxtTarget.SelectedText, "已复制选中译文");
             return;
         }
-        if (_viewMode == TextViewMode.Compare)
-        {
-            string combined = string.Join("\n\n", _alignedLines.Select(l => $"{l.Source}\n{l.Target}"));
-            CopyWithStatus(combined, "双语内容已复制到剪贴板");
-        }
-        else
-        {
-            CopyWithStatus(_mergedTargetText, "译文已复制到剪贴板");
-        }
+        CopyWithStatus(_mergedTargetText, "译文已复制到剪贴板");
     }
 
-    private void OnCopyAuxClick(object? sender, RoutedEventArgs e)
+    private void OnSettingsClick(object? sender, RoutedEventArgs e)
     {
-        if (_viewMode == TextViewMode.Compare)
-            CopyWithStatus(_mergedTargetText, "译文已复制到剪贴板");
-        else
-            CopyWithStatus(_mergedSourceText, "原文已复制到剪贴板");
+        if (Avalonia.Application.Current is App app)
+            app.OpenSettingsTranslate();
     }
 
     private void CopyWithStatus(string? text, string message)
@@ -3075,6 +3283,9 @@ public partial class TranslationResultWindow : Window
         if (ctrl && !shift && e.Key == Key.S) { e.Handled = true; OnSwapClick(null, new RoutedEventArgs()); return; }
         if (ctrl && shift && e.Key == Key.C) { e.Handled = true; OnCopyClick(null, new RoutedEventArgs()); return; }
         if (ctrl && !shift && e.Key == Key.R) { e.Handled = true; _ = DoTranslateAsync(); return; }
+        if (_hasImage && ctrl && (e.Key is Key.OemPlus or Key.Add)) { e.Handled = true; OnZoomInClick(null, new RoutedEventArgs()); return; }
+        if (_hasImage && ctrl && (e.Key is Key.OemMinus or Key.Subtract)) { e.Handled = true; OnZoomOutClick(null, new RoutedEventArgs()); return; }
+        if (_hasImage && ctrl && (e.Key is Key.D0 or Key.NumPad0)) { e.Handled = true; _hasZoomAnchor = false; _imgAutoFit = true; ImgPaperFrame.VerticalAlignment = _isTallImage ? VerticalAlignment.Top : VerticalAlignment.Center; StartSmoothZoomTo(ComputeFitScale()); return; }
         if (e.Key == Key.Escape)
         {
             if (CmbSourceLang.IsDropDownOpen || CmbTargetLang.IsDropDownOpen) return;
