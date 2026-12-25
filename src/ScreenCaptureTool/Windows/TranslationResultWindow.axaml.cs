@@ -1291,22 +1291,14 @@ public partial class TranslationResultWindow : Window
         {
             var srcSet = new HashSet<int>(_paragraphGroups[pIdx].BoxIndices);
             var matchedLines = new List<int>();
-            int matchedBlockIdx = -1;
-            int bestOverlap = 0;
 
             for (int bi = 0; bi < _translatedBlocks.Count; bi++)
             {
                 var tb = _translatedBlocks[bi];
-                int overlap = tb.SourceLineIndices.Count(idx => srcSet.Contains(idx));
-                if (overlap > 0 && blockLineOffsets.TryGetValue(bi, out var span))
+                if (tb.SourceLineIndices.Any(idx => srcSet.Contains(idx)) && blockLineOffsets.TryGetValue(bi, out var span))
                 {
                     for (int k = 0; k < span.Count; k++)
                         matchedLines.Add(span.Start + k);
-                    if (overlap > bestOverlap)
-                    {
-                        bestOverlap = overlap;
-                        matchedBlockIdx = bi;
-                    }
                 }
             }
 
@@ -1315,32 +1307,73 @@ public partial class TranslationResultWindow : Window
                 matchedLines.Sort();
                 _paraTranslatedBoxIndices[pIdx] = matchedLines.ToArray();
             }
+        }
 
-            if (matchedBlockIdx >= 0 && blockLineOffsets.TryGetValue(matchedBlockIdx, out var bSpan) && bSpan.Count > 0)
+        // 建立「语义单元 ↔ 所有相交翻译块」双向映射，避免单单元跨多块时只高亮最大重叠块而漏框
+        var unitBlocks = new List<int>[_alignedLines.Count];
+        var blockUnits = new Dictionary<int, List<int>>();
+        for (int uIdx = 0; uIdx < _alignedLines.Count; uIdx++)
+        {
+            var uSet = new HashSet<int>(_alignedLines[uIdx].OcrBoxIndices);
+            var hitBlocks = new List<int>();
+            for (int bi = 0; bi < _translatedBlocks.Count; bi++)
             {
-                var members = new List<int>();
-                for (int uIdx = 0; uIdx < _alignedLines.Count; uIdx++)
+                if (_translatedBlocks[bi].SourceLineIndices.Any(idx => uSet.Contains(idx)))
                 {
-                    if (_alignedLines[uIdx].ParagraphIndex == pIdx)
-                        members.Add(uIdx);
+                    hitBlocks.Add(bi);
+                    if (!blockUnits.TryGetValue(bi, out var list))
+                    {
+                        list = new List<int>();
+                        blockUnits[bi] = list;
+                    }
+                    list.Add(uIdx);
                 }
+            }
+            unitBlocks[uIdx] = hitBlocks;
+        }
 
-                int totalLen = Math.Max(1, members.Sum(idx => Math.Max(1, _alignedLines[idx].Target.Length)));
-                int acc = 0;
-                foreach (int uIdx in members)
+        for (int uIdx = 0; uIdx < _alignedLines.Count; uIdx++)
+        {
+            var mappedSet = new SortedSet<int>();
+            foreach (int bi in unitBlocks[uIdx])
+            {
+                if (!blockLineOffsets.TryGetValue(bi, out var bSpan) || bSpan.Count <= 0)
+                    continue;
+
+                var members = blockUnits[bi];
+                if (members.Count <= 1)
                 {
-                    int len = Math.Max(1, _alignedLines[uIdx].Target.Length);
-                    double f0 = acc / (double)totalLen;
-                    double f1 = (acc + len) / (double)totalLen;
-                    acc += len;
-
-                    int l0 = Math.Clamp((int)Math.Floor(f0 * bSpan.Count), 0, bSpan.Count - 1);
-                    int l1 = Math.Clamp((int)Math.Ceiling(f1 * bSpan.Count) - 1, l0, bSpan.Count - 1);
-                    var mapped = new int[l1 - l0 + 1];
-                    for (int k = 0; k < mapped.Length; k++)
-                        mapped[k] = bSpan.Start + l0 + k;
-                    _unitTranslatedBoxIndices[uIdx] = mapped;
+                    for (int k = 0; k < bSpan.Count; k++)
+                        mappedSet.Add(bSpan.Start + k);
                 }
+                else
+                {
+                    int totalLen = Math.Max(1, members.Sum(idx => Math.Max(1, _alignedLines[idx].Target.Length)));
+                    int acc = 0;
+                    foreach (int mIdx in members)
+                    {
+                        int len = Math.Max(1, _alignedLines[mIdx].Target.Length);
+                        double f0 = acc / (double)totalLen;
+                        double f1 = (acc + len) / (double)totalLen;
+                        acc += len;
+                        if (mIdx != uIdx) continue;
+
+                        int l0 = Math.Clamp((int)Math.Floor(f0 * bSpan.Count), 0, bSpan.Count - 1);
+                        int l1 = Math.Clamp((int)Math.Ceiling(f1 * bSpan.Count) - 1, l0, bSpan.Count - 1);
+                        for (int k = l0; k <= l1; k++)
+                            mappedSet.Add(bSpan.Start + k);
+                        break;
+                    }
+                }
+            }
+
+            if (mappedSet.Count > 0)
+            {
+                _unitTranslatedBoxIndices[uIdx] = mappedSet.ToArray();
+            }
+            else if (_paraTranslatedBoxIndices.TryGetValue(_alignedLines[uIdx].ParagraphIndex, out var pFallback))
+            {
+                _unitTranslatedBoxIndices[uIdx] = pFallback;
             }
         }
     }

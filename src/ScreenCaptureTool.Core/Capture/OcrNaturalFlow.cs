@@ -73,9 +73,8 @@ public static class OcrNaturalFlow
         float medH = CalculateMedianHeight(validBoxes);
         ReorderTiltedRuns(validBoxes, origIndices, medH);
         float medGap = CalculateMedianGap(validBoxes, medH);
-        var paragraphs = GroupBoxesIntoParagraphs(validBoxes, medH, medGap);
+        var paragraphs = GroupBoxesIntoParagraphs(validBoxes, origIndices, medH, medGap);
 
-        int cursor = 0;
         int paraIdx = 0;
         foreach (var para in paragraphs)
         {
@@ -84,8 +83,8 @@ public static class OcrNaturalFlow
             var paraTexts = new List<string>(para.Count);
             for (int k = 0; k < para.Count; k++)
             {
-                paraBoxIndices[k] = origIndices[cursor++];
-                paraTexts.Add(para[k].Text);
+                paraBoxIndices[k] = para[k].OrigIdx;
+                paraTexts.Add(para[k].Box.Text);
             }
 
             if (para.Count == 1)
@@ -301,6 +300,9 @@ public static class OcrNaturalFlow
                 if (CommonAbbrs.Contains(token + ".")) continue;
                 if (i + 1 < text.Length && char.IsLetterOrDigit(text[i + 1])) continue;
                 if (token.Length == 1 && char.IsUpper(token[0])) continue;
+                int nextIdx = i + 1;
+                while (nextIdx < text.Length && (text[nextIdx] == ' ' || text[nextIdx] == '\t')) nextIdx++;
+                if (nextIdx < text.Length && char.IsLower(text[nextIdx])) continue;
             }
             int end = i + 1;
             while (end < text.Length && "。！？!?\"'”’」』)）]】".IndexOf(text[end]) >= 0) end++;
@@ -342,45 +344,322 @@ public static class OcrNaturalFlow
         float medH = CalculateMedianHeight(validBoxes);
         ReorderTiltedRuns(validBoxes, origIndices, medH);
         float medGap = CalculateMedianGap(validBoxes, medH);
-        var paragraphs = GroupBoxesIntoParagraphs(validBoxes, medH, medGap);
+        var paragraphs = GroupBoxesIntoParagraphs(validBoxes, origIndices, medH, medGap);
 
-        int cursor = 0;
         foreach (var para in paragraphs)
         {
             if (para.Count == 0) continue;
             var boxIndices = new int[para.Count];
             for (int k = 0; k < para.Count; k++)
-                boxIndices[k] = origIndices[cursor++];
-            string paraText = JoinParagraphLines(para.Select(b => b.Text));
+                boxIndices[k] = para[k].OrigIdx;
+            string paraText = JoinParagraphLines(para.Select(b => b.Box.Text));
             if (!string.IsNullOrWhiteSpace(paraText))
                 result.Add(new OcrParagraphGroup(paraText, boxIndices));
         }
         return MergeStandaloneOrderedMarkerGroups(result);
     }
 
-    private static List<List<OcrResultBox>> GroupBoxesIntoParagraphs(List<OcrResultBox> boxes, float medH, float medGap)
+    private static List<List<(OcrResultBox Box, int OrigIdx)>> GroupBoxesIntoParagraphs(
+        List<OcrResultBox> boxes,
+        List<int> origIndices,
+        float medH,
+        float medGap)
     {
-        var paragraphs = new List<List<OcrResultBox>>();
-        var currentPara = new List<OcrResultBox> { boxes[0] };
-        for (int i = 1; i < boxes.Count; i++)
+        int n = boxes.Count;
+        var heights = new float[n];
+        var angles = new float[n];
+        for (int i = 0; i < n; i++)
         {
-            var prev = boxes[i - 1];
-            var curr = boxes[i];
-            if (ShouldBreakParagraph(prev, curr, medH, medGap))
+            float h = OrientedGeometry.MeasurePolygonSize(boxes[i].Polygon, boxes[i].Bounds, isVertical: false).Height;
+            heights[i] = h > 1f ? h : MathF.Max(1f, boxes[i].Bounds.Height);
+            angles[i] = OrientedGeometry.EstimateRawAngleDeg(boxes[i].Polygon, false);
+        }
+
+        var bestPrev = new int[n];
+        var bestGap = new float[n];
+        var bestOverlapRatio = new float[n];
+        Array.Fill(bestPrev, -1);
+
+        static void ProjectPair(
+            OcrResultBox a, OcrResultBox b, float avgAng,
+            out float aLeft, out float aRight, out float aW, out float aCy,
+            out float bLeft, out float bRight, out float bW, out float bCy,
+            out float gapY, out bool useLocal, out float ox, out float oy)
+        {
+            if (MathF.Abs(avgAng) >= OrientedGeometry.MinTiltAngleDeg)
             {
-                paragraphs.Add(currentPara);
-                currentPara = new List<OcrResultBox> { curr };
+                useLocal = true;
+                ox = a.Bounds.Left + a.Bounds.Width * 0.5f;
+                oy = a.Bounds.Top + a.Bounds.Height * 0.5f;
+                var pL = OrientedGeometry.ProjectToLocal(a.Polygon, a.Bounds, ox, oy, avgAng);
+                var cL = OrientedGeometry.ProjectToLocal(b.Polygon, b.Bounds, ox, oy, avgAng);
+                aLeft = pL.MinU; aRight = pL.MaxU; aW = pL.Width; aCy = pL.CenterV;
+                bLeft = cL.MinU; bRight = cL.MaxU; bW = cL.Width; bCy = cL.CenterV;
+                gapY = cL.MinV - pL.MaxV;
             }
             else
             {
-                currentPara.Add(curr);
+                useLocal = false;
+                ox = 0f; oy = 0f;
+                aLeft = a.Bounds.Left; aRight = a.Bounds.Right; aW = a.Bounds.Width; aCy = (a.Bounds.Top + a.Bounds.Bottom) * 0.5f;
+                bLeft = b.Bounds.Left; bRight = b.Bounds.Right; bW = b.Bounds.Width; bCy = (b.Bounds.Top + b.Bounds.Bottom) * 0.5f;
+                gapY = b.Bounds.Top - a.Bounds.Bottom;
             }
         }
-        if (currentPara.Count > 0) paragraphs.Add(currentPara);
-        return paragraphs;
+
+        for (int j = 0; j < n; j++)
+        {
+            int chosen = -1;
+            float chosenGap = float.MaxValue;
+            float chosenRatio = -1f;
+
+            for (int i = 0; i < n; i++)
+            {
+                if (i == j) continue;
+                if (MathF.Abs(angles[i] - angles[j]) > 6f) continue;
+
+                float avgAng = (angles[i] + angles[j]) * 0.5f;
+                ProjectPair(boxes[i], boxes[j], avgAng,
+                    out float prevLeft, out float prevRight, out float prevW, out float prevCy,
+                    out float currLeft, out float currRight, out float currW, out float currCy,
+                    out float gapY, out bool useLocal, out float ox, out float oy);
+
+                if (prevCy >= currCy) continue;
+                float minH = MathF.Min(heights[i], heights[j]);
+                float maxH = MathF.Max(heights[i], heights[j]);
+                if (gapY < -minH * 0.45f) continue;
+
+                // 相邻两行字号/行高比硬断段，防止 Logo 小字与大标题/正文粘连
+                if (minH > 4f && maxH / minH >= 1.42f) continue;
+
+                float pairH = (heights[i] + heights[j]) * 0.5f;
+                float localGapCap = MathF.Max(pairH * 1.35f, 14f);
+                float maxAllowedGap = pairH >= medH * 0.8f
+                    ? MathF.Max(localGapCap, MathF.Max(medGap * 2.2f, 18f))
+                    : localGapCap;
+                if (gapY > maxAllowedGap) continue;
+
+                float overlapX = MathF.Max(0f, MathF.Min(prevRight, currRight) - MathF.Max(prevLeft, currLeft));
+                float minW = MathF.Min(prevW, currW);
+                float overlapRatio = overlapX / MathF.Max(1f, minW);
+                if (overlapX <= 0f || (minW > 20f && overlapRatio < 0.22f)) continue;
+
+                // 排除中间被其他行遮挡/夹断的跨行配对
+                bool blocked = false;
+                for (int k = 0; k < n; k++)
+                {
+                    if (k == i || k == j) continue;
+                    float kLeft, kRight, kCy;
+                    if (useLocal)
+                    {
+                        var kL = OrientedGeometry.ProjectToLocal(boxes[k].Polygon, boxes[k].Bounds, ox, oy, avgAng);
+                        kLeft = kL.MinU; kRight = kL.MaxU; kCy = kL.CenterV;
+                    }
+                    else
+                    {
+                        kLeft = boxes[k].Bounds.Left; kRight = boxes[k].Bounds.Right;
+                        kCy = (boxes[k].Bounds.Top + boxes[k].Bounds.Bottom) * 0.5f;
+                    }
+                    if (kCy <= prevCy || kCy >= currCy) continue;
+                    bool hitPrev = MathF.Min(prevRight, kRight) > MathF.Max(prevLeft, kLeft);
+                    bool hitCurr = MathF.Min(currRight, kRight) > MathF.Max(currLeft, kLeft);
+                    if (hitPrev && hitCurr) { blocked = true; break; }
+                }
+                if (blocked) continue;
+
+                float effGap = MathF.Max(0f, gapY);
+                if (chosen < 0
+                    || effGap < chosenGap - 0.5f
+                    || (MathF.Abs(effGap - chosenGap) <= 0.5f && overlapRatio > chosenRatio))
+                {
+                    chosen = i;
+                    chosenGap = effGap;
+                    chosenRatio = overlapRatio;
+                }
+            }
+
+            if (chosen >= 0)
+            {
+                bestPrev[j] = chosen;
+                bestGap[j] = chosenGap;
+                bestOverlapRatio[j] = chosenRatio;
+            }
+        }
+
+        // 扇出保护：若同一行向下指向多个水平互不重叠的子列（横幅标题），断开全部向下边；否则仅保留最近子行
+        var childrenMap = new Dictionary<int, List<int>>();
+        for (int j = 0; j < n; j++)
+        {
+            int p = bestPrev[j];
+            if (p < 0) continue;
+            if (!childrenMap.TryGetValue(p, out var list))
+            {
+                list = new List<int>();
+                childrenMap[p] = list;
+            }
+            list.Add(j);
+        }
+        foreach (var kv in childrenMap)
+        {
+            var kids = kv.Value;
+            if (kids.Count < 2) continue;
+
+            float refAng = angles[kv.Key];
+            bool useLocal = MathF.Abs(refAng) >= OrientedGeometry.MinTiltAngleDeg;
+            float ox = boxes[kv.Key].Bounds.Left + boxes[kv.Key].Bounds.Width * 0.5f;
+            float oy = boxes[kv.Key].Bounds.Top + boxes[kv.Key].Bounds.Height * 0.5f;
+
+            bool hasDisjointPair = false;
+            for (int a = 0; a < kids.Count && !hasDisjointPair; a++)
+            {
+                float lA, rA;
+                if (useLocal)
+                {
+                    var sA = OrientedGeometry.ProjectToLocal(boxes[kids[a]].Polygon, boxes[kids[a]].Bounds, ox, oy, refAng);
+                    lA = sA.MinU; rA = sA.MaxU;
+                }
+                else
+                {
+                    lA = boxes[kids[a]].Bounds.Left; rA = boxes[kids[a]].Bounds.Right;
+                }
+                for (int b = a + 1; b < kids.Count; b++)
+                {
+                    float lB, rB;
+                    if (useLocal)
+                    {
+                        var sB = OrientedGeometry.ProjectToLocal(boxes[kids[b]].Polygon, boxes[kids[b]].Bounds, ox, oy, refAng);
+                        lB = sB.MinU; rB = sB.MaxU;
+                    }
+                    else
+                    {
+                        lB = boxes[kids[b]].Bounds.Left; rB = boxes[kids[b]].Bounds.Right;
+                    }
+                    if (MathF.Min(rA, rB) <= MathF.Max(lA, lB))
+                    {
+                        hasDisjointPair = true;
+                        break;
+                    }
+                }
+            }
+
+            if (hasDisjointPair)
+            {
+                foreach (int c in kids) bestPrev[c] = -1;
+            }
+            else
+            {
+                int keep = kids[0];
+                for (int a = 1; a < kids.Count; a++)
+                {
+                    int c = kids[a];
+                    if (bestGap[c] < bestGap[keep] - 0.5f
+                        || (MathF.Abs(bestGap[c] - bestGap[keep]) <= 0.5f && bestOverlapRatio[c] > bestOverlapRatio[keep]))
+                    {
+                        keep = c;
+                    }
+                }
+                foreach (int c in kids)
+                {
+                    if (c != keep) bestPrev[c] = -1;
+                }
+            }
+        }
+
+        // 在保留的几何链边上做语义断段检查
+        for (int j = 0; j < n; j++)
+        {
+            int i = bestPrev[j];
+            if (i < 0) continue;
+            if (ShouldBreakParagraph(boxes[i], boxes[j], heights[i], heights[j], angles[i], angles[j], medH, medGap))
+                bestPrev[j] = -1;
+        }
+
+        var next = new int[n];
+        Array.Fill(next, -1);
+        for (int j = 0; j < n; j++)
+        {
+            int i = bestPrev[j];
+            if (i >= 0) next[i] = j;
+        }
+
+        var visited = new bool[n];
+        var rawParagraphs = new List<(List<(OcrResultBox Box, int OrigIdx)> Items, float MinTop, float MaxBottom, float MinLeft, float Height)>();
+        void CollectChain(int head)
+        {
+            var items = new List<(OcrResultBox Box, int OrigIdx)>();
+            float minTop = float.MaxValue, maxBottom = float.MinValue, minLeft = float.MaxValue;
+            int cur = head;
+            while (cur >= 0 && !visited[cur])
+            {
+                visited[cur] = true;
+                var box = boxes[cur];
+                items.Add((box, origIndices[cur]));
+                minTop = MathF.Min(minTop, box.Bounds.Top);
+                maxBottom = MathF.Max(maxBottom, box.Bounds.Bottom);
+                minLeft = MathF.Min(minLeft, box.Bounds.Left);
+                cur = next[cur];
+            }
+            if (items.Count > 0)
+                rawParagraphs.Add((items, minTop, maxBottom, minLeft, MathF.Max(1f, maxBottom - minTop)));
+        }
+
+        for (int i = 0; i < n; i++)
+        {
+            if (bestPrev[i] < 0 && !visited[i])
+                CollectChain(i);
+        }
+        for (int i = 0; i < n; i++)
+        {
+            if (!visited[i])
+                CollectChain(i);
+        }
+
+        // 按水平视觉行带排序：同行多卡片（如底部 4 枚徽章）严格按从左到右排列
+        rawParagraphs.Sort((a, b) =>
+        {
+            int cmp = a.MinTop.CompareTo(b.MinTop);
+            return cmp != 0 ? cmp : a.MinLeft.CompareTo(b.MinLeft);
+        });
+
+        var bands = new List<(float BandTop, float BandBottom, float RepHeight, List<(List<(OcrResultBox Box, int OrigIdx)> Items, float MinTop, float MaxBottom, float MinLeft, float Height)> Paras)>();
+        foreach (var p in rawParagraphs)
+        {
+            bool placed = false;
+            for (int b = 0; b < bands.Count; b++)
+            {
+                var band = bands[b];
+                float ov = MathF.Min(p.MaxBottom, band.BandBottom) - MathF.Max(p.MinTop, band.BandTop);
+                float minBandH = MathF.Min(p.Height, band.RepHeight);
+                if (ov > 0f && ov >= 0.35f * MathF.Max(1f, minBandH))
+                {
+                    band.Paras.Add(p);
+                    bands[b] = (MathF.Min(band.BandTop, p.MinTop), MathF.Max(band.BandBottom, p.MaxBottom), band.RepHeight, band.Paras);
+                    placed = true;
+                    break;
+                }
+            }
+            if (!placed)
+            {
+                bands.Add((p.MinTop, p.MaxBottom, p.Height, new() { p }));
+            }
+        }
+
+        bands.Sort((a, b) => a.BandTop.CompareTo(b.BandTop));
+        var result = new List<List<(OcrResultBox Box, int OrigIdx)>>(rawParagraphs.Count);
+        foreach (var band in bands)
+        {
+            band.Paras.Sort((a, b) => a.MinLeft.CompareTo(b.MinLeft));
+            foreach (var p in band.Paras)
+                result.Add(p.Items);
+        }
+        return result;
     }
 
-    private static bool ShouldBreakParagraph(OcrResultBox prev, OcrResultBox curr, float medH, float medGap)
+    private static bool ShouldBreakParagraph(
+        OcrResultBox prev, OcrResultBox curr,
+        float prevH, float currH,
+        float aPrev, float aCurr,
+        float medH, float medGap)
     {
         string prevText = prev.Text.Trim();
         string currText = curr.Text.Trim();
@@ -388,12 +667,8 @@ public static class OcrNaturalFlow
         if (ClosePunctHeadRegex.IsMatch(currText)) return false;
         if (HasListMarker(currText)) return true;
 
-        float aPrev = OrientedGeometry.EstimateRawAngleDeg(prev.Polygon, false);
-        float aCurr = OrientedGeometry.EstimateRawAngleDeg(curr.Polygon, false);
-        if (MathF.Abs(aPrev - aCurr) > 6f) return true;
-
         float avgAng = (aPrev + aCurr) * 0.5f;
-        float gapY, prevLeft, prevRight, currLeft, currRight, prevW, currW;
+        float gapY, prevLeft, currLeft;
         if (MathF.Abs(avgAng) >= OrientedGeometry.MinTiltAngleDeg)
         {
             float ox = prev.Bounds.Left + prev.Bounds.Width * 0.5f;
@@ -401,27 +676,23 @@ public static class OcrNaturalFlow
             var pL = OrientedGeometry.ProjectToLocal(prev.Polygon, prev.Bounds, ox, oy, avgAng);
             var cL = OrientedGeometry.ProjectToLocal(curr.Polygon, curr.Bounds, ox, oy, avgAng);
             gapY = cL.MinV - pL.MaxV;
-            prevLeft = pL.MinU; prevRight = pL.MaxU; prevW = pL.Width;
-            currLeft = cL.MinU; currRight = cL.MaxU; currW = cL.Width;
+            prevLeft = pL.MinU;
+            currLeft = cL.MinU;
         }
         else
         {
             gapY = curr.Bounds.Top - prev.Bounds.Bottom;
-            prevLeft = prev.Bounds.Left; prevRight = prev.Bounds.Right; prevW = prev.Bounds.Width;
-            currLeft = curr.Bounds.Left; currRight = curr.Bounds.Right; currW = curr.Bounds.Width;
+            prevLeft = prev.Bounds.Left;
+            currLeft = curr.Bounds.Left;
         }
 
-        float maxAllowedGap = Math.Max(medH * 1.35f, Math.Max(medGap * 2.2f, 18f));
-        if (gapY > maxAllowedGap) return true;
-
-        float overlapX = Math.Max(0f, Math.Min(prevRight, currRight) - Math.Max(prevLeft, currLeft));
-        float minW = Math.Min(prevW, currW);
-        if (minW > 20f && overlapX / minW < 0.12f && gapY < medH * 0.5f) return true;
-
-        if (IsLikelyHeading(prev, curr, prevText, currText, medH)) return true;
+        float pairH = (prevH + currH) * 0.5f;
+        if (IsLikelyHeading(prevText, currText, prevH, currH)) return true;
         if (IsSentenceEnd(prevText))
         {
-            if (gapY > Math.Max(medGap * 1.15f, 6f) || currLeft > prevLeft + medH * 0.8f) return true;
+            // 若句号后紧跟小写字母开头行，多为 OCR 将逗号误识为句号（如 "brilliance. and special"），不强行断段
+            if (prevText[^1] == '.' && char.IsLower(currText[0])) return false;
+            if (gapY > MathF.Max(medGap * 1.15f, 6f) || currLeft > prevLeft + pairH * 0.8f) return true;
             char nextFirst = currText[0];
             if (IsCjk(nextFirst) || char.IsUpper(nextFirst)) return true;
         }
@@ -457,13 +728,13 @@ public static class OcrNaturalFlow
         return false;
     }
 
-    private static bool IsLikelyHeading(OcrResultBox prev, OcrResultBox curr, string prevText, string currText, float medH)
+    private static bool IsLikelyHeading(string prevText, string currText, float prevH, float currH)
     {
         if (prevText.Length > 16) return false;
         char last = prevText[^1];
         if (last == '，' || last == '、' || last == ',' || last == '-' || last == '—' || last == '：' || last == ':') return false;
-        float prevH = OrientedGeometry.MeasurePolygonSize(prev.Polygon, prev.Bounds, isVertical: false).Height;
-        if (prevH >= medH * 1.22f) return true;
+        if (currText.Length > 0 && char.IsLower(currText[0])) return false;
+        if (currH > 4f && prevH >= currH * 1.18f) return true;
         bool hasPunct = prevText.Any(c => char.IsPunctuation(c) || char.IsSymbol(c));
         if (!hasPunct && prevText.Length <= 10 && currText.Length >= 15) return true;
         return false;
