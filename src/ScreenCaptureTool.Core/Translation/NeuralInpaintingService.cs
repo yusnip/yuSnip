@@ -293,7 +293,8 @@ public sealed class NeuralInpaintingService : IDisposable
             _session = null;
 
             var sw = Stopwatch.StartNew();
-            int threads = Math.Clamp(Environment.ProcessorCount >= 16 ? Environment.ProcessorCount / 3 : Environment.ProcessorCount / 2, 4, 8);
+            // 内存带宽受限型任务：6 线程即可吃满双通道 DDR，避免超订 8 线程与 OCR / 本地翻译争抢 P 核
+            int threads = Math.Clamp(Environment.ProcessorCount / 2, 4, 6);
             bool cacheHit = false;
             InferenceSession? session = null;
 
@@ -316,6 +317,8 @@ public sealed class NeuralInpaintingService : IDisposable
                         EnableMemoryPattern = true,
                         LogSeverityLevel = OrtLoggingLevel.ORT_LOGGING_LEVEL_ERROR,
                     };
+                    cachedOpt.AddSessionConfigEntry("session.intra_op.allow_spinning", "0");
+                    cachedOpt.AddSessionConfigEntry("session.inter_op.allow_spinning", "0");
                     session = new InferenceSession(cachePath, cachedOpt);
                     cacheHit = true;
                 }
@@ -339,6 +342,8 @@ public sealed class NeuralInpaintingService : IDisposable
                     EnableMemoryPattern = true,
                     LogSeverityLevel = OrtLoggingLevel.ORT_LOGGING_LEVEL_ERROR,
                 };
+                options.AddSessionConfigEntry("session.intra_op.allow_spinning", "0");
+                options.AddSessionConfigEntry("session.inter_op.allow_spinning", "0");
                 if (Directory.Exists(cacheDir))
                 {
                     try { if (File.Exists(tmpCache)) File.Delete(tmpCache); } catch { }

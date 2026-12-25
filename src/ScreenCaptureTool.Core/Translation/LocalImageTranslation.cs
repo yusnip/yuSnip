@@ -86,12 +86,17 @@ public static class LocalImageTranslation
                 var inpaintQuality = translator.Config.InpaintQuality;
                 var lamaIdle = translator.Config.InpaintIdleUnloadMinutes;
                 int imgW = image.Width, imgH = image.Height;
+                Thread? earlyInpaintThread = null;
 
                 var rawLines = await recognizeWithDetCallback!(image, detBoxes =>
                 {
                     detDoneMs = timer.ElapsedMilliseconds;
                     if (detBoxes.Count == 0 || localToken.IsCancellationRequested) return;
-                    earlyInpaintTask = Task.Run(() =>
+                    // DET 早起跑阶段用专用后台线程以 BelowNormal 运行，把 P 核优先让给正在收尾的 OCR REC 与首帧出字；
+                    // REC 一返回立刻提升回 Normal 全速完成背景修复（绝不修改 ThreadPool 共享线程的优先级）。
+                    var tcs = new TaskCompletionSource<OpenCvSharp.Mat?>(TaskCreationOptions.RunContinuationsAsynchronously);
+                    earlyInpaintTask = tcs.Task;
+                    var thread = new Thread(() =>
                     {
                         try
                         {
@@ -99,25 +104,40 @@ public static class LocalImageTranslation
                             var (earlyMask, earlyBoxes) = TextBlockGrouper.BuildMaskOnly(pixels, imgW, imgH, detBoxes);
                             earlyMaskDoneMs = timer.ElapsedMilliseconds;
                             if (earlyBoxes.Count == 0 || localToken.IsCancellationRequested)
-                                return null;
+                            {
+                                tcs.TrySetResult(null);
+                                return;
+                            }
                             earlyInpaintStartMs = timer.ElapsedMilliseconds;
                             var mat = NeuralInpaintingService.Instance.InpaintToNativeBgr(
                                 pixels, imgW, imgH, earlyMask, earlyBoxes, inpaintQuality, localToken);
                             NeuralInpaintingService.Instance.TouchIdleUnload(lamaIdle);
                             earlyInpaintDoneMs = timer.ElapsedMilliseconds;
-                            return mat;
+                            tcs.TrySetResult(mat);
                         }
                         catch (OperationCanceledException)
                         {
-                            return null;
+                            tcs.TrySetResult(null);
                         }
                         catch (Exception ex)
                         {
                             AppLogger.Warn($"[本机图片翻译·早起跑] DET 预修复回退：{ex.Message}");
-                            return null;
+                            tcs.TrySetResult(null);
                         }
-                    }, localToken);
+                    })
+                    {
+                        IsBackground = true,
+                        Name = "EarlyLaMaInpaint",
+                        Priority = ThreadPriority.BelowNormal,
+                    };
+                    earlyInpaintThread = thread;
+                    thread.Start();
                 }).ConfigureAwait(false);
+                var th = earlyInpaintThread;
+                if (th != null)
+                {
+                    try { if (th.IsAlive) th.Priority = ThreadPriority.Normal; } catch { }
+                }
                 lines = FilterPrecomputedLines(rawLines, image.Width, image.Height);
             }
             else

@@ -97,11 +97,11 @@ public class PaddleOcrService : IDisposable
         // 创建 ONNX Runtime 会话
         try
         {
-            // 限制线程数，避免 CPU 占满（多核大核 CPU 如 i7/i9 适度放开至 6 线程加速批量 rec）
+            // 限制线程数（保留 IntraOp 自旋以保住小算子 REC 峰值吞吐，顺序执行下 InterOp 固定为 1）
             int threads = Math.Clamp(Environment.ProcessorCount >= 16 ? 6 : Environment.ProcessorCount / 2, 2, 6);
             var sessionOptions = new SessionOptions
             {
-                InterOpNumThreads = threads,
+                InterOpNumThreads = 1,
                 IntraOpNumThreads = threads,
                 GraphOptimizationLevel = GraphOptimizationLevel.ORT_ENABLE_ALL,
                 // 禁用 CPU 内存池（Memory Arena）与静态内存模式，推理完成后即时释放原生堆缓冲，杜绝后台常驻 200MB+ 空闲内存池
