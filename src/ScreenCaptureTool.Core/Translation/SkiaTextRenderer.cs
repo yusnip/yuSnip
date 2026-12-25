@@ -425,8 +425,8 @@ public static class SkiaTextRenderer
     private static float ComputeFauxBoldWidth(float fontSize, int reqWeight, int actualWeight)
     {
         if (fontSize < 14f) return 0f;
-        if (reqWeight >= 825 && actualWeight <= 720)
-            return Math.Clamp(fontSize * 0.044f, 1.0f, 5.5f);
+        if (reqWeight >= 775 && actualWeight <= 720)
+            return Math.Clamp(fontSize * 0.018f, 0.5f, 2.2f);
         if (reqWeight >= 550 && reqWeight <= 649 && actualWeight <= 450)
             return Math.Clamp(fontSize * 0.020f, 0.5f, 2.0f);
         return 0f;
@@ -857,8 +857,8 @@ public static class SkiaTextRenderer
             <= 350 => SKFontStyleWeight.Light,
             <= 549 => SKFontStyleWeight.Normal,
             <= 649 => SKFontStyleWeight.SemiBold,
-            <= 824 => SKFontStyleWeight.Bold,
-            _ => SKFontStyleWeight.Black,
+            <= 750 => SKFontStyleWeight.Bold,
+            _ => SKFontStyleWeight.ExtraBold,
         };
         var style = new SKFontStyle(weight, SKFontStyleWidth.Normal, SKFontStyleSlant.Upright);
         foreach (var name in candidates)

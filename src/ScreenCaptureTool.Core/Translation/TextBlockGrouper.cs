@@ -809,8 +809,8 @@ public static class TextBlockGrouper
                 < 0.070f => 300,
                 < 0.112f => 400,
                 < 0.138f => 600,
-                < 0.174f => 700,
-                _ => 900,
+                < 0.185f => 700,
+                _ => 800,
             };
         }
         return (weight, strokeRatio);
