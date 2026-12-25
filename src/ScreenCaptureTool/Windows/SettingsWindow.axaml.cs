@@ -3826,7 +3826,9 @@ public partial class SettingsWindow : Window
         {
             case DepState.Ready:
                 pill.Classes.Add("ok");
-                pillText.Text = "已就绪 " + FormatMb(s.OnDiskBytes);
+                pillText.Text = id == DepIds.Inpaint
+                    ? "已启用高精 " + FormatMb(s.OnDiskBytes)
+                    : "已就绪 " + FormatMb(s.OnDiskBytes);
                 btn.Content = "重新下载";
                 break;
 
@@ -3868,10 +3870,19 @@ public partial class SettingsWindow : Window
                 break;
 
             default: // Absent
-                pillText.Text = downloadBytes > 0 ? "未下载 " + FormatMb(downloadBytes) : "未下载";
-                btn.Content = "下载";
-                btn.Classes.Remove("secondary");
-                btn.Classes.Add("primary");
+                if (id == DepIds.Inpaint && Core.Translation.NeuralInpaintingService.Instance.IsModelAvailable)
+                {
+                    pill.Classes.Add("ok");
+                    pillText.Text = "内置极速版";
+                    btn.Content = "下载增强包";
+                }
+                else
+                {
+                    pillText.Text = downloadBytes > 0 ? "未下载 " + FormatMb(downloadBytes) : "未下载";
+                    btn.Content = "下载";
+                    btn.Classes.Remove("secondary");
+                    btn.Classes.Add("primary");
+                }
                 break;
         }
 
@@ -3952,7 +3963,7 @@ public partial class SettingsWindow : Window
     {
         DepIds.Ocr => "OCR 识别引擎",
         DepIds.Matting => "抠图模型",
-        DepIds.Inpaint => "消除与背景修复模型",
+        DepIds.Inpaint => "高精背景修复增强包",
         DepIds.MtLite => "本地翻译 · 轻量包",
         DepIds.MtPro => "本地翻译 · 高精包",
         _ => "FFmpeg 录屏引擎",

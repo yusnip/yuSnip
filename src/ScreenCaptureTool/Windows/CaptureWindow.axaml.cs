@@ -3831,7 +3831,7 @@ public partial class CaptureWindow : Window
             s.EraseBrushSize,
             AppSettings.ParseEraseInpaintQuality(s.EraseInpaintQuality),
             s.EraseEdgeSoftness);
-        BlurIntensityOptions?.SyncEraseMode(s.MosaicUseErase && Core.Deps.DependencyManager.IsReady(Core.Deps.DepIds.Inpaint));
+        BlurIntensityOptions?.SyncEraseMode(s.MosaicUseErase && Core.Translation.NeuralInpaintingService.Instance.IsModelAvailable);
 
         // 聚光灯
         if (Enum.TryParse<SpotlightShapeKind>(s.SpotlightKind, true, out var spk))

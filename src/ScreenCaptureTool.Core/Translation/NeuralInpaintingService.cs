@@ -16,10 +16,10 @@ using SkiaSharp;
 namespace ScreenCaptureTool.Core.Translation;
 
 /// <summary>
-/// 离线神经网络图片修复服务（LaMa 2025jan ONNX，纯 CPU 单会话）。
+/// 离线神经网络图片修复服务（内置轻量极速 MI-GAN 28MB 开箱即用；安装高精增强包 LaMa 88MB 后自动热切换）。
 /// 支持 3 档短边归一化精细度（Fast 512 / Standard 1024 / Ultra 1536），
 /// 确保同一内容图在 1× 与 4× 分辨率下耗时基本一致；
-/// 内置纯色/渐变 2D 直出、宏观 ROI 去重、1:1 Atlas 拼图打包、边界/空间校色、局部颗粒还原与严格外羽化回贴，
+/// 内置鲁棒去离群纯色/渐变 2D 直出、宏观 ROI 去重、1:1 Atlas 拼图打包、边界/空间校色、局部颗粒还原与严格外羽化回贴，
 /// 非文字区域 100% 保留原始高分辨率像素。
 /// </summary>
 public sealed class NeuralInpaintingService : IDisposable
@@ -27,7 +27,18 @@ public sealed class NeuralInpaintingService : IDisposable
     public static NeuralInpaintingService Instance { get; } = new();
 
     public const string ModelFileName = "inpainting_lama_2025jan.onnx";
+    public const string BuiltinModelFileName = "inpainting_migan.onnx";
     public const int TileSize = 512;
+
+    /// <summary>仅用于基准对比测试：置为 true 时跳过可选高精模型，强制走内置轻量模型。</summary>
+    public static bool ForceBuiltinModelForTest { get; set; }
+
+    private enum InpaintModelKind
+    {
+        Lama,
+        MiGanRaw,
+        MiGanPipeline,
+    }
 
     private readonly object _syncLock = new();
     private readonly object _inferLock = new();
@@ -35,6 +46,8 @@ public sealed class NeuralInpaintingService : IDisposable
     private string? _loadedModelPath;
     private string _imageInputName = "image";
     private string _maskInputName = "mask";
+    private bool _singleFourChannelInput;
+    private InpaintModelKind _modelKind = InpaintModelKind.Lama;
     private bool _disposed;
     private int _activeCalls;
     private int _lastIdleMinutes = 3;
@@ -42,11 +55,14 @@ public sealed class NeuralInpaintingService : IDisposable
 
     private NeuralInpaintingService() { }
 
-    /// <summary>模型文件当前是否已在本地就绪（支持按需组件目录及旧版手动目录回退）。</summary>
+    /// <summary>模型文件当前是否已在本地就绪（内置轻量模型或已安装高精增强包任一存在即就绪）。</summary>
     public bool IsModelAvailable => GetModelPath() != null;
 
-    /// <summary>获取模型绝对路径；未安装返回 null。</summary>
-    public static string? GetModelPath()
+    /// <summary>高精背景修复增强包是否已安装。</summary>
+    public bool IsHighPrecisionInstalled => GetHighPrecisionModelPath() != null;
+
+    /// <summary>获取可选高精背景修复模型路径；未安装返回 null。</summary>
+    public static string? GetHighPrecisionModelPath()
     {
         try
         {
@@ -60,6 +76,36 @@ public sealed class NeuralInpaintingService : IDisposable
         }
         catch { }
         return null;
+    }
+
+    /// <summary>获取随软件内置的默认轻量背景修复模型路径。</summary>
+    public static string? GetBuiltinModelPath()
+    {
+        try
+        {
+            string baseDir = AppContext.BaseDirectory;
+            string p1 = Path.Combine(baseDir, "models", BuiltinModelFileName);
+            if (File.Exists(p1)) return p1;
+
+            string p2 = Path.Combine(baseDir, "app", "models", BuiltinModelFileName);
+            if (File.Exists(p2)) return p2;
+
+            string p3 = Path.Combine(AppSettings.SettingsDirectory, "inpaint", BuiltinModelFileName);
+            if (File.Exists(p3)) return p3;
+        }
+        catch { }
+        return null;
+    }
+
+    /// <summary>获取当前生效的模型绝对路径（优先可选高精增强包，否则使用内置轻量模型）。</summary>
+    public static string? GetModelPath()
+    {
+        if (!ForceBuiltinModelForTest)
+        {
+            string? hp = GetHighPrecisionModelPath();
+            if (!string.IsNullOrEmpty(hp)) return hp;
+        }
+        return GetBuiltinModelPath();
     }
 
     /// <summary>卸载并释放已加载的 LaMa ONNX 会话（供卸载组件、空闲超时或退出时调用）。</summary>
@@ -252,8 +298,10 @@ public sealed class NeuralInpaintingService : IDisposable
             InferenceSession? session = null;
 
             var fi = new FileInfo(path);
+            bool isLamaFile = string.Equals(fi.Name, ModelFileName, StringComparison.OrdinalIgnoreCase);
+            string cachePrefix = isLamaFile ? "lama_opt_cpu" : "migan_opt_cpu";
             string cacheDir = Path.Combine(AppSettings.SettingsDirectory, "cache");
-            string cachePath = Path.Combine(cacheDir, $"lama_opt_cpu_{fi.Length}_{fi.LastWriteTimeUtc.Ticks}.onnx");
+            string cachePath = Path.Combine(cacheDir, $"{cachePrefix}_{fi.Length}_{fi.LastWriteTimeUtc.Ticks}.onnx");
 
             if (File.Exists(cachePath) && new FileInfo(cachePath).Length > 10 * 1024 * 1024)
             {
@@ -312,16 +360,39 @@ public sealed class NeuralInpaintingService : IDisposable
             }
 
             var keys = session.InputMetadata.Keys.ToList();
-            _imageInputName = keys.FirstOrDefault(k =>
-                k.Contains("img", StringComparison.OrdinalIgnoreCase) ||
-                k.Contains("image", StringComparison.OrdinalIgnoreCase)) ?? keys[0];
-            _maskInputName = keys.FirstOrDefault(k =>
-                k.Contains("mask", StringComparison.OrdinalIgnoreCase)) ?? keys[1];
+            _singleFourChannelInput = false;
+            _modelKind = InpaintModelKind.Lama;
+
+            if (keys.Count == 1)
+            {
+                _imageInputName = keys[0];
+                _maskInputName = keys[0];
+                var meta0 = session.InputMetadata[_imageInputName];
+                if (meta0.Dimensions.Length == 4 && meta0.Dimensions[1] == 4)
+                {
+                    _singleFourChannelInput = true;
+                    _modelKind = InpaintModelKind.MiGanRaw;
+                }
+            }
+            else
+            {
+                _imageInputName = keys.FirstOrDefault(k =>
+                    k.Contains("img", StringComparison.OrdinalIgnoreCase) ||
+                    k.Contains("image", StringComparison.OrdinalIgnoreCase)) ?? keys[0];
+                _maskInputName = keys.FirstOrDefault(k =>
+                    k.Contains("mask", StringComparison.OrdinalIgnoreCase)) ?? keys[1];
+
+                var imgMeta = session.InputMetadata[_imageInputName];
+                if (imgMeta.ElementType == typeof(byte))
+                    _modelKind = InpaintModelKind.MiGanPipeline;
+                else if (fi.Name.Contains("migan", StringComparison.OrdinalIgnoreCase))
+                    _modelKind = InpaintModelKind.MiGanRaw;
+            }
 
             _session = session;
             _loadedModelPath = path;
             sw.Stop();
-            AppLogger.Info($"[图片修复] LaMa 会话就绪 后端=CPU 缓存={(cacheHit ? "命中" : "新建")} 线程={threads} 耗时={sw.ElapsedMilliseconds}ms");
+            AppLogger.Info($"[图片修复] 会话就绪 模型={_modelKind}({fi.Name}) 后端=CPU 缓存={(cacheHit ? "命中" : "新建")} 线程={threads} 耗时={sw.ElapsedMilliseconds}ms");
             return session;
         }
     }
@@ -400,24 +471,26 @@ public sealed class NeuralInpaintingService : IDisposable
             using var workSrc = origWorkBgr.Clone();
             using var lamaMask = workMask.Clone();
 
-            // 2. Stage A：纯色/极平滑底面 2D 线性渐变直出（< 3ms，零脑补杂纹）
+            // 2. Stage A：纯色/极平滑底面 2D 线性渐变直出（< 3ms，零脑补杂纹；轻量模型启用鲁棒去离群扩大纯色覆盖）
+            bool isLightweight = ForceBuiltinModelForTest || !IsHighPrecisionInstalled;
             int smoothCount = 0;
             var remainingBoxes = new List<Rectangle>(workBoxes.Count);
             foreach (var box in workBoxes)
             {
                 ct.ThrowIfCancellationRequested();
-                if (TryFillSmoothBackground(workResult, workSrc, lamaMask, box))
+                if (TryFillSmoothBackground(workResult, workSrc, lamaMask, box, isLightweight))
                     smoothCount++;
                 else
                     remainingBoxes.Add(box);
             }
 
-            // 3. Stage B：自适应多尺度 LaMa 推理（仅在仍有非纯色区域时加载/调用会话）
+            // 3. Stage B：自适应多尺度推理（仅在仍有非纯色区域时加载/调用会话）
             int macroCount = 0, atlasCount = 0;
             bool hasLama = remainingBoxes.Count > 0 && Cv2.CountNonZero(lamaMask) > 0;
             if (hasLama)
             {
                 var session = GetOrCreateSession();
+                isLightweight = _modelKind != InpaintModelKind.Lama;
                 if (quality == InpaintQuality.Fast || (workW <= 768 && workH <= 768))
                 {
                     ct.ThrowIfCancellationRequested();
@@ -432,13 +505,21 @@ public sealed class NeuralInpaintingService : IDisposable
                 }
             }
 
-            // 4. Stage C：按档位执行空间校色、真实背景纹理移植（仅精修）与颗粒质感还原
+            // 4. Stage C：按档位执行空间校色、轻量模型颗粒锐度补偿、真实背景纹理移植（仅精修）与颗粒质感还原
             Mat finalWork;
             if (quality == InpaintQuality.Standard)
             {
-                finalWork = hasLama
-                    ? ApplySpatialBoundaryColorMatchFast(origWorkBgr, workResult, lamaMask, workMask, 32.0 * workScale, 14f)
-                    : workResult.Clone();
+                if (hasLama)
+                {
+                    using var colorMatched = ApplySpatialBoundaryColorMatchFast(origWorkBgr, workResult, lamaMask, workMask, 32.0 * workScale, 14f);
+                    finalWork = isLightweight
+                        ? ApplyLocalGrainTransferFast(origWorkBgr, colorMatched, workMask, workMask)
+                        : colorMatched.Clone();
+                }
+                else
+                {
+                    finalWork = workResult.Clone();
+                }
             }
             else if (quality == InpaintQuality.Ultra)
             {
@@ -892,7 +973,7 @@ public sealed class NeuralInpaintingService : IDisposable
         }
     }
 
-    private static unsafe bool TryFillSmoothBackground(Mat dstBgr, Mat workSrc, Mat lamaMask, Rectangle box)
+    private static unsafe bool TryFillSmoothBackground(Mat dstBgr, Mat workSrc, Mat lamaMask, Rectangle box, bool isLightweightModel)
     {
         int w = workSrc.Cols, h = workSrc.Rows;
         byte* pSrc = (byte*)workSrc.DataPointer;
@@ -980,7 +1061,8 @@ public sealed class NeuralInpaintingService : IDisposable
         float maxStd = MathF.Max(
             MathF.Sqrt((float)(vB / pts.Count)),
             MathF.Max(MathF.Sqrt((float)(vG / pts.Count)), MathF.Sqrt((float)(vR / pts.Count))));
-        if (maxStd > 26.0f) return false;
+        float maxStdAllowed = isLightweightModel ? 32.0f : 26.0f;
+        if (maxStd > maxStdAllowed) return false;
 
         float cx = (x0 + x1) * 0.5f, cy = (y0 + y1) * 0.5f;
         float[] cA = new float[3], cB = new float[3], cD = new float[3];
@@ -990,26 +1072,59 @@ public sealed class NeuralInpaintingService : IDisposable
         }
         else
         {
-            double sXX = 0, sYY = 0, sXY = 0, sX = 0, sY = 0;
-            double[] sVal = new double[3], sXVal = new double[3], sYVal = new double[3];
-            foreach (var p in pts)
+            void FitPlane(IReadOnlyList<(int x, int y, byte b, byte g, byte r)> samplePts)
             {
-                double dx = p.x - cx, dy = p.y - cy;
-                sXX += dx * dx; sYY += dy * dy; sXY += dx * dy; sX += dx; sY += dy;
-                sVal[0] += p.b; sXVal[0] += dx * p.b; sYVal[0] += dy * p.b;
-                sVal[1] += p.g; sXVal[1] += dx * p.g; sYVal[1] += dy * p.g;
-                sVal[2] += p.r; sXVal[2] += dx * p.r; sYVal[2] += dy * p.r;
-            }
-            double n = pts.Count;
-            for (int ch = 0; ch < 3; ch++)
-            {
-                if (Solve3x3(sXX, sXY, sX, sXY, sYY, sY, sX, sY, n, sXVal[ch], sYVal[ch], sVal[ch], out double a, out double b, out double d))
-                { cA[ch] = (float)a; cB[ch] = (float)b; cD[ch] = (float)d; }
-                else
-                { cA[ch] = 0f; cB[ch] = 0f; cD[ch] = (float)(sVal[ch] / n); }
+                double sXX = 0, sYY = 0, sXY = 0, sX = 0, sY = 0;
+                double[] sVal = new double[3], sXVal = new double[3], sYVal = new double[3];
+                foreach (var p in samplePts)
+                {
+                    double dx = p.x - cx, dy = p.y - cy;
+                    sXX += dx * dx; sYY += dy * dy; sXY += dx * dy; sX += dx; sY += dy;
+                    sVal[0] += p.b; sXVal[0] += dx * p.b; sYVal[0] += dy * p.b;
+                    sVal[1] += p.g; sXVal[1] += dx * p.g; sYVal[1] += dy * p.g;
+                    sVal[2] += p.r; sXVal[2] += dx * p.r; sYVal[2] += dy * p.r;
+                }
+                double nFit = samplePts.Count;
+                for (int ch = 0; ch < 3; ch++)
+                {
+                    if (Solve3x3(sXX, sXY, sX, sXY, sYY, sY, sX, sY, nFit, sXVal[ch], sYVal[ch], sVal[ch], out double a, out double b, out double d))
+                    { cA[ch] = (float)a; cB[ch] = (float)b; cD[ch] = (float)d; }
+                    else
+                    { cA[ch] = 0f; cB[ch] = 0f; cD[ch] = (float)(sVal[ch] / nFit); }
+                }
             }
 
-            // 以 2D 线性平面残差及离群率双重判定，确保柔和渐变墙面直出、而跨物体/边界区域严格交给 LaMa
+            FitPlane(pts);
+
+            // 两遍鲁棒剔除离群点：剔除误差最大的 10% 采样（抗 JPEG 振铃/紧邻细边框渗色）后重拟合平面
+            var errs = new float[pts.Count];
+            bool hasOutlier = false;
+            for (int i = 0; i < pts.Count; i++)
+            {
+                var p = pts[i];
+                float dx = p.x - cx, dy = p.y - cy;
+                float eb = MathF.Abs(p.b - (cA[0] * dx + cB[0] * dy + cD[0]));
+                float eg = MathF.Abs(p.g - (cA[1] * dx + cB[1] * dy + cD[1]));
+                float er = MathF.Abs(p.r - (cA[2] * dx + cB[2] * dy + cD[2]));
+                float me = MathF.Max(eb, MathF.Max(eg, er));
+                errs[i] = me;
+                if (me > 12.0f) hasOutlier = true;
+            }
+            if (hasOutlier && pts.Count >= 30)
+            {
+                var sortedErrs = (float[])errs.Clone();
+                Array.Sort(sortedErrs);
+                float cut = sortedErrs[(int)(sortedErrs.Length * 0.90)];
+                var inliers = new List<(int x, int y, byte b, byte g, byte r)>(pts.Count);
+                for (int i = 0; i < pts.Count; i++)
+                {
+                    if (errs[i] <= cut) inliers.Add(pts[i]);
+                }
+                if (inliers.Count >= 24)
+                    FitPlane(inliers);
+            }
+
+            // 以 2D 线性平面残差及离群率双重判定，确保柔和渐变/纯色底直出、跨物体或强纹理严格交给模型
             double resB = 0, resG = 0, resR = 0;
             int outlierCount = 0;
             foreach (var p in pts)
@@ -1024,10 +1139,13 @@ public sealed class NeuralInpaintingService : IDisposable
                 float maxErr = MathF.Max(MathF.Abs(eb), MathF.Max(MathF.Abs(eg), MathF.Abs(er)));
                 if (maxErr > 14.0f) outlierCount++;
             }
+            double n = pts.Count;
             float planeMaxStd = MathF.Max(
                 MathF.Sqrt((float)(resB / n)),
                 MathF.Max(MathF.Sqrt((float)(resG / n)), MathF.Sqrt((float)(resR / n))));
-            if (planeMaxStd > 5.0f || (float)outlierCount / pts.Count > 0.03f)
+            float stdLimit = isLightweightModel ? 5.8f : 5.0f;
+            float outlierLimit = isLightweightModel ? 0.08f : 0.03f;
+            if (planeMaxStd > stdLimit || (float)outlierCount / pts.Count > outlierLimit)
                 return false;
         }
 
@@ -1736,15 +1854,151 @@ public sealed class NeuralInpaintingService : IDisposable
     private unsafe Mat RunLamaTile(InferenceSession session, Mat bgr512, Mat mask512)
     {
         const int hw = TileSize * TileSize;
-        var imgTensor = new DenseTensor<float>(new[] { 1, 3, TileSize, TileSize });
-        var maskTensor = new DenseTensor<float>(new[] { 1, 1, TileSize, TileSize });
-        var imgSpan = imgTensor.Buffer.Span;
-        var mSpan = maskTensor.Buffer.Span;
-
         byte* srcBase = (byte*)bgr512.DataPointer;
         int srcStep = (int)bgr512.Step();
         byte* mBase = (byte*)mask512.DataPointer;
         int mStep = (int)mask512.Step();
+
+        if (_modelKind == InpaintModelKind.MiGanPipeline)
+        {
+            var imgTensorU8 = new DenseTensor<byte>(new[] { 1, 3, TileSize, TileSize });
+            var maskTensorU8 = new DenseTensor<byte>(new[] { 1, 1, TileSize, TileSize });
+            var iSpan = imgTensorU8.Buffer.Span;
+            var mkSpan = maskTensorU8.Buffer.Span;
+            for (int y = 0; y < TileSize; y++)
+            {
+                byte* sRow = srcBase + (long)y * srcStep;
+                byte* mRow = mBase + (long)y * mStep;
+                int rowOff = y * TileSize;
+                for (int x = 0; x < TileSize; x++)
+                {
+                    iSpan[rowOff + x] = sRow[x * 3 + 2];          // R
+                    iSpan[hw + rowOff + x] = sRow[x * 3 + 1];     // G
+                    iSpan[2 * hw + rowOff + x] = sRow[x * 3 + 0]; // B
+                    // MI-GAN pipeline v2 约定：255 = 已知背景，0 = 待修复孔洞
+                    mkSpan[rowOff + x] = mRow[x] > 127 ? (byte)0 : (byte)255;
+                }
+            }
+
+            var pInputs = new[]
+            {
+                NamedOnnxValue.CreateFromTensor(_imageInputName, imgTensorU8),
+                NamedOnnxValue.CreateFromTensor(_maskInputName, maskTensorU8)
+            };
+            IDisposableReadOnlyCollection<DisposableNamedOnnxValue> pOutputs;
+            lock (_inferLock)
+                pOutputs = session.Run(pInputs);
+            using var pScope = pOutputs;
+            var pOut = pScope.First().AsTensor<byte>();
+            var pSpan = pOut is DenseTensor<byte> pdt ? pdt.Buffer.Span : pOut.ToArray().AsSpan();
+
+            var pBgr = new Mat(TileSize, TileSize, MatType.CV_8UC3);
+            byte* pdBase = (byte*)pBgr.DataPointer;
+            int pdStep = (int)pBgr.Step();
+            for (int y = 0; y < TileSize; y++)
+            {
+                byte* dRow = pdBase + (long)y * pdStep;
+                int rowOff = y * TileSize;
+                for (int x = 0; x < TileSize; x++)
+                {
+                    dRow[x * 3 + 2] = pSpan[rowOff + x];
+                    dRow[x * 3 + 1] = pSpan[hw + rowOff + x];
+                    dRow[x * 3 + 0] = pSpan[2 * hw + rowOff + x];
+                }
+            }
+            return pBgr;
+        }
+
+        if (_modelKind == InpaintModelKind.MiGanRaw)
+        {
+            const float inv1275 = 1f / 127.5f;
+            IDisposableReadOnlyCollection<DisposableNamedOnnxValue> rOutputs;
+            if (_singleFourChannelInput)
+            {
+                var t4 = new DenseTensor<float>(new[] { 1, 4, TileSize, TileSize });
+                var span4 = t4.Buffer.Span;
+                for (int y = 0; y < TileSize; y++)
+                {
+                    byte* sRow = srcBase + (long)y * srcStep;
+                    byte* mRow = mBase + (long)y * mStep;
+                    int rowOff = y * TileSize;
+                    for (int x = 0; x < TileSize; x++)
+                    {
+                        float known = mRow[x] > 127 ? 0.0f : 1.0f;
+                        span4[rowOff + x] = known - 0.5f;
+                        span4[hw + rowOff + x] = (sRow[x * 3 + 2] * inv1275 - 1f) * known;
+                        span4[2 * hw + rowOff + x] = (sRow[x * 3 + 1] * inv1275 - 1f) * known;
+                        span4[3 * hw + rowOff + x] = (sRow[x * 3 + 0] * inv1275 - 1f) * known;
+                    }
+                }
+                var rInputs = new[] { NamedOnnxValue.CreateFromTensor(_imageInputName, t4) };
+                lock (_inferLock)
+                    rOutputs = session.Run(rInputs);
+            }
+            else
+            {
+                var imgT = new DenseTensor<float>(new[] { 1, 3, TileSize, TileSize });
+                var mskT = new DenseTensor<float>(new[] { 1, 1, TileSize, TileSize });
+                var iSpan = imgT.Buffer.Span;
+                var mkSpan = mskT.Buffer.Span;
+                for (int y = 0; y < TileSize; y++)
+                {
+                    byte* sRow = srcBase + (long)y * srcStep;
+                    byte* mRow = mBase + (long)y * mStep;
+                    int rowOff = y * TileSize;
+                    for (int x = 0; x < TileSize; x++)
+                    {
+                        float known = mRow[x] > 127 ? 0.0f : 1.0f;
+                        iSpan[rowOff + x] = (sRow[x * 3 + 2] * inv1275 - 1f) * known;
+                        iSpan[hw + rowOff + x] = (sRow[x * 3 + 1] * inv1275 - 1f) * known;
+                        iSpan[2 * hw + rowOff + x] = (sRow[x * 3 + 0] * inv1275 - 1f) * known;
+                        mkSpan[rowOff + x] = known;
+                    }
+                }
+                var rInputs = new[]
+                {
+                    NamedOnnxValue.CreateFromTensor(_imageInputName, imgT),
+                    NamedOnnxValue.CreateFromTensor(_maskInputName, mskT)
+                };
+                lock (_inferLock)
+                    rOutputs = session.Run(rInputs);
+            }
+            using var rScope = rOutputs;
+            var rOut = rScope.First().AsTensor<float>();
+            var rSpan = rOut is DenseTensor<float> rdt ? rdt.Buffer.Span : rOut.ToArray().AsSpan();
+
+            float rMin = 0f, rMax = 0f;
+            for (int i = 0; i < rSpan.Length; i += 64)
+            {
+                float v = rSpan[i];
+                if (v < rMin) rMin = v;
+                if (v > rMax) rMax = v;
+            }
+            bool isNegOneToOne = rMin < -0.05f;
+            float rScale = isNegOneToOne ? 127.5f : (rMax > 2.0f ? 1.0f : 255.0f);
+            float rBias = isNegOneToOne ? 127.5f : 0f;
+
+            var rBgr = new Mat(TileSize, TileSize, MatType.CV_8UC3);
+            byte* rdBase = (byte*)rBgr.DataPointer;
+            int rdStep = (int)rBgr.Step();
+            for (int y = 0; y < TileSize; y++)
+            {
+                byte* dRow = rdBase + (long)y * rdStep;
+                int rowOff = y * TileSize;
+                for (int x = 0; x < TileSize; x++)
+                {
+                    dRow[x * 3 + 2] = (byte)Math.Clamp(rSpan[rowOff + x] * rScale + rBias, 0f, 255f);
+                    dRow[x * 3 + 1] = (byte)Math.Clamp(rSpan[hw + rowOff + x] * rScale + rBias, 0f, 255f);
+                    dRow[x * 3 + 0] = (byte)Math.Clamp(rSpan[2 * hw + rowOff + x] * rScale + rBias, 0f, 255f);
+                }
+            }
+            return rBgr;
+        }
+
+        var imgTensor = new DenseTensor<float>(new[] { 1, 3, TileSize, TileSize });
+        var maskTensor = new DenseTensor<float>(new[] { 1, 1, TileSize, TileSize });
+        var imgSpan = imgTensor.Buffer.Span;
+        var mSpan = maskTensor.Buffer.Span;
         const float inv255 = 1f / 255f;
 
         for (int y = 0; y < TileSize; y++)

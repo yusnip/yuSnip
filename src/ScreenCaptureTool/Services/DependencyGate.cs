@@ -23,7 +23,7 @@ public static class DependencyGate
     {
         DepIds.Ocr => "OCR 识别引擎",
         DepIds.Matting => "智能抠图模型",
-        DepIds.Inpaint => "消除与背景修复模型",
+        DepIds.Inpaint => "高精背景修复增强包",
         DepIds.MtLite => "本地翻译 · 轻量包",
         DepIds.MtPro => "本地翻译 · 高精包",
         DepIds.Ffmpeg => "FFmpeg 录屏引擎",

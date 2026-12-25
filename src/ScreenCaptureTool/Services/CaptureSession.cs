@@ -4073,7 +4073,7 @@ public sealed class CaptureSession
         };
         window.BlurControl.BeforeEnterEraseModeAsync += async () =>
         {
-            if (Core.Deps.DependencyManager.IsReady(Core.Deps.DepIds.Inpaint)) return true;
+            if (Core.Translation.NeuralInpaintingService.Instance.IsModelAvailable) return true;
             return await EnsureDependencyOnCaptureWindowAsync(window, Core.Deps.DepIds.Inpaint, "背景修复组件未就绪，已取消切换");
         };
         window.EraserModeChanged += (_, _) =>

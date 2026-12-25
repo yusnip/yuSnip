@@ -475,7 +475,7 @@ public partial class AnnotationToolbar : UserControl
             s.EraseBrushSize,
             Core.AppSettings.ParseEraseInpaintQuality(s.EraseInpaintQuality),
             s.EraseEdgeSoftness);
-        BlurOptions.SyncEraseMode(s.MosaicUseErase && Core.Deps.DependencyManager.IsReady(Core.Deps.DepIds.Inpaint));
+        BlurOptions.SyncEraseMode(s.MosaicUseErase && Core.Translation.NeuralInpaintingService.Instance.IsModelAvailable);
         SpotlightOptions.SyncKind(ParseEnum(s.SpotlightKind, SpotlightShapeKind.Rectangle));
         SpotlightOptions.Darkness.Value = Clamp(s.SpotlightDarkness, SpotlightOptions.Darkness.Minimum, SpotlightOptions.Darkness.Maximum);
         SpotlightOptions.Stroke.Value = Clamp(s.SpotlightStrokeThickness, SpotlightOptions.Stroke.Minimum, SpotlightOptions.Stroke.Maximum);
