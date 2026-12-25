@@ -58,6 +58,7 @@ public static class TextBlockGrouper
         public required float RawAngleDeg { get; init; }
         public required float LineThickness { get; init; }
         public required TextBlockStyle Style { get; init; }
+        public required bool HasLeadingIcon { get; init; }
     }
 
     public static TextGroupingResult Build(int[] pixels, int width, int height, IReadOnlyList<OcrLineRegion> lines)
@@ -88,21 +89,41 @@ public static class TextBlockGrouper
             if (IsNonTranslatableText(trimmedText))
                 continue;
 
-            var (style, maskRect) = ExtractStrokeMaskAndStyle(pixels, width, height, line, b, lineThickness, rawAngleDeg, isVertical, trimmedText, fullMask);
+            bool hasLeadingIcon = TryTrimLeadingIcon(pixels, width, height, line, b, lineThickness, rawAngleDeg, isVertical, trimmedText,
+                out var effectiveBounds, out var effectivePoly);
+            OcrLineRegion effectiveLine = line;
+            var effectiveLayoutRect = layoutRect;
+            if (hasLeadingIcon)
+            {
+                b = effectiveBounds;
+                effectiveLayoutRect = RectangleF.FromLTRB(effectiveBounds.Left, layoutRect.Top, layoutRect.Right, layoutRect.Bottom);
+                effectiveLine = new OcrLineRegion
+                {
+                    Text = line.Text,
+                    Bounds = effectiveBounds,
+                    Score = line.Score,
+                    LineIndex = line.LineIndex,
+                    Polygon = effectivePoly,
+                    CharX = line.CharX,
+                };
+            }
+
+            var (style, maskRect) = ExtractStrokeMaskAndStyle(pixels, width, height, effectiveLine, b, lineThickness, rawAngleDeg, isVertical, trimmedText, fullMask);
             if (maskRect.Width > 0 && maskRect.Height > 0)
                 maskBoxes.Add(maskRect);
 
             analyzed.Add(new LineAnalysis
             {
-                Region = line,
+                Region = effectiveLine,
                 Bounds = b,
-                LayoutRect = layoutRect,
+                LayoutRect = effectiveLayoutRect,
                 MaskRect = maskRect,
                 IsVertical = isVertical,
                 AngleDeg = angleDeg,
                 RawAngleDeg = rawAngleDeg,
                 LineThickness = lineThickness,
                 Style = style,
+                HasLeadingIcon = hasLeadingIcon,
             });
         }
 
@@ -445,6 +466,37 @@ public static class TextBlockGrouper
         else
         {
             Cv2.BitwiseAnd(dilated, polyGuard, dilated);
+        }
+
+        // 边缘感知膨胀止步：阻止多边形外侧的膨胀像素吃进斜边色块边界或邻近图标（✔ / 📞 / ✉ / 📍）
+        if (!usedPillSafeRim && !useFullPolyFallback)
+        {
+            byte* pDilGuard = (byte*)dilated.DataPointer;
+            int dgStep = (int)dilated.Step();
+            float fillR = style.FillColor.Red, fillG = style.FillColor.Green, fillB = style.FillColor.Blue;
+            float strokeR = style.StrokeColor.Red, strokeG = style.StrokeColor.Green, strokeB = style.StrokeColor.Blue;
+            bool hasStroke = style.HasStroke;
+            for (int y = 0; y < rh; y++)
+            {
+                int py = (ry0 + y) * width;
+                byte* dRow = pDilGuard + y * dgStep;
+                byte* mRow = pPoly + y * polyStep;
+                byte* iRow = pInk + y * inkStep;
+                for (int x = 0; x < rw; x++)
+                {
+                    if (dRow[x] == 0 || mRow[x] != 0 || iRow[x] != 0) continue;
+                    int argb = pixels[py + rx0 + x];
+                    int pr = (argb >> 16) & 0xFF;
+                    int pg = (argb >> 8) & 0xFF;
+                    int pb = argb & 0xFF;
+                    if (RgbDist(pr, pg, pb, medBgR, medBgG, medBgB) > 42f
+                        && RgbDist(pr, pg, pb, fillR, fillG, fillB) > 68f
+                        && (!hasStroke || RgbDist(pr, pg, pb, strokeR, strokeG, strokeB) > 68f))
+                    {
+                        dRow[x] = 0;
+                    }
+                }
+            }
         }
 
         // 写入全局掩膜并计算紧凑包围盒
@@ -868,8 +920,9 @@ public static class TextBlockGrouper
             string topText = topLA.Region.Text.Trim();
             string botText = botLA.Region.Text.Trim();
 
-            // 列表项开头（* / • / 1. 等）及 UI 行图标前缀必须单独成块，避免图层/菜单多行粘连
+            // 列表项开头（* / • / 1. 等）、独立前导图标（✔ / 📍）及 UI 行图标前缀必须单独成块，避免图层/菜单多行粘连
             if (StartsWithListMarker(botText)) return false;
+            if (botLA.HasLeadingIcon || topLA.HasLeadingIcon) return false;
             if (StartsWithUiRowPrefix(botText)) return false;
             if (topText.EndsWith(" fx", StringComparison.OrdinalIgnoreCase)) return false;
 
@@ -1113,7 +1166,191 @@ public static class TextBlockGrouper
         => (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
            || c is ',' or '.' or '!' or '?' or ':' or ';' or '-' or ')';
 
+    private static bool TryTrimLeadingIcon(
+        int[] pixels, int width, int height, OcrLineRegion line, RectangleF bounds,
+        float lineThickness, float rawAngleDeg, bool isVertical, string trimmedText,
+        out RectangleF trimmedBounds, out PointF[]? trimmedPoly)
+    {
+        trimmedBounds = bounds;
+        trimmedPoly = line.Polygon;
+        if (isVertical || MathF.Abs(rawAngleDeg) >= OrientedGeometry.MinTiltAngleDeg) return false;
+        if (bounds.Width <= lineThickness * 2.5f) return false;
+
+        int x0 = Math.Clamp((int)MathF.Floor(bounds.Left), 0, width - 1);
+        int x1 = Math.Clamp((int)MathF.Ceiling(bounds.Right), x0 + 1, width);
+        int y0 = Math.Clamp((int)MathF.Floor(bounds.Top), 0, height - 1);
+        int y1 = Math.Clamp((int)MathF.Ceiling(bounds.Bottom), y0 + 1, height);
+        int rw = x1 - x0, rh = y1 - y0;
+        if (rw < 16 || rh < 6) return false;
+
+        // 采样外环中位背景色
+        var bgR = new List<int>(128);
+        var bgG = new List<int>(128);
+        var bgB = new List<int>(128);
+        void AddBgPixel(int gx, int gy)
+        {
+            if ((uint)gx >= (uint)width || (uint)gy >= (uint)height) return;
+            int argb = pixels[gy * width + gx];
+            bgR.Add((argb >> 16) & 0xFF);
+            bgG.Add((argb >> 8) & 0xFF);
+            bgB.Add(argb & 0xFF);
+        }
+        int stepBgX = Math.Max(1, rw / 24);
+        for (int gx = x0; gx < x1; gx += stepBgX)
+        {
+            AddBgPixel(gx, Math.Max(0, y0 - 2));
+            AddBgPixel(gx, Math.Min(height - 1, y1 + 1));
+        }
+        int stepBgY = Math.Max(1, rh / 8);
+        for (int gy = y0; gy < y1; gy += stepBgY)
+        {
+            AddBgPixel(Math.Max(0, x0 - 2), gy);
+            AddBgPixel(Math.Min(width - 1, x1 + 1), gy);
+        }
+        if (bgR.Count < 8) return false;
+        float medBgR = Median(bgR), medBgG = Median(bgG), medBgB = Median(bgB);
+
+        // 仅扫描左侧前导区域
+        int scanW = Math.Min(rw, (int)MathF.Ceiling(MathF.Max(lineThickness * 3.0f, rw * 0.35f)));
+        var colInk = new int[scanW];
+        const float inkTol = 32f;
+        for (int x = 0; x < scanW; x++)
+        {
+            int gx = x0 + x;
+            int cnt = 0;
+            for (int y = y0; y < y1; y++)
+            {
+                int argb = pixels[y * width + gx];
+                if (RgbDist((argb >> 16) & 0xFF, (argb >> 8) & 0xFF, argb & 0xFF, medBgR, medBgG, medBgB) >= inkTol)
+                    cnt++;
+            }
+            colInk[x] = cnt;
+        }
+        int lowInkLimit = Math.Max(0, (int)MathF.Floor(rh * 0.15f));
+
+        float cutX = -1f;
+
+        // 检测 1：CTC CharX[0] 明确跳过左侧前导图标区域
+        if (line.CharX is { Length: >= 2 })
+        {
+            float leadShift = line.CharX[0] - bounds.Left;
+            if (leadShift >= MathF.Max(8f, lineThickness * 0.50f) && leadShift <= lineThickness * 2.8f)
+            {
+                int cEnd = Math.Clamp((int)MathF.Floor(line.CharX[0]) - x0, 1, scanW);
+                bool hasIconInk = false;
+                for (int x = 0; x < cEnd; x++)
+                    if (colInk[x] > lowInkLimit) { hasIconInk = true; break; }
+                bool hasGapBeforeChar = false;
+                int gStart = Math.Max(0, cEnd - Math.Max(4, (int)MathF.Ceiling(lineThickness * 0.4f)));
+                for (int x = gStart; x < cEnd; x++)
+                    if (colInk[x] <= lowInkLimit) { hasGapBeforeChar = true; break; }
+
+                if (hasIconInk && hasGapBeforeChar)
+                    cutX = MathF.Max(bounds.Left, line.CharX[0] - 2f);
+            }
+        }
+
+        // 检测 2：异色独立图标回退（如紫色 ✔ / 📍 紧邻深灰文字，且首词长度 >= 2 防止误切 "I " / "A "）
+        if (cutX < 0f)
+        {
+            int spIdx = trimmedText.IndexOf(' ');
+            int firstTokenLen = spIdx >= 0 ? spIdx : trimmedText.Length;
+            if (firstTokenLen >= 2)
+            {
+                int maxScan = Math.Min(scanW, (int)MathF.Ceiling(MathF.Min(bounds.Width * 0.30f, lineThickness * 2.2f)));
+                int runStart = -1, runEnd = -1;
+                for (int x = 0; x < maxScan; x++)
+                {
+                    if (colInk[x] > 0)
+                    {
+                        if (runStart < 0) runStart = x;
+                        runEnd = x;
+                    }
+                    else if (runStart >= 0)
+                    {
+                        break;
+                    }
+                }
+
+                if (runStart >= 0 && (runEnd - runStart + 1) <= lineThickness * 1.45f)
+                {
+                    int minGap = Math.Max(3, (int)MathF.Ceiling(lineThickness * 0.25f));
+                    int textStart = -1;
+                    for (int x = runEnd + 1; x < maxScan; x++)
+                    {
+                        if (colInk[x] > 0) { textStart = x; break; }
+                    }
+                    if (textStart >= 0 && (textStart - runEnd - 1) >= minGap)
+                    {
+                        var icR = new List<int>(64);
+                        var icG = new List<int>(64);
+                        var icB = new List<int>(64);
+                        for (int x = runStart; x <= runEnd; x++)
+                        {
+                            int gx = x0 + x;
+                            for (int y = y0; y < y1; y++)
+                            {
+                                int argb = pixels[y * width + gx];
+                                int r = (argb >> 16) & 0xFF, g = (argb >> 8) & 0xFF, b = argb & 0xFF;
+                                if (RgbDist(r, g, b, medBgR, medBgG, medBgB) >= inkTol)
+                                {
+                                    icR.Add(r); icG.Add(g); icB.Add(b);
+                                }
+                            }
+                        }
+
+                        var txR = new List<int>(256);
+                        var txG = new List<int>(256);
+                        var txB = new List<int>(256);
+                        int txStepX = Math.Max(1, (rw - textStart) / 60);
+                        for (int x = textStart; x < rw; x += txStepX)
+                        {
+                            int gx = x0 + x;
+                            for (int y = y0; y < y1; y++)
+                            {
+                                int argb = pixels[y * width + gx];
+                                int r = (argb >> 16) & 0xFF, g = (argb >> 8) & 0xFF, b = argb & 0xFF;
+                                if (RgbDist(r, g, b, medBgR, medBgG, medBgB) >= inkTol)
+                                {
+                                    txR.Add(r); txG.Add(g); txB.Add(b);
+                                }
+                            }
+                        }
+
+                        if (icR.Count >= 4 && txR.Count >= 8)
+                        {
+                            float iconColR = Median(icR), iconColG = Median(icG), iconColB = Median(icB);
+                            float textColR = Median(txR), textColG = Median(txG), textColB = Median(txB);
+                            if (RgbDist(iconColR, iconColG, iconColB, textColR, textColG, textColB) >= 42f)
+                                cutX = MathF.Max(bounds.Left, x0 + textStart - 1f);
+                        }
+                    }
+                }
+            }
+        }
+
+        if (cutX <= bounds.Left + 2f || cutX >= bounds.Right - lineThickness) return false;
+
+        trimmedBounds = RectangleF.FromLTRB(cutX, bounds.Top, bounds.Right, bounds.Bottom);
+        if (line.Polygon != null && line.Polygon.Length >= 3)
+        {
+            var clipped = new PointF[line.Polygon.Length];
+            for (int i = 0; i < line.Polygon.Length; i++)
+                clipped[i] = new PointF(MathF.Max(cutX, line.Polygon[i].X), line.Polygon[i].Y);
+            trimmedPoly = clipped;
+        }
+        return true;
+    }
+
     private static TextAlign DetectAlignment(IReadOnlyList<LineAnalysis> lines, RectangleF union, bool isVert, float angleDeg)
+    {
+        if (isVert || lines.Count < 2) return TextAlign.Left;
+        var regions = new OcrLineRegion[lines.Count];
+        for (int i = 0; i < lines.Count; i++) regions[i] = lines[i].Region;
+        return DetectAlignmentFromRegions(regions, union, isVert, angleDeg);
+    }
+
+    internal static TextAlign DetectAlignmentFromRegions(IReadOnlyList<OcrLineRegion> lines, RectangleF union, bool isVert, float angleDeg)
     {
         if (isVert || lines.Count < 2) return TextAlign.Left;
         float leftSpread, rightSpread, centerSpread;
@@ -1121,7 +1358,7 @@ public static class TextBlockGrouper
         {
             float ox = union.Left + union.Width * 0.5f;
             float oy = union.Top + union.Height * 0.5f;
-            var spans = lines.Select(l => OrientedGeometry.ProjectToLocal(l.Region.Polygon, l.Bounds, ox, oy, angleDeg)).ToList();
+            var spans = lines.Select(l => OrientedGeometry.ProjectToLocal(l.Polygon, l.Bounds, ox, oy, angleDeg)).ToList();
             leftSpread = spans.Max(s => s.MinU) - spans.Min(s => s.MinU);
             rightSpread = spans.Max(s => s.MaxU) - spans.Min(s => s.MaxU);
             centerSpread = spans.Max(s => s.CenterU) - spans.Min(s => s.CenterU);
@@ -1133,6 +1370,9 @@ public static class TextBlockGrouper
             centerSpread = lines.Max(l => l.Bounds.Left + l.Bounds.Width * 0.5f)
                          - lines.Min(l => l.Bounds.Left + l.Bounds.Width * 0.5f);
         }
+        // 左对齐等宽多行存在 1–2px OCR 抖动时绝不误判为居中/右对齐
+        if (leftSpread < MathF.Max(8f, union.Width * 0.04f))
+            return TextAlign.Left;
         if (centerSpread < leftSpread * 0.65f && centerSpread < rightSpread * 0.65f)
             return TextAlign.Center;
         if (rightSpread < leftSpread * 0.55f && rightSpread < union.Width * 0.12f)

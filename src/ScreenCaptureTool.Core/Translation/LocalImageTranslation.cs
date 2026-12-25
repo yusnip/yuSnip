@@ -337,6 +337,17 @@ public static class LocalImageTranslation
                     matched.Add(i);
             }
 
+            if (matched.Count == 0) continue;
+
+            // 若段落包含未进入本次擦除/翻译块的 OCR 框（如原样保留的 2023 / 电话 / 邮箱），
+            // 绝不可用整段译文覆盖或合并，否则会导致原图保留项与译文重复出现。
+            var coveredBoxes = new HashSet<int>();
+            foreach (int idx in matched)
+                foreach (var l in blocks[idx].Lines)
+                    coveredBoxes.Add(l.LineIndex);
+            if (coveredBoxes.Count != boxSet.Count)
+                continue;
+
             if (matched.Count == 1)
             {
                 int idx = matched[0];
@@ -397,13 +408,14 @@ public static class LocalImageTranslation
                     ? string.Join(' ', mergedLines.Select(l => l.Text.Trim()))
                     : para.Source.Trim();
                 targetOverrides[key] = para.Target.Trim();
+                var alignment = TextBlockGrouper.DetectAlignmentFromRegions(mergedLines, union, firstVert, avgAngle);
                 result.Add(new GroupedTextBlock(
                     union,
                     mergedLines,
                     key,
                     IsVertical: firstVert,
                     AngleDeg: avgAngle,
-                    Alignment: blocks[matched[0]].Alignment,
+                    Alignment: alignment,
                     MedianLineHeight: medH,
                     Style: style));
             }

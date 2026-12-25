@@ -512,9 +512,16 @@ public sealed class NeuralInpaintingService : IDisposable
                 if (hasLama)
                 {
                     using var colorMatched = ApplySpatialBoundaryColorMatchFast(origWorkBgr, workResult, lamaMask, workMask, 32.0 * workScale, 14f);
-                    finalWork = isLightweight
-                        ? ApplyLocalGrainTransferFast(origWorkBgr, colorMatched, workMask, workMask)
-                        : colorMatched.Clone();
+                    if (isLightweight)
+                    {
+                        using var clamped = ApplySoftGamutClampFast(origWorkBgr, colorMatched, lamaMask, workMask);
+                        using var textured = ApplyRealTextureTransferFast(origWorkBgr, clamped, lamaMask, workMask, minTexStd: 1.8f);
+                        finalWork = ApplyLocalGrainTransferFast(origWorkBgr, textured, lamaMask, workMask);
+                    }
+                    else
+                    {
+                        finalWork = colorMatched.Clone();
+                    }
                 }
                 else
                 {
@@ -1062,38 +1069,160 @@ public sealed class NeuralInpaintingService : IDisposable
             MathF.Sqrt((float)(vB / pts.Count)),
             MathF.Max(MathF.Sqrt((float)(vG / pts.Count)), MathF.Sqrt((float)(vR / pts.Count))));
         float maxStdAllowed = isLightweightModel ? 32.0f : 26.0f;
-        if (maxStd > maxStdAllowed) return false;
-
         float cx = (x0 + x1) * 0.5f, cy = (y0 + y1) * 0.5f;
         float[] cA = new float[3], cB = new float[3], cD = new float[3];
+
+        void FitPlane(IReadOnlyList<(int x, int y, byte b, byte g, byte r)> samplePts)
+        {
+            double sXX = 0, sYY = 0, sXY = 0, sX = 0, sY = 0;
+            double[] sVal = new double[3], sXVal = new double[3], sYVal = new double[3];
+            foreach (var p in samplePts)
+            {
+                double dx = p.x - cx, dy = p.y - cy;
+                sXX += dx * dx; sYY += dy * dy; sXY += dx * dy; sX += dx; sY += dy;
+                sVal[0] += p.b; sXVal[0] += dx * p.b; sYVal[0] += dy * p.b;
+                sVal[1] += p.g; sXVal[1] += dx * p.g; sYVal[1] += dy * p.g;
+                sVal[2] += p.r; sXVal[2] += dx * p.r; sYVal[2] += dy * p.r;
+            }
+            double nFit = samplePts.Count;
+            for (int ch = 0; ch < 3; ch++)
+            {
+                if (Solve3x3(sXX, sXY, sX, sXY, sYY, sY, sX, sY, nFit, sXVal[ch], sYVal[ch], sVal[ch], out double a, out double b, out double d))
+                { cA[ch] = (float)a; cB[ch] = (float)b; cD[ch] = (float)d; }
+                else
+                { cA[ch] = 0f; cB[ch] = 0f; cD[ch] = (float)(sVal[ch] / nFit); }
+            }
+        }
+
         if (maxStd <= 2.5f)
         {
             cD[0] = (float)mB; cD[1] = (float)mG; cD[2] = (float)mR;
         }
-        else
+        else if (maxStd > maxStdAllowed)
         {
-            void FitPlane(IReadOnlyList<(int x, int y, byte b, byte g, byte r)> samplePts)
+            // 主色聚类直出兜底：当外环 10%–30% 触及斜边/邻近图标/异色块导致全局方差偏大时，
+            // 通过 16×16×16 量化找主色簇，并校验离群点空间集中度（严防纹理照片误判）
+            Span<int> hist = stackalloc int[4096];
+            hist.Clear();
+            int modeBin = 0, modeCount = 0;
+            for (int i = 0; i < pts.Count; i++)
             {
-                double sXX = 0, sYY = 0, sXY = 0, sX = 0, sY = 0;
-                double[] sVal = new double[3], sXVal = new double[3], sYVal = new double[3];
-                foreach (var p in samplePts)
+                var p = pts[i];
+                int bin = ((p.r >> 4) << 8) | ((p.g >> 4) << 4) | (p.b >> 4);
+                int cnt = ++hist[bin];
+                if (cnt > modeCount) { modeCount = cnt; modeBin = bin; }
+            }
+            int mrb = (modeBin >> 8) & 0xF;
+            int mgb = (modeBin >> 4) & 0xF;
+            int mbb = modeBin & 0xF;
+
+            double sB = 0, sG = 0, sR = 0;
+            int seedCnt = 0;
+            for (int i = 0; i < pts.Count; i++)
+            {
+                var p = pts[i];
+                if (Math.Abs((p.r >> 4) - mrb) <= 1 && Math.Abs((p.g >> 4) - mgb) <= 1 && Math.Abs((p.b >> 4) - mbb) <= 1)
                 {
-                    double dx = p.x - cx, dy = p.y - cy;
-                    sXX += dx * dx; sYY += dy * dy; sXY += dx * dy; sX += dx; sY += dy;
-                    sVal[0] += p.b; sXVal[0] += dx * p.b; sYVal[0] += dy * p.b;
-                    sVal[1] += p.g; sXVal[1] += dx * p.g; sYVal[1] += dy * p.g;
-                    sVal[2] += p.r; sXVal[2] += dx * p.r; sYVal[2] += dy * p.r;
+                    sB += p.b; sG += p.g; sR += p.r;
+                    seedCnt++;
                 }
-                double nFit = samplePts.Count;
-                for (int ch = 0; ch < 3; ch++)
+            }
+            if (seedCnt < 24) return false;
+            float seedB = (float)(sB / seedCnt), seedG = (float)(sG / seedCnt), seedR = (float)(sR / seedCnt);
+            float clusterRadius = isLightweightModel ? 34f : 26f;
+            float clusterRadiusSq = clusterRadius * clusterRadius;
+
+            var clusterPts = new List<(int x, int y, byte b, byte g, byte r)>(pts.Count);
+            Span<int> sideTotal = stackalloc int[4];
+            Span<int> sideOutlier = stackalloc int[4];
+            sideTotal.Clear();
+            sideOutlier.Clear();
+            float halfW = MathF.Max(1f, box.Width * 0.5f);
+            float halfH = MathF.Max(1f, box.Height * 0.5f);
+
+            for (int i = 0; i < pts.Count; i++)
+            {
+                var p = pts[i];
+                float dx = p.x - cx, dy = p.y - cy;
+                int side = MathF.Abs(dx) / halfW >= MathF.Abs(dy) / halfH
+                    ? (dx < 0f ? 0 : 1)
+                    : (dy < 0f ? 2 : 3);
+                sideTotal[side]++;
+
+                float db = p.b - seedB, dg = p.g - seedG, dr = p.r - seedR;
+                if (db * db + dg * dg + dr * dr <= clusterRadiusSq)
+                    clusterPts.Add(p);
+                else
+                    sideOutlier[side]++;
+            }
+
+            float inlierRatio = (float)clusterPts.Count / pts.Count;
+            float minInlierRatio = isLightweightModel ? 0.70f : 0.80f;
+            if (clusterPts.Count < 40 || inlierRatio < minInlierRatio)
+                return false;
+
+            int outlierSides = 0;
+            for (int s = 0; s < 4; s++)
+            {
+                if (sideTotal[s] >= 8 && (float)sideOutlier[s] / sideTotal[s] >= 0.25f)
+                    outlierSides++;
+            }
+            if (outlierSides >= 2 && inlierRatio < 0.84f)
+                return false;
+
+            FitPlane(clusterPts);
+            if (clusterPts.Count >= 30)
+            {
+                var cErrs = new float[clusterPts.Count];
+                bool cHasOut = false;
+                for (int i = 0; i < clusterPts.Count; i++)
                 {
-                    if (Solve3x3(sXX, sXY, sX, sXY, sYY, sY, sX, sY, nFit, sXVal[ch], sYVal[ch], sVal[ch], out double a, out double b, out double d))
-                    { cA[ch] = (float)a; cB[ch] = (float)b; cD[ch] = (float)d; }
-                    else
-                    { cA[ch] = 0f; cB[ch] = 0f; cD[ch] = (float)(sVal[ch] / nFit); }
+                    var p = clusterPts[i];
+                    float dx = p.x - cx, dy = p.y - cy;
+                    float me = MathF.Max(
+                        MathF.Abs(p.b - (cA[0] * dx + cB[0] * dy + cD[0])),
+                        MathF.Max(
+                            MathF.Abs(p.g - (cA[1] * dx + cB[1] * dy + cD[1])),
+                            MathF.Abs(p.r - (cA[2] * dx + cB[2] * dy + cD[2]))));
+                    cErrs[i] = me;
+                    if (me > 10.0f) cHasOut = true;
+                }
+                if (cHasOut)
+                {
+                    var sorted = (float[])cErrs.Clone();
+                    Array.Sort(sorted);
+                    float cut = sorted[(int)(sorted.Length * 0.90)];
+                    var trimmed = new List<(int x, int y, byte b, byte g, byte r)>(clusterPts.Count);
+                    for (int i = 0; i < clusterPts.Count; i++)
+                        if (cErrs[i] <= cut) trimmed.Add(clusterPts[i]);
+                    if (trimmed.Count >= 24)
+                    {
+                        clusterPts = trimmed;
+                        FitPlane(clusterPts);
+                    }
                 }
             }
 
+            double cResB = 0, cResG = 0, cResR = 0;
+            for (int i = 0; i < clusterPts.Count; i++)
+            {
+                var p = clusterPts[i];
+                float dx = p.x - cx, dy = p.y - cy;
+                float eb = p.b - (cA[0] * dx + cB[0] * dy + cD[0]);
+                float eg = p.g - (cA[1] * dx + cB[1] * dy + cD[1]);
+                float er = p.r - (cA[2] * dx + cB[2] * dy + cD[2]);
+                cResB += eb * eb; cResG += eg * eg; cResR += er * er;
+            }
+            double cn = clusterPts.Count;
+            float clusterPlaneMaxStd = MathF.Max(
+                MathF.Sqrt((float)(cResB / cn)),
+                MathF.Max(MathF.Sqrt((float)(cResG / cn)), MathF.Sqrt((float)(cResR / cn))));
+            float clusterStdLimit = isLightweightModel ? 5.2f : 4.5f;
+            if (clusterPlaneMaxStd > clusterStdLimit)
+                return false;
+        }
+        else
+        {
             FitPlane(pts);
 
             // 两遍鲁棒剔除离群点：剔除误差最大的 10% 采样（抗 JPEG 振铃/紧邻细边框渗色）后重拟合平面
@@ -1349,10 +1478,136 @@ public sealed class NeuralInpaintingService : IDisposable
     }
 
     /// <summary>
-    /// 仅精修档：从邻近无边缘、无掩膜的干净背景中提取多尺度真实肌理（原图 - 低频底色），
-    /// 按底色匹配度以 50% 重叠 Hann 窗平铺回 LaMa 大洞，避免回归模型抹平墙面/纸纹/布纹质感。
+    /// 轻量模型防串色柔钳制：按连通域外环 6px 的 3%–97% 通道分位包络，
+    /// 将孔洞内越界渗色（如白墙/衬衫蓝渗入紫块）柔和拉回邻域色域。
     /// </summary>
-    private static unsafe Mat ApplyRealTextureTransferFast(Mat origBgr, Mat repairedBgr, Mat targetMask, Mat excludeMask)
+    private static unsafe Mat ApplySoftGamutClampFast(Mat origBgr, Mat repairedBgr, Mat targetMask, Mat excludeMask)
+    {
+        int w = origBgr.Cols, h = origBgr.Rows;
+        var outBgr = repairedBgr.Clone();
+
+        using var labels = new Mat();
+        using var stats = new Mat();
+        using var centroids = new Mat();
+        int numLabels = Cv2.ConnectedComponentsWithStats(targetMask, labels, stats, centroids, PixelConnectivity.Connectivity8);
+        if (numLabels <= 1) return outBgr;
+
+        using var kRing = Cv2.GetStructuringElement(MorphShapes.Ellipse, new OpenCvSharp.Size(13, 13));
+        int* pLbl = (int*)labels.DataPointer;
+        int lStep = (int)(labels.Step() / sizeof(int));
+        byte* pExcl = (byte*)excludeMask.DataPointer;
+        int exStep = (int)excludeMask.Step();
+        byte* pOrig = (byte*)origBgr.DataPointer;
+        int oStep = (int)origBgr.Step();
+        byte* pOut = (byte*)outBgr.DataPointer;
+        int outStep = (int)outBgr.Step();
+
+        Span<int> histB = stackalloc int[256];
+        Span<int> histG = stackalloc int[256];
+        Span<int> histR = stackalloc int[256];
+
+        static (int Lo, int Hi) QuantileRange(ReadOnlySpan<int> hist, int total)
+        {
+            int loTarget = Math.Max(1, (int)(total * 0.03f));
+            int hiTarget = Math.Max(loTarget, (int)(total * 0.97f));
+            int acc = 0, lo = 0, hi = 255;
+            bool gotLo = false;
+            for (int v = 0; v < 256; v++)
+            {
+                acc += hist[v];
+                if (!gotLo && acc >= loTarget) { lo = v; gotLo = true; }
+                if (acc >= hiTarget) { hi = v; break; }
+            }
+            return (lo, hi);
+        }
+
+        static byte SoftClamp(byte val, float minC, float maxC)
+        {
+            float v = val;
+            if (v < minC) v = minC - (minC - v) * 0.25f;
+            else if (v > maxC) v = maxC + (v - maxC) * 0.25f;
+            return (byte)Math.Clamp(v, 0f, 255f);
+        }
+
+        for (int id = 1; id < numLabels; id++)
+        {
+            int bx = stats.At<int>(id, (int)ConnectedComponentsTypes.Left);
+            int by = stats.At<int>(id, (int)ConnectedComponentsTypes.Top);
+            int bw = stats.At<int>(id, (int)ConnectedComponentsTypes.Width);
+            int bh = stats.At<int>(id, (int)ConnectedComponentsTypes.Height);
+
+            int x0 = Math.Max(0, bx - 8), y0 = Math.Max(0, by - 8);
+            int x1 = Math.Min(w, bx + bw + 8), y1 = Math.Min(h, by + bh + 8);
+            int rw = x1 - x0, rh = y1 - y0;
+
+            using var comp = new Mat(rh, rw, MatType.CV_8UC1, Scalar.Black);
+            byte* pComp = (byte*)comp.DataPointer;
+            int cStep = (int)comp.Step();
+            for (int y = 0; y < rh; y++)
+            {
+                int gy = y0 + y;
+                for (int x = 0; x < rw; x++)
+                {
+                    if (pLbl[gy * lStep + (x0 + x)] == id)
+                        pComp[y * cStep + x] = 255;
+                }
+            }
+
+            using var dil = new Mat();
+            Cv2.Dilate(comp, dil, kRing);
+            byte* pDil = (byte*)dil.DataPointer;
+            int dStep = (int)dil.Step();
+
+            histB.Clear();
+            histG.Clear();
+            histR.Clear();
+            int ringCnt = 0;
+            for (int y = 0; y < rh; y++)
+            {
+                int gy = y0 + y;
+                for (int x = 0; x < rw; x++)
+                {
+                    int gx = x0 + x;
+                    if (pDil[y * dStep + x] != 0 && pComp[y * cStep + x] == 0 && pExcl[gy * exStep + gx] == 0)
+                    {
+                        int op = gy * oStep + gx * 3;
+                        histB[pOrig[op + 0]]++;
+                        histG[pOrig[op + 1]]++;
+                        histR[pOrig[op + 2]]++;
+                        ringCnt++;
+                    }
+                }
+            }
+            if (ringCnt < 32) continue;
+
+            var (loB, hiB) = QuantileRange(histB, ringCnt);
+            var (loG, hiG) = QuantileRange(histG, ringCnt);
+            var (loR, hiR) = QuantileRange(histR, ringCnt);
+            float minB = MathF.Max(0f, loB - 8f), maxB = MathF.Min(255f, hiB + 8f);
+            float minG = MathF.Max(0f, loG - 8f), maxG = MathF.Min(255f, hiG + 8f);
+            float minR = MathF.Max(0f, loR - 8f), maxR = MathF.Min(255f, hiR + 8f);
+
+            for (int y = 0; y < rh; y++)
+            {
+                int gy = y0 + y;
+                for (int x = 0; x < rw; x++)
+                {
+                    if (pComp[y * cStep + x] == 0) continue;
+                    int px = gy * outStep + (x0 + x) * 3;
+                    pOut[px + 0] = SoftClamp(pOut[px + 0], minB, maxB);
+                    pOut[px + 1] = SoftClamp(pOut[px + 1], minG, maxG);
+                    pOut[px + 2] = SoftClamp(pOut[px + 2], minR, maxR);
+                }
+            }
+        }
+        return outBgr;
+    }
+
+    /// <summary>
+    /// 仅精修档（或轻量模型纹理区）：从邻近无边缘、无掩膜的干净背景中提取多尺度真实肌理（原图 - 低频底色），
+    /// 按底色匹配度以 50% 重叠 Hann 窗平铺回大洞，避免回归模型抹平墙面/纸纹/布纹质感。
+    /// </summary>
+    private static unsafe Mat ApplyRealTextureTransferFast(Mat origBgr, Mat repairedBgr, Mat targetMask, Mat excludeMask, float minTexStd = 0.45f)
     {
         int w = origBgr.Cols, h = origBgr.Rows;
         var outBgr = repairedBgr.Clone();
@@ -1515,7 +1770,7 @@ public sealed class NeuralInpaintingService : IDisposable
 
             float origTexStd = MathF.Sqrt((float)(origSum2 / cleanCnt));
             float repTexStd = MathF.Sqrt((float)(repSum2 / compCnt));
-            if (origTexStd <= 0.45f || repTexStd >= origTexStd * 0.88f) continue;
+            if (origTexStd <= minTexStd || repTexStd >= origTexStd * 0.88f) continue;
 
             using var integral = new Mat();
             Cv2.Integral(cleanMask, integral, MatType.CV_32SC1);
@@ -1852,6 +2107,67 @@ public sealed class NeuralInpaintingService : IDisposable
     }
 
     private unsafe Mat RunLamaTile(InferenceSession session, Mat bgr512, Mat mask512)
+    {
+        if (_modelKind == InpaintModelKind.Lama)
+            return RunSingleTileInference(session, bgr512, mask512);
+
+        // MI-GAN 大孔洞两阶段由粗到细修复：仅在最大内接半径 >= 24px 时触发，常规小字零额外开销
+        using var dist = new Mat();
+        Cv2.DistanceTransform(mask512, dist, DistanceTypes.L2, DistanceTransformMasks.Mask3);
+        Cv2.MinMaxLoc(dist, out _, out double maxDist);
+        if (maxDist < 24.0)
+            return RunSingleTileInference(session, bgr512, mask512);
+
+        using var img256 = new Mat();
+        using var msk256 = new Mat();
+        Cv2.Resize(bgr512, img256, new OpenCvSharp.Size(256, 256), 0, 0, InterpolationFlags.Area);
+        Cv2.Resize(mask512, msk256, new OpenCvSharp.Size(256, 256), 0, 0, InterpolationFlags.Nearest);
+
+        using var coarseImg512 = new Mat();
+        using var coarseMsk512 = new Mat();
+        Cv2.CopyMakeBorder(img256, coarseImg512, 128, 128, 128, 128, BorderTypes.Reflect101);
+        Cv2.CopyMakeBorder(msk256, coarseMsk512, 128, 128, 128, 128, BorderTypes.Constant, Scalar.Black);
+
+        using var coarseFull = RunSingleTileInference(session, coarseImg512, coarseMsk512);
+        using var coarseCrop = new Mat(coarseFull, new Rect(128, 128, 256, 256));
+        using var coarseUp512 = new Mat();
+        Cv2.Resize(coarseCrop, coarseUp512, new OpenCvSharp.Size(TileSize, TileSize), 0, 0, InterpolationFlags.Cubic);
+
+        using var refinedImg = bgr512.Clone();
+        using var refinedMask = mask512.Clone();
+        float seedThreshold = (float)Math.Max(14.0, maxDist * 0.55);
+
+        float* pDist = (float*)dist.DataPointer;
+        int dStep = (int)(dist.Step() / sizeof(float));
+        byte* pCoarse = (byte*)coarseUp512.DataPointer;
+        int cStep = (int)coarseUp512.Step();
+        byte* pRefImg = (byte*)refinedImg.DataPointer;
+        int riStep = (int)refinedImg.Step();
+        byte* pRefMsk = (byte*)refinedMask.DataPointer;
+        int rmStep = (int)refinedMask.Step();
+
+        for (int y = 0; y < TileSize; y++)
+        {
+            float* dRow = pDist + y * dStep;
+            byte* cRow = pCoarse + y * cStep;
+            byte* riRow = pRefImg + y * riStep;
+            byte* rmRow = pRefMsk + y * rmStep;
+            for (int x = 0; x < TileSize; x++)
+            {
+                if (dRow[x] >= seedThreshold)
+                {
+                    riRow[x * 3 + 0] = cRow[x * 3 + 0];
+                    riRow[x * 3 + 1] = cRow[x * 3 + 1];
+                    riRow[x * 3 + 2] = cRow[x * 3 + 2];
+                    rmRow[x] = 0;
+                }
+            }
+        }
+
+        return RunSingleTileInference(session, refinedImg, refinedMask);
+    }
+
+    private unsafe Mat RunSingleTileInference(InferenceSession session, Mat bgr512, Mat mask512)
     {
         const int hw = TileSize * TileSize;
         byte* srcBase = (byte*)bgr512.DataPointer;

@@ -684,6 +684,8 @@ public static class OcrNaturalFlow
         if (prevText.Length == 0 || currText.Length == 0) return true;
         if (ClosePunctHeadRegex.IsMatch(currText)) return false;
         if (HasListMarker(currText)) return true;
+        if (TranslationTextFilter.IsNonTranslatablePassthrough(prevText) != TranslationTextFilter.IsNonTranslatablePassthrough(currText)) return true;
+        if (curr.CharX is { Length: >= 2 } && (curr.CharX[0] - curr.Bounds.Left) >= MathF.Max(10f, currH * 0.55f)) return true;
 
         float avgAng = (aPrev + aCurr) * 0.5f;
         float gapY, prevLeft, currLeft;

@@ -303,8 +303,9 @@ public static class SkiaTextRenderer
         {
             float lineH = bestLines.Count == 1 ? bestSize * 1.02f : bestSize * lineFactor;
             float totalH = bestLines.Count * lineH;
-            // 多行左对齐印刷段落采用顶对齐，避免中英长度差导致的上下悬空留白
-            float startY = isMultiLinePara ? box.Top : box.Top + (box.Height - totalH) * 0.5f;
+            // 多行左对齐印刷段落采用顶对齐；但若中文压缩为单行则垂直居中，避免撞到梯形/斜角顶部窄边
+            bool topAlignPara = isMultiLinePara && bestLines.Count >= 2;
+            float startY = topAlignPara ? box.Top : box.Top + (box.Height - totalH) * 0.5f;
             var fm = font.Metrics;
             float baselineOffset = (lineH - (fm.Descent - fm.Ascent)) * 0.5f - fm.Ascent;
 
@@ -622,8 +623,10 @@ public static class SkiaTextRenderer
         int maxTop = (int)MathF.Floor(MathF.Min(orig.Height * 0.14f, align == TextAlign.Center ? 10f : 12f));
         int maxBottom = maxTop;
 
-        float limitLeft = tilted ? orig.Left - maxLeft : MathF.Max(0f, orig.Left - maxLeft);
-        float limitRight = tilted ? orig.Right + maxRight : MathF.Min(imgW, orig.Right + maxRight);
+        float leftCap = orig.Left >= 6f ? 6f : 0f;
+        float rightCap = orig.Right <= imgW - 6f ? imgW - 6f : imgW;
+        float limitLeft = tilted ? orig.Left - maxLeft : MathF.Max(leftCap, orig.Left - maxLeft);
+        float limitRight = tilted ? orig.Right + maxRight : MathF.Min(rightCap, orig.Right + maxRight);
         float limitTop = tilted ? orig.Top - maxTop : MathF.Max(0f, orig.Top - maxTop);
         float limitBottom = tilted ? orig.Bottom + maxBottom : MathF.Min(imgH, orig.Bottom + maxBottom);
 
@@ -675,6 +678,10 @@ public static class SkiaTextRenderer
                 int total = 0, match = 0;
                 int stepX = Math.Max(1, (x1 - x0) / 12);
                 int stepY = Math.Max(1, (y1 - y0) / 12);
+                bool isVerticalEdgeStrip = (x1 - x0) <= 2 && (y1 - y0) >= 12;
+                int topEnd = y0 + (y1 - y0) / 3;
+                int botStart = y1 - (y1 - y0) / 3;
+                int topTotal = 0, topMatch = 0, botTotal = 0, botMatch = 0;
                 for (int y = y0; y < y1; y += stepY)
                 {
                     byte* row = basePtr + (long)y * stride;
@@ -684,9 +691,22 @@ public static class SkiaTextRenderer
                         float db = row[px + 0] - bgB;
                         float dg = row[px + 1] - bgG;
                         float dr = row[px + 2] - bgR;
+                        bool hit = MathF.Sqrt(dr * dr + dg * dg + db * db) <= colorTol;
                         total++;
-                        if (MathF.Sqrt(dr * dr + dg * dg + db * db) <= colorTol) match++;
+                        if (hit) match++;
+                        if (isVerticalEdgeStrip)
+                        {
+                            if (y < topEnd) { topTotal++; if (hit) topMatch++; }
+                            else if (y >= botStart) { botTotal++; if (hit) botMatch++; }
+                        }
                     }
+                }
+                if (isVerticalEdgeStrip)
+                {
+                    if (total == 0 || match < total * 0.88f) return false;
+                    if (topTotal > 0 && topMatch < topTotal * 0.72f) return false;
+                    if (botTotal > 0 && botMatch < botTotal * 0.72f) return false;
+                    return true;
                 }
                 return total > 0 && match >= total * 0.72f;
             }
