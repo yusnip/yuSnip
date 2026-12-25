@@ -450,7 +450,7 @@ public static class LocalImageTranslation
         for (int i = 0; i < source.Count; i++)
         {
             var line = source[i];
-            if (line.Score < .65f || string.IsNullOrWhiteSpace(line.Text)) continue;
+            if (line.Score < .45f || string.IsNullOrWhiteSpace(line.Text)) continue;
             var b = RectangleF.Intersect(line.Bounds, imageBounds);
             if (b.Width < 4 || b.Height < 4) continue;
             filtered.Add(new OcrLineRegion
@@ -492,7 +492,7 @@ public static class LocalImageTranslation
                 var lines = await recognize(tile ?? image).ConfigureAwait(false);
                 foreach (var line in lines)
                 {
-                    if (line.Score < .65f || string.IsNullOrWhiteSpace(line.Text)) continue;
+                    if (line.Score < .45f || string.IsNullOrWhiteSpace(line.Text)) continue;
                     var b = line.Bounds; b.Offset(x, y);
                     b = RectangleF.Intersect(b, new RectangleF(0, 0, image.Width, image.Height));
                     if (b.Width < 4 || b.Height < 4) continue;
