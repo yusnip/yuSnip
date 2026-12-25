@@ -217,34 +217,58 @@ public static class TranslationFlow
         TranslationService activeTranslator = translator;
         if (translator.Config.Provider == TranslationProvider.Local)
         {
-            string preferredMtId = AppSettings.ParseTranslateLocalTier(AppSettings.Current.TranslateLocalTier) == LocalMtTier.Lite
-                ? DepIds.MtLite
-                : DepIds.MtPro;
-            if (!DependencyManager.IsLocalMtBundleReady(preferredMtId))
-                onStageStatus?.Invoke("正在准备翻译模型…");
-            var outcome = await DependencyGate.EnsureLocalMtWithOutcomeAsync(AppSettings.Current).ConfigureAwait(false);
-            if (outcome != DependencyGate.LocalMtEnsureOutcome.Ready)
+            var requestedTier = translator.Config.LocalTier;
+            string preferredMtId = requestedTier == LocalMtTier.Lite ? DepIds.MtLite : DepIds.MtPro;
+            var globalTier = AppSettings.ParseTranslateLocalTier(AppSettings.Current.TranslateLocalTier);
+            if (DependencyManager.IsLocalMtBundleReady(preferredMtId))
             {
-                if (ownerSticker != null && outcome is DependencyGate.LocalMtEnsureOutcome.OpenedSettings or DependencyGate.LocalMtEnsureOutcome.Failed)
-                {
-                    RegisterPendingStickerResume(ownerSticker);
-                    return ImageTranslationResult.Fail(ImageTranslationFailure.Unknown,
-                        outcome == DependencyGate.LocalMtEnsureOutcome.OpenedSettings
-                            ? "已保留待翻译任务，切换引擎后将自动继续"
-                            : "模型下载未完成；重试下载成功后将自动继续翻译");
-                }
-                ClearPendingResume();
-                return ImageTranslationResult.Fail(ImageTranslationFailure.Unknown, "已取消模型下载");
+                // 当前请求档位已就绪（含窗口内临时切换引擎对比场景）：直接使用调用方 config，不覆盖为全局档位
+                activeTranslator = translator;
             }
-            onStageStatus?.Invoke("翻译中…");
-            ct.ThrowIfCancellationRequested();
-            // 用户刚选完模型包或自动切换后，保留原请求的引擎与语种覆盖，仅刷新最新档位与凭据
-            var refreshed = AppSettings.Current.ToTranslationConfig();
-            refreshed.Provider = translator.Config.Provider;
-            refreshed.SourceLanguage = translator.Config.SourceLanguage;
-            refreshed.TargetLanguage = translator.Config.TargetLanguage;
-            refreshed.SecondaryTargetLanguage = translator.Config.SecondaryTargetLanguage;
-            activeTranslator = new TranslationService(refreshed);
+            else if (requestedTier != globalTier)
+            {
+                onStageStatus?.Invoke("正在准备翻译模型…");
+                if (!await DependencyGate.EnsureLocalMtBundleAsync(preferredMtId).ConfigureAwait(false))
+                {
+                    if (ownerSticker != null && DependencyManager.GetBundleSnapshot(preferredMtId).State == DepState.Failed)
+                    {
+                        RegisterPendingStickerResume(ownerSticker);
+                        return ImageTranslationResult.Fail(ImageTranslationFailure.Unknown, "模型下载未完成；重试下载成功后将自动继续翻译");
+                    }
+                    ClearPendingResume();
+                    return ImageTranslationResult.Fail(ImageTranslationFailure.Unknown, "已取消模型下载");
+                }
+                onStageStatus?.Invoke("翻译中…");
+                ct.ThrowIfCancellationRequested();
+                activeTranslator = translator;
+            }
+            else
+            {
+                onStageStatus?.Invoke("正在准备翻译模型…");
+                var outcome = await DependencyGate.EnsureLocalMtWithOutcomeAsync(AppSettings.Current).ConfigureAwait(false);
+                if (outcome != DependencyGate.LocalMtEnsureOutcome.Ready)
+                {
+                    if (ownerSticker != null && outcome is DependencyGate.LocalMtEnsureOutcome.OpenedSettings or DependencyGate.LocalMtEnsureOutcome.Failed)
+                    {
+                        RegisterPendingStickerResume(ownerSticker);
+                        return ImageTranslationResult.Fail(ImageTranslationFailure.Unknown,
+                            outcome == DependencyGate.LocalMtEnsureOutcome.OpenedSettings
+                                ? "已保留待翻译任务，切换引擎后将自动继续"
+                                : "模型下载未完成；重试下载成功后将自动继续翻译");
+                    }
+                    ClearPendingResume();
+                    return ImageTranslationResult.Fail(ImageTranslationFailure.Unknown, "已取消模型下载");
+                }
+                onStageStatus?.Invoke("翻译中…");
+                ct.ThrowIfCancellationRequested();
+                // 用户刚选完模型包或自动切换后，保留原请求的引擎与语种覆盖，仅刷新最新档位与凭据
+                var refreshed = AppSettings.Current.ToTranslationConfig();
+                refreshed.Provider = translator.Config.Provider;
+                refreshed.SourceLanguage = translator.Config.SourceLanguage;
+                refreshed.TargetLanguage = translator.Config.TargetLanguage;
+                refreshed.SecondaryTargetLanguage = translator.Config.SecondaryTargetLanguage;
+                activeTranslator = new TranslationService(refreshed);
+            }
         }
         else
         {

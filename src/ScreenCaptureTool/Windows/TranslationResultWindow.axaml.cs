@@ -42,6 +42,16 @@ public partial class TranslationResultWindow : Window
 
     private readonly record struct AlignedLine(string Source, string Target, int[] OcrBoxIndices, int ParagraphIndex);
 
+    private sealed record EngineSnapshot(
+        List<TranslatedUnit> Units,
+        string LineSourceText,
+        string LineTargetText,
+        string MergedSourceText,
+        string MergedTargetText,
+        string? DetectedSourceLang,
+        byte[]? TranslatedImagePng,
+        IReadOnlyList<RenderedTextBlockRect> TranslatedBlocks);
+
     private AppSettings _settings = new();
     private TranslationConfig _config = new();
     private string _engineName = string.Empty;
@@ -106,8 +116,11 @@ public partial class TranslationResultWindow : Window
     private CancellationTokenSource? _cts;
     private bool _loading;
     private bool _suppressLangEvents;
+    private bool _suppressEngineEvents;
+    private bool _autoRefreshTranslatedImageAfterText;
     private bool _suppressModeSync;
     private bool _suppressSourceChanged;
+    private readonly Dictionary<(string EngineKey, string SrcLang, string TgtLang), EngineSnapshot> _engineCache = new();
 
     private bool HasDistinctMergedText =>
         _overlayBoxes.Count > 0 && _mergedSourceParas.Count > 0 && _mergedSourceParas.Count < _overlayBoxes.Count;
@@ -140,6 +153,7 @@ public partial class TranslationResultWindow : Window
 
         AddHandler(KeyDownEvent, OnPreviewKeyDown, RoutingStrategies.Tunnel, true);
         BuildLanguageCombos();
+        BuildEngineCombo();
 
         HighlightOverlay.BoxHoverChanged += OnOverlayBoxHoverChanged;
         HighlightOverlay.BoxClicked += OnOverlayBoxClicked;
@@ -243,6 +257,7 @@ public partial class TranslationResultWindow : Window
                 win.SetStatus(result.ElapsedSeconds > 0
                     ? $"翻译完成 · {result.ElapsedSeconds:F1}s"
                     : "翻译完成");
+                win.SaveCurrentToEngineCache();
             }
             return win;
         }
@@ -309,6 +324,7 @@ public partial class TranslationResultWindow : Window
         }
 
         SyncLanguageCombos();
+        SyncEngineCombo();
         UpdateCopyButtonText();
     }
 
@@ -423,6 +439,8 @@ public partial class TranslationResultWindow : Window
 
         _zoomHudTimer?.Stop();
         _zoomHudTimer = null;
+
+        _engineCache.Clear();
 
         ImgPreview.Source = null;
         _origAvaloniaBitmap?.Dispose();
@@ -548,7 +566,8 @@ public partial class TranslationResultWindow : Window
     {
         double w = Bounds.Width;
         if (w <= 0) return;
-        TxtAppTitle.IsVisible = w >= 700;
+        TxtAppTitle.IsVisible = w >= 860;
+        TxtReTranslateLabel.IsVisible = w >= 720;
 
         if (!_hasImage || _isWideStrip) return;
 
@@ -910,8 +929,8 @@ public partial class TranslationResultWindow : Window
         var tgtTb = new SelectableTextBlock
         {
             Text = string.IsNullOrEmpty(tgt) ? "…" : tgt,
-            FontSize = 15.5,
-            LineHeight = 27,
+            FontSize = 15,
+            LineHeight = 25,
             FontWeight = FontWeight.Normal,
             TextWrapping = TextWrapping.Wrap,
             MaxWidth = 760,
@@ -928,7 +947,7 @@ public partial class TranslationResultWindow : Window
             Classes = { "trGhost", "trBlockCopy" },
             Content = "复制",
             VerticalAlignment = VerticalAlignment.Top,
-            Margin = new Thickness(12, 2, 0, 0),
+            Margin = new Thickness(12, 0, 0, 0),
         };
         ToolTip.SetTip(copyBtn, "复制本段译文");
         copyBtn.Click += (_, _) =>
@@ -1560,7 +1579,7 @@ public partial class TranslationResultWindow : Window
         _ = EnsureTranslatedImageTaskAsync(interactive: false);
     }
 
-    private void InvalidateTranslatedImageCache()
+    private void InvalidateTranslatedImageCache(bool preserveTranslatedTab = false)
     {
         _imgTranslateCts?.Cancel();
         _imgTranslateCts?.Dispose();
@@ -1573,12 +1592,23 @@ public partial class TranslationResultWindow : Window
         _unitTranslatedBoxIndices.Clear();
         _translatedAvaloniaBitmap?.Dispose();
         _translatedAvaloniaBitmap = null;
-        ImgTranslatingOverlay.IsVisible = false;
         TxtImgHeaderHint.IsVisible = false;
-        if (_showingTranslatedImage)
+        if (preserveTranslatedTab)
         {
-            _wantTranslatedImage = false;
-            RevertImgModeToOriginal();
+            _showingTranslatedImage = false;
+            _wantTranslatedImage = true;
+            ImgPreview.Source = _origAvaloniaBitmap;
+            ImgTranslatingOverlay.IsVisible = true;
+            SyncOverlayBoxesForCurrentImageMode();
+        }
+        else
+        {
+            ImgTranslatingOverlay.IsVisible = false;
+            if (_showingTranslatedImage)
+            {
+                _wantTranslatedImage = false;
+                RevertImgModeToOriginal();
+            }
         }
     }
 
@@ -1643,6 +1673,9 @@ public partial class TranslationResultWindow : Window
         _imgTranslateCts = localCts;
         var ct = localCts.Token;
         var activeCfg = BuildActiveTranslationConfig();
+        string cacheEngineKey = GetEngineKey(activeCfg);
+        string cacheSrcLang = _currentSourceLang;
+        string cacheTgtLang = _currentTargetLang;
         byte[] png = _sourceImagePng;
         var precomputedOcr = _ocrLines;
 
@@ -1658,7 +1691,7 @@ public partial class TranslationResultWindow : Window
             TxtImgHeaderHint.IsVisible = true;
         }
 
-        _imgTranslateTask = RunTranslateImageInternalAsync(activeCfg, png, precomputedOcr, localCts, ct);
+        _imgTranslateTask = RunTranslateImageInternalAsync(activeCfg, cacheEngineKey, cacheSrcLang, cacheTgtLang, png, precomputedOcr, localCts, ct);
         return _imgTranslateTask;
     }
 
@@ -1696,6 +1729,9 @@ public partial class TranslationResultWindow : Window
 
     private async Task RunTranslateImageInternalAsync(
         TranslationConfig activeCfg,
+        string cacheEngineKey,
+        string cacheSrcLang,
+        string cacheTgtLang,
         byte[] png,
         IReadOnlyList<OcrLineRegion>? precomputedOcr,
         CancellationTokenSource localCts,
@@ -1713,6 +1749,7 @@ public partial class TranslationResultWindow : Window
             {
                 _translatedImagePng = bytes;
                 _translatedBlocks = res.RenderedBlocks ?? Array.Empty<RenderedTextBlockRect>();
+                UpdateEngineCacheImage(cacheEngineKey, cacheSrcLang, cacheTgtLang, bytes, _translatedBlocks);
                 RebuildTranslatedOverlayMapping();
                 using var ms = new MemoryStream(bytes);
                 _translatedAvaloniaBitmap?.Dispose();
@@ -2119,6 +2156,288 @@ public partial class TranslationResultWindow : Window
         _suppressLangEvents = false;
     }
 
+    // ── 引擎切换与窗口内 A/B 瞬时缓存 ──────────────────────────
+
+    private void BuildEngineCombo()
+    {
+        _suppressEngineEvents = true;
+        CmbEngine.Items.Clear();
+
+        var live = AppSettings.Current;
+        bool proReady = LocalMtProWorker.Instance.IsModelAvailable || DependencyManager.IsReady(DepIds.MtPro);
+        bool liteReady = BergamotService.Instance.IsModelAvailable || DependencyManager.IsReady(DepIds.MtLite);
+        bool baiduOk = !string.IsNullOrWhiteSpace(live.BaiduAppId) && !string.IsNullOrWhiteSpace(live.BaiduSecretKey);
+        bool youdaoOk = !string.IsNullOrWhiteSpace(live.YoudaoAppId) && !string.IsNullOrWhiteSpace(live.YoudaoSecretKey);
+
+        ComboBoxItem MakeItem(string tag, string label, bool enabled, string tip)
+        {
+            var item = new ComboBoxItem { Tag = tag, Content = label, IsEnabled = enabled };
+            ToolTip.SetTip(item, tip);
+            return item;
+        }
+
+        CmbEngine.Items.Add(MakeItem("Bing", "微软翻译", true,
+            "免配置国内直连，支持百余语种，对残缺或混合外文容错强"));
+        CmbEngine.Items.Add(MakeItem("LocalPro", "混元 Hy-MT3", true,
+            proReady ? "本地高精离线模型（已就绪，102 语种）" : "本地高精离线模型（102 语种，首次切换按需下载）"));
+        CmbEngine.Items.Add(MakeItem("LocalLite", "Mozilla Bergamot", true,
+            liteReady ? "本地轻量离线模型（已就绪，中英双向）" : "本地轻量离线模型（中英双向，首次切换按需下载）"));
+        CmbEngine.Items.Add(MakeItem("Baidu", baiduOk ? "百度翻译 API" : "百度翻译 API（未配置）", baiduOk,
+            baiduOk ? "使用已配置的百度翻译 API" : "请先在「设置 → OCR 与翻译」填写百度 API 密钥"));
+        CmbEngine.Items.Add(MakeItem("Youdao", youdaoOk ? "有道智云 API" : "有道智云 API（未配置）", youdaoOk,
+            youdaoOk ? "使用已配置的有道智云 API" : "请先在「设置 → OCR 与翻译」填写有道 API 密钥"));
+
+        _suppressEngineEvents = false;
+    }
+
+    private static string GetEngineKey(TranslationConfig cfg) => cfg.Provider switch
+    {
+        TranslationProvider.Bing => "Bing",
+        TranslationProvider.Local => cfg.LocalTier == LocalMtTier.Lite ? "LocalLite" : "LocalPro",
+        TranslationProvider.Baidu => "Baidu",
+        TranslationProvider.Youdao => "Youdao",
+        _ => "Bing",
+    };
+
+    private void SyncEngineCombo()
+    {
+        _suppressEngineEvents = true;
+        string key = GetEngineKey(_config);
+        int found = 0;
+        for (int i = 0; i < CmbEngine.Items.Count; i++)
+        {
+            if (CmbEngine.Items[i] is ComboBoxItem item &&
+                string.Equals(item.Tag?.ToString(), key, StringComparison.OrdinalIgnoreCase))
+            {
+                found = i;
+                break;
+            }
+        }
+        CmbEngine.SelectedIndex = found;
+        _suppressEngineEvents = false;
+    }
+
+    private void ApplyEngineKeyToConfig(string key)
+    {
+        var live = AppSettings.Current;
+        switch (key)
+        {
+            case "LocalPro":
+                _config.Provider = TranslationProvider.Local;
+                _config.LocalTier = LocalMtTier.Pro;
+                _config.AppId = string.Empty;
+                _config.SecretKey = string.Empty;
+                break;
+            case "LocalLite":
+                _config.Provider = TranslationProvider.Local;
+                _config.LocalTier = LocalMtTier.Lite;
+                _config.AppId = string.Empty;
+                _config.SecretKey = string.Empty;
+                break;
+            case "Baidu":
+                _config.Provider = TranslationProvider.Baidu;
+                _config.AppId = live.BaiduAppId ?? string.Empty;
+                _config.SecretKey = live.BaiduSecretKey ?? string.Empty;
+                break;
+            case "Youdao":
+                _config.Provider = TranslationProvider.Youdao;
+                _config.AppId = live.YoudaoAppId ?? string.Empty;
+                _config.SecretKey = live.YoudaoSecretKey ?? string.Empty;
+                break;
+            default:
+                _config.Provider = TranslationProvider.Bing;
+                _config.AppId = string.Empty;
+                _config.SecretKey = string.Empty;
+                break;
+        }
+        _config.InpaintQuality = AppSettings.ParseTranslateInpaintQuality(live.TranslateInpaintQuality);
+        _config.UseCloudImageTranslation = live.TranslateUseCloudImageApi;
+        _config.LocalIdleUnloadMinutes = live.TranslateLocalIdleMinutes;
+        _config.SecondaryTargetLanguage = live.TranslateSecondaryTargetLanguage;
+
+        _engineName = TranslationFlow.GetEngineName(_config);
+        TxtStatusEngine.Text = _engineName;
+        StatusEngineBadge.IsVisible = !string.IsNullOrEmpty(_engineName);
+    }
+
+    private void SaveCurrentToEngineCache()
+    {
+        if (_loading || _mergedSourceEdited) return;
+        bool hasCompleteUnits = _units.Count > 0 && _units.All(u => !string.IsNullOrWhiteSpace(u.Target));
+        bool hasMerged = !string.IsNullOrWhiteSpace(_mergedTargetText);
+        if (!hasCompleteUnits && !hasMerged) return;
+
+        var cacheKey = (GetEngineKey(_config), _currentSourceLang, _currentTargetLang);
+        _engineCache[cacheKey] = new EngineSnapshot(
+            _units.ToList(),
+            _lineSourceText,
+            _lineTargetText,
+            _mergedSourceText,
+            _mergedTargetText,
+            _detectedSourceLang,
+            _translatedImagePng,
+            _translatedBlocks);
+    }
+
+    private void UpdateEngineCacheImage(
+        string engineKey,
+        string srcLang,
+        string tgtLang,
+        byte[] imageBytes,
+        IReadOnlyList<RenderedTextBlockRect> blocks)
+    {
+        var cacheKey = (engineKey, srcLang, tgtLang);
+        if (_engineCache.TryGetValue(cacheKey, out var existing))
+        {
+            _engineCache[cacheKey] = existing with
+            {
+                TranslatedImagePng = imageBytes,
+                TranslatedBlocks = blocks,
+            };
+        }
+        else if (string.Equals(engineKey, GetEngineKey(_config), StringComparison.Ordinal)
+                 && string.Equals(srcLang, _currentSourceLang, StringComparison.Ordinal)
+                 && string.Equals(tgtLang, _currentTargetLang, StringComparison.Ordinal))
+        {
+            SaveCurrentToEngineCache();
+        }
+    }
+
+    private void OnEngineChanged(object? sender, SelectionChangedEventArgs e)
+    {
+        if (_suppressEngineEvents) return;
+        if (CmbEngine.SelectedItem is not ComboBoxItem item || !item.IsEnabled) return;
+        string newKey = item.Tag?.ToString() ?? "Bing";
+        if (string.Equals(newKey, GetEngineKey(_config), StringComparison.Ordinal)) return;
+
+        bool wasShowingTranslatedImg = _showingTranslatedImage || _wantTranslatedImage;
+        SaveCurrentToEngineCache();
+
+        _cts?.Cancel();
+        _cts?.Dispose();
+        _cts = null;
+        _imgTranslateCts?.Cancel();
+        _imgTranslateCts?.Dispose();
+        _imgTranslateCts = null;
+        _imgTranslateTask = null;
+        _autoRefreshTranslatedImageAfterText = false;
+
+        ApplyEngineKeyToConfig(newKey);
+
+        if (_engineCache.TryGetValue((newKey, _currentSourceLang, _currentTargetLang), out var snap))
+        {
+            _loading = false;
+            StatusDot.Classes.Set("busy", false);
+
+            _units = snap.Units.ToList();
+            _lineSourceText = snap.LineSourceText;
+            _lineTargetText = snap.LineTargetText;
+            _mergedSourceText = snap.MergedSourceText;
+            _mergedTargetText = snap.MergedTargetText;
+            _detectedSourceLang = snap.DetectedSourceLang;
+            if (_units.Count > 0)
+                SyncViewsFromUnits();
+            else
+            {
+                SyncMergedTargetParagraphs();
+                RebuildAlignedLines();
+            }
+            SetMergedSourceTextQuiet(_mergedSourceText);
+            TxtTarget.Text = _mergedTargetText;
+            SyncLanguageCombos();
+            RebuildViews();
+
+            _translatedAvaloniaBitmap?.Dispose();
+            _translatedAvaloniaBitmap = null;
+            _translatedImagePng = snap.TranslatedImagePng;
+            _translatedBlocks = snap.TranslatedBlocks ?? Array.Empty<RenderedTextBlockRect>();
+            RebuildTranslatedOverlayMapping();
+            if (_translatedImagePng is { Length: > 0 })
+            {
+                try
+                {
+                    using var ms = new MemoryStream(_translatedImagePng);
+                    _translatedAvaloniaBitmap = new AvaloniaBitmap(ms);
+                }
+                catch { }
+            }
+
+            if (wasShowingTranslatedImg)
+            {
+                if (_translatedAvaloniaBitmap != null)
+                {
+                    _wantTranslatedImage = true;
+                    _showingTranslatedImage = true;
+                    ImgTranslatingOverlay.IsVisible = false;
+                    ImgPreview.Source = _translatedAvaloniaBitmap;
+                    SyncOverlayBoxesForCurrentImageMode();
+                    SetStatus($"已切换至 {_engineName}");
+                }
+                else
+                {
+                    _wantTranslatedImage = true;
+                    _showingTranslatedImage = false;
+                    ImgPreview.Source = _origAvaloniaBitmap;
+                    SyncOverlayBoxesForCurrentImageMode();
+                    _ = EnsureTranslatedImageTaskAsync(interactive: true);
+                    SetStatus($"已切换至 {_engineName} · 正在生成翻译图…");
+                }
+            }
+            else
+            {
+                ImgTranslatingOverlay.IsVisible = false;
+                ImgPreview.Source = _origAvaloniaBitmap;
+                _showingTranslatedImage = false;
+                SyncOverlayBoxesForCurrentImageMode();
+                if (_translatedAvaloniaBitmap == null)
+                    StartPreGenerateTranslatedImageIfEligible();
+                SetStatus($"已切换至 {_engineName}");
+            }
+            return;
+        }
+
+        InvalidateTranslatedImageCache(preserveTranslatedTab: wasShowingTranslatedImg);
+        if (wasShowingTranslatedImg && _hasImage && _sourceImagePng != null)
+        {
+            _autoRefreshTranslatedImageAfterText = true;
+            _wantTranslatedImage = true;
+            ImgTranslatingOverlay.IsVisible = true;
+        }
+
+        for (int k = 0; k < _units.Count; k++)
+            _units[k] = _units[k] with { Target = string.Empty };
+        _mergedTargetText = string.Empty;
+        _lineTargetText = string.Empty;
+        _mergedTargetParas.Clear();
+
+        _ = DoTranslateAsync();
+    }
+
+    private void OnTextTranslationSucceededForImage()
+    {
+        SaveCurrentToEngineCache();
+        if (_autoRefreshTranslatedImageAfterText)
+        {
+            _autoRefreshTranslatedImageAfterText = false;
+            if (_hasImage && _sourceImagePng != null)
+                _ = EnsureTranslatedImageTaskAsync(interactive: true);
+            else
+                ImgTranslatingOverlay.IsVisible = false;
+        }
+        else
+        {
+            StartPreGenerateTranslatedImageIfEligible();
+        }
+    }
+
+    private void AbortPendingTranslatedImageRefreshIfNeeded()
+    {
+        if (!_autoRefreshTranslatedImageAfterText) return;
+        _autoRefreshTranslatedImageAfterText = false;
+        ImgTranslatingOverlay.IsVisible = false;
+        RevertImgModeToOriginal();
+    }
+
     private void SyncLanguageCombos()
     {
         _suppressLangEvents = true;
@@ -2209,6 +2528,7 @@ public partial class TranslationResultWindow : Window
         }
         _currentSourceLang = newSource;
         _currentTargetLang = newTarget;
+        _engineCache.Clear();
         _units.Clear();
         InvalidateTranslatedImageCache();
         SyncLanguageCombos();
@@ -2352,18 +2672,21 @@ public partial class TranslationResultWindow : Window
         {
             if (_config.Provider == TranslationProvider.Local)
             {
-                if (!await DependencyGate.EnsureLocalMtAsync(AppSettings.Current).ConfigureAwait(false))
+                string depId = _config.LocalTier == LocalMtTier.Lite ? DepIds.MtLite : DepIds.MtPro;
+                if (!DependencyManager.IsLocalMtBundleReady(depId))
                 {
-                    await Dispatcher.UIThread.InvokeAsync(() =>
+                    if (!await DependencyGate.EnsureLocalMtBundleAsync(depId).ConfigureAwait(false))
                     {
-                        if (ct.IsCancellationRequested || text != (forMerged ? _mergedSourceText : _lineSourceText)) return;
-                        SetLoading(false);
-                        SetStatus("已取消模型下载", true);
-                    });
-                    return;
+                        await Dispatcher.UIThread.InvokeAsync(() =>
+                        {
+                            if (ct.IsCancellationRequested) return;
+                            SetLoading(false);
+                            AbortPendingTranslatedImageRefreshIfNeeded();
+                            SetStatus("已取消模型下载", true);
+                        });
+                        return;
+                    }
                 }
-                _config = AppSettings.Current.ToTranslationConfig();
-                translator = new TranslationService(_config);
             }
 
             var (detSrc, detTgt, _, _) = LanguageDetector.ResolveLanguages(
@@ -2423,11 +2746,13 @@ public partial class TranslationResultWindow : Window
                             SyncViewsFromUnits();
                             RebuildViews();
                             SetStatus($"翻译完成 · {sw.Elapsed.TotalSeconds:F1}s");
-                            StartPreGenerateTranslatedImageIfEligible();
+                            _loading = false;
+                            OnTextTranslationSucceededForImage();
                         }
                         else
                         {
                             AppLogger.Warn($"TranslationResultWindow SSE 失败: code={sseRes.ErrorCode} msg={sseRes.ErrorMessage}");
+                            AbortPendingTranslatedImageRefreshIfNeeded();
                             SetStatus($"翻译失败：{sseRes.ErrorMessage}", true);
                         }
                     });
@@ -2505,11 +2830,13 @@ public partial class TranslationResultWindow : Window
                         SyncLanguageCombos();
                         UpdateLabels();
                         SetStatus($"翻译完成 · {sw.Elapsed.TotalSeconds:F1}s");
-                        StartPreGenerateTranslatedImageIfEligible();
+                        _loading = false;
+                        OnTextTranslationSucceededForImage();
                     }
                     else
                     {
                         AppLogger.Warn($"TranslationResultWindow 分段翻译未完成: success={segRes.Success} errCode={segRes.ErrorCode ?? "-"} got={segRes.Translations?.Count ?? 0} expected={pendingIndices.Count} totalUnits={totalUnits} liveUnits={_units.Count} msg={segRes.ErrorMessage ?? "-"}");
+                        AbortPendingTranslatedImageRefreshIfNeeded();
                         SetStatus($"翻译失败：{segRes.ErrorMessage ?? "分段翻译条数不匹配"}", true);
                     }
                 });
@@ -2537,10 +2864,12 @@ public partial class TranslationResultWindow : Window
                     SyncLanguageCombos();
                     RebuildViews();
                     SetStatus($"翻译完成 · {sw.Elapsed.TotalSeconds:F1}s");
-                    StartPreGenerateTranslatedImageIfEligible();
+                    _loading = false;
+                    OnTextTranslationSucceededForImage();
                 }
                 else
                 {
+                    AbortPendingTranslatedImageRefreshIfNeeded();
                     SetStatus($"翻译失败：{docRes.ErrorMessage}", true);
                 }
             });
@@ -2551,7 +2880,11 @@ public partial class TranslationResultWindow : Window
             AppLogger.Error("TranslationResultWindow.TranslateAsync 异常", ex);
             await Dispatcher.UIThread.InvokeAsync(() =>
             {
-                if (!ct.IsCancellationRequested) SetStatus("翻译失败：" + ex.Message, true);
+                if (!ct.IsCancellationRequested)
+                {
+                    AbortPendingTranslatedImageRefreshIfNeeded();
+                    SetStatus("翻译失败：" + ex.Message, true);
+                }
             });
         }
         finally
@@ -2608,6 +2941,7 @@ public partial class TranslationResultWindow : Window
         if (string.Equals(newText, _mergedSourceText, StringComparison.Ordinal)) return;
 
         _cts?.Cancel();
+        _engineCache.Clear();
         _mergedSourceText = newText;
         _mergedSourceParas = SplitParagraphs(_mergedSourceText).ToList();
         _mergedSourceEdited = true;
@@ -2624,7 +2958,12 @@ public partial class TranslationResultWindow : Window
 
     private void OnReTranslateClick(object? sender, RoutedEventArgs e)
     {
-        InvalidateTranslatedImageCache();
+        _engineCache.Remove((GetEngineKey(_config), _currentSourceLang, _currentTargetLang));
+        bool wasImg = _showingTranslatedImage || _wantTranslatedImage;
+        InvalidateTranslatedImageCache(preserveTranslatedTab: wasImg);
+        _autoRefreshTranslatedImageAfterText = wasImg && _hasImage && _sourceImagePng != null;
+        for (int k = 0; k < _units.Count; k++)
+            _units[k] = _units[k] with { Target = string.Empty };
         _ = DoTranslateAsync();
     }
 
