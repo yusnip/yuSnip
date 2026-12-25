@@ -45,16 +45,46 @@ public static class TranslationTextFilter
 
     /// <summary>
     /// 判断文本是否已属于目标语言（用于图片翻译跳过擦除与重绘，像素级保留原生中文 UI、混排文件名/快捷键与单字图标误识）。
+    /// 当整图源语言为日/韩文或单行包含假名/谚文/西里尔/阿文/泰文/越文等非中文文字时，绝不误判为中文跳过。
     /// </summary>
-    public static bool IsAlreadyTargetLanguage(string? text, string targetLang)
+    public static bool IsAlreadyTargetLanguage(string? text, string targetLang, string? docSourceLang = null)
     {
         if (string.IsNullOrWhiteSpace(text)) return false;
-        if (targetLang is not ("zh" or "cht")) return false;
+        if (!LanguageDetector.IsSameLanguage(targetLang, TranslationLanguage.ChineseSimplified)) return false;
+
+        // 若整图源语言已被判定为日/韩文，纯汉字词（如 参加無料 / 申込不要 / 大阪会場）仍属外语词组，不可跳过
+        if (!string.IsNullOrWhiteSpace(docSourceLang))
+        {
+            string ds = docSourceLang.Trim();
+            if (string.Equals(ds, TranslationLanguage.Japanese, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(ds, "jp", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(ds, TranslationLanguage.Korean, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(ds, "kor", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+        }
 
         int cjk = 0;
         for (int i = 0; i < text.Length; i++)
         {
             char c = text[i];
+            // 单行内只要出现任意非中文文字（假名/韩文/西里尔/阿拉伯/泰文/越文声调字母），一律视为待译外文
+            if ((c >= '\u3040' && c <= '\u309F')       // Hiragana
+                || (c >= '\u30A0' && c <= '\u30FF')    // Katakana
+                || (c >= '\u31F0' && c <= '\u31FF')    // Katakana Phonetic Extensions
+                || (c >= '\uFF66' && c <= '\uFF9F')    // Halfwidth Katakana
+                || (c >= '\uAC00' && c <= '\uD7AF')    // Hangul Syllables
+                || (c >= '\u1100' && c <= '\u11FF')    // Hangul Jamo
+                || (c >= '\u3130' && c <= '\u318F')    // Hangul Compatibility Jamo
+                || (c >= '\u0400' && c <= '\u04FF')    // Cyrillic
+                || (c >= '\u0600' && c <= '\u06FF')    // Arabic
+                || (c >= '\u0E00' && c <= '\u0E7F')    // Thai
+                || (c >= '\u1EA0' && c <= '\u1EF9'))   // Vietnamese Latin Extended Additional
+            {
+                return false;
+            }
+
             if ((c >= '\u4E00' && c <= '\u9FFF') || (c >= '\u3400' && c <= '\u4DBF'))
                 cjk++;
         }

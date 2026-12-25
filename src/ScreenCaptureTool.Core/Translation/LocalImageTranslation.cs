@@ -62,11 +62,14 @@ public static class LocalImageTranslation
             if (NeuralInpaintingService.Instance.IsModelAvailable)
             {
                 string rawAllSource = string.Join('\n', lines.Select(l => l.Text));
-                var (nSrc, nTgt, _, _) = LanguageDetector.ResolveLanguages(rawAllSource, translator.Config.SourceLanguage,
+                var (nSrc, nTgt, _, detectedSrc) = LanguageDetector.ResolveLanguages(rawAllSource, translator.Config.SourceLanguage,
                     translator.Config.TargetLanguage, translator.Config.SecondaryTargetLanguage);
+                string effectiveDocLang = string.Equals(nSrc, TranslationLanguage.Auto, StringComparison.OrdinalIgnoreCase)
+                    ? detectedSrc
+                    : nSrc;
 
                 // 先剔除已属目标语言的文本行（含中文+文件名/快捷键及单汉字 UI 图标误识），避免进入 LaMa 擦除掩膜破坏原生清晰度并节省算力
-                var linesForGrouping = lines.Where(l => !TranslationTextFilter.IsAlreadyTargetLanguage(l.Text, nTgt)).ToList();
+                var linesForGrouping = lines.Where(l => !TranslationTextFilter.IsAlreadyTargetLanguage(l.Text, nTgt, effectiveDocLang)).ToList();
                 if (linesForGrouping.Count == 0)
                 {
                     AppLogger.Info($"[本机图片翻译·神经] 全部 {lines.Count} 行已属目标语言，原图直出 总计={timer.ElapsedMilliseconds}ms");
@@ -115,7 +118,7 @@ public static class LocalImageTranslation
                     int reusedCount = 0;
                     foreach (var t in uniqueBlocks)
                     {
-                        if (TranslationTextFilter.IsAlreadyTargetLanguage(t, nTgt))
+                        if (TranslationTextFilter.IsAlreadyTargetLanguage(t, nTgt, effectiveDocLang))
                         {
                             blockMap[t] = t;
                         }
