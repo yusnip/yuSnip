@@ -34,7 +34,8 @@ public sealed record GroupedTextBlock(
     float AngleDeg,
     TextAlign Alignment,
     float MedianLineHeight,
-    TextBlockStyle Style);
+    TextBlockStyle Style,
+    bool HasLeadingIcon = false);
 
 public sealed record TextGroupingResult(
     IReadOnlyList<GroupedTextBlock> Blocks,
@@ -216,7 +217,8 @@ public static class TextBlockGrouper
                 avgAngle,
                 alignment,
                 medianH,
-                dominantStyle));
+                dominantStyle,
+                HasLeadingIcon: ordered.Any(o => o.HasLeadingIcon)));
         }
 
         blocks = blocks.OrderBy(b => b.Bounds.Top).ThenBy(b => b.Bounds.Left).ToList();
@@ -230,7 +232,7 @@ public static class TextBlockGrouper
         int dilateR = lineThickness <= 11.5f
             ? 2
             : Math.Clamp((int)MathF.Round(lineThickness * 0.18f), 3, 14);
-        int extR = lineThickness >= 24f ? Math.Clamp((int)MathF.Round(lineThickness * 0.18f), 4, 14) : 0;
+        int extR = lineThickness >= 18f ? Math.Clamp((int)MathF.Round(lineThickness * 0.22f), 4, 14) : 0;
         int margin = Math.Max(dilateR + 6, extR + dilateR + 2);
 
         int rx0 = Math.Max(0, (int)MathF.Floor(bounds.Left) - margin);
@@ -393,20 +395,25 @@ public static class TextBlockGrouper
             byte* pGrown = (byte*)grownPolyMask.DataPointer;
             int grownStep = (int)grownPolyMask.Step();
 
-            var queue = new Queue<(int x, int y)>(64);
+            var queue = new Queue<(int x, int y, byte sr, byte sg, byte sb)>(64);
             for (int y = 0; y < rh; y++)
             {
+                int py = (ry0 + y) * width;
                 byte* iRow = pInk + y * inkStep;
                 byte* mRow = pPoly + y * polyStep;
                 for (int x = 0; x < rw; x++)
                 {
                     if (iRow[x] == 0 || mRow[x] == 0) continue;
-                    // 仅将紧邻多边形外边界的墨迹像素作为种子
+                    // 仅将紧邻多边形外边界的墨迹像素作为种子（携带局部字色，兼容单行双色标题如黑字+紫字下沉尾钩）
                     bool nearEdge = (x > 0 && pPoly[y * polyStep + x - 1] == 0)
                                  || (x + 1 < rw && pPoly[y * polyStep + x + 1] == 0)
                                  || (y > 0 && pPoly[(y - 1) * polyStep + x] == 0)
                                  || (y + 1 < rh && pPoly[(y + 1) * polyStep + x] == 0);
-                    if (nearEdge) queue.Enqueue((x, y));
+                    if (nearEdge)
+                    {
+                        int sArgb = pixels[py + rx0 + x];
+                        queue.Enqueue((x, y, (byte)((sArgb >> 16) & 0xFF), (byte)((sArgb >> 8) & 0xFF), (byte)(sArgb & 0xFF)));
+                    }
                 }
             }
 
@@ -415,7 +422,7 @@ public static class TextBlockGrouper
             float fillTol = lineThickness >= 36f ? 95f : 58f;
             while (queue.Count > 0)
             {
-                var (cx, cy) = queue.Dequeue();
+                var (cx, cy, sr, sg, sb) = queue.Dequeue();
                 for (int dy = -step; dy <= step; dy++)
                 {
                     int ny = cy + dy;
@@ -434,11 +441,12 @@ public static class TextBlockGrouper
                         int pg = (argb >> 8) & 0xFF;
                         int pb = argb & 0xFF;
                         if (RgbDist(pr, pg, pb, medBgR, medBgG, medBgB) < thresh) continue;
-                        if (RgbDist(pr, pg, pb, fillR, fillG, fillB) > fillTol) continue;
+                        if (RgbDist(pr, pg, pb, fillR, fillG, fillB) > fillTol
+                            && RgbDist(pr, pg, pb, sr, sg, sb) > fillTol) continue;
 
                         pInk[ny * inkStep + nx] = 255;
                         pGrown[ny * grownStep + nx] = 255;
-                        queue.Enqueue((nx, ny));
+                        queue.Enqueue((nx, ny, sr, sg, sb));
                     }
                 }
             }
@@ -473,6 +481,8 @@ public static class TextBlockGrouper
         {
             byte* pDilGuard = (byte*)dilated.DataPointer;
             int dgStep = (int)dilated.Step();
+            byte* pGrownGuard = (byte*)grownPolyMask.DataPointer;
+            int ggStep = (int)grownPolyMask.Step();
             float fillR = style.FillColor.Red, fillG = style.FillColor.Green, fillB = style.FillColor.Blue;
             float strokeR = style.StrokeColor.Red, strokeG = style.StrokeColor.Green, strokeB = style.StrokeColor.Blue;
             bool hasStroke = style.HasStroke;
@@ -480,11 +490,11 @@ public static class TextBlockGrouper
             {
                 int py = (ry0 + y) * width;
                 byte* dRow = pDilGuard + y * dgStep;
-                byte* mRow = pPoly + y * polyStep;
+                byte* gRow = pGrownGuard + y * ggStep;
                 byte* iRow = pInk + y * inkStep;
                 for (int x = 0; x < rw; x++)
                 {
-                    if (dRow[x] == 0 || mRow[x] != 0 || iRow[x] != 0) continue;
+                    if (dRow[x] == 0 || gRow[x] != 0 || iRow[x] != 0) continue;
                     int argb = pixels[py + rx0 + x];
                     int pr = (argb >> 16) & 0xFF;
                     int pg = (argb >> 8) & 0xFF;
@@ -493,7 +503,27 @@ public static class TextBlockGrouper
                         && RgbDist(pr, pg, pb, fillR, fillG, fillB) > 68f
                         && (!hasStroke || RgbDist(pr, pg, pb, strokeR, strokeG, strokeB) > 68f))
                     {
-                        dRow[x] = 0;
+                        // 兼容混色行（如黑字+紫字）：若 ±2px 内紧邻同色墨迹像素，保留抗锯齿边缘
+                        bool nearMatchingInk = false;
+                        int ny0 = Math.Max(0, y - 2), ny1 = Math.Min(rh - 1, y + 2);
+                        int nx0 = Math.Max(0, x - 2), nx1 = Math.Min(rw - 1, x + 2);
+                        for (int ny = ny0; ny <= ny1 && !nearMatchingInk; ny++)
+                        {
+                            byte* niRow = pInk + ny * inkStep;
+                            int npy = (ry0 + ny) * width;
+                            for (int nx = nx0; nx <= nx1; nx++)
+                            {
+                                if (niRow[nx] == 0) continue;
+                                int nArgb = pixels[npy + rx0 + nx];
+                                if (RgbDist(pr, pg, pb, (nArgb >> 16) & 0xFF, (nArgb >> 8) & 0xFF, nArgb & 0xFF) <= 68f)
+                                {
+                                    nearMatchingInk = true;
+                                    break;
+                                }
+                            }
+                        }
+                        if (!nearMatchingInk)
+                            dRow[x] = 0;
                     }
                 }
             }

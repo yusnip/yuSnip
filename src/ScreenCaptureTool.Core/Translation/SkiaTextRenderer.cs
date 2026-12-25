@@ -135,7 +135,6 @@ public static class SkiaTextRenderer
         int maxProbe = (int)MathF.Ceiling(MathF.Max(80f, orig.Width * 0.75f));
         float limitL = tilted ? orig.Left - maxProbe : MathF.Max(0f, orig.Left - maxProbe);
         float limitR = tilted ? orig.Right + maxProbe : MathF.Min(imgW, orig.Right + maxProbe);
-        bool blockedByOtherL = false, blockedByOtherR = false;
         for (int j = 0; j < all.Count; j++)
         {
             if (j == selfIdx) continue;
@@ -156,8 +155,8 @@ public static class SkiaTextRenderer
             }
             if (other.Bottom > orig.Top && other.Top < orig.Bottom)
             {
-                if (other.Right <= orig.Left && other.Right > limitL) { limitL = other.Right; blockedByOtherL = true; }
-                if (other.Left >= orig.Right && other.Left < limitR) { limitR = other.Left; blockedByOtherR = true; }
+                if (other.Right <= orig.Left && other.Right > limitL) { limitL = other.Right; }
+                if (other.Left >= orig.Right && other.Left < limitR) { limitR = other.Left; }
             }
         }
 
@@ -210,23 +209,24 @@ public static class SkiaTextRenderer
         int ox0 = (int)MathF.Floor(orig.Left);
         int ox1 = (int)MathF.Ceiling(orig.Right);
 
-        int distL = 0; bool hitL = blockedByOtherL || (!tilted && orig.Left - maxProbe <= 0f);
+        int distL = 0; bool hitVisualL = false;
         int capL = Math.Max(0, ox0 - (int)MathF.Ceiling(limitL));
         for (int d = 1; d <= capL; d++)
         {
-            if (!ColumnMatchesBg(ox0 - d, oy0, oy1)) { hitL = true; break; }
+            if (!ColumnMatchesBg(ox0 - d, oy0, oy1)) { hitVisualL = true; break; }
             distL = d;
         }
 
-        int distR = 0; bool hitR = blockedByOtherR || (!tilted && orig.Right + maxProbe >= imgW);
+        int distR = 0; bool hitVisualR = false;
         int capR = Math.Max(0, (int)MathF.Floor(limitR) - ox1);
         for (int d = 1; d <= capR; d++)
         {
-            if (!ColumnMatchesBg(ox1 + d - 1, oy0, oy1)) { hitR = true; break; }
+            if (!ColumnMatchesBg(ox1 + d - 1, oy0, oy1)) { hitVisualR = true; break; }
             distR = d;
         }
 
-        if (hitL && hitR && MathF.Abs(distL - distR) <= MathF.Max(14f, orig.Height * 0.70f))
+        // 仅当左右两侧均检测到真实视觉容器边界（按钮/胶囊/徽章）时才对称居中，防止左栏标题因碰画布边与邻栏被误居中
+        if (hitVisualL && hitVisualR && MathF.Abs(distL - distR) <= MathF.Max(14f, orig.Height * 0.70f))
             return TextAlign.Center;
 
         // 2. 整图水平居中大标题（仅水平块启用，避免误将倾斜左对齐卡片标题居中）

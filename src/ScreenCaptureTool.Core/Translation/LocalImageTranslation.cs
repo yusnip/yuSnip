@@ -358,6 +358,10 @@ public static class LocalImageTranslation
             }
             else if (matched.Count >= 2)
             {
+                // 带前导图标（✔ / 📍 等）的独立列表项绝不跨行合并，保证每条译文与对应图标 1 对 1 对齐
+                if (matched.Any(idx => blocks[idx].HasLeadingIcon))
+                    continue;
+
                 bool firstVert = blocks[matched[0]].IsVertical;
                 bool allSameVert = matched.All(idx => blocks[idx].IsVertical == firstVert);
                 float minAng = matched.Min(idx => blocks[idx].AngleDeg);
