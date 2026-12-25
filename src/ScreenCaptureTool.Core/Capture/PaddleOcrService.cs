@@ -1446,7 +1446,10 @@ public class PaddleOcrService : IDisposable
                     int idx = order[start + b];
                     var item = items[idx];
                     string text = CtcDecodeBatchItem(output, b, _dictChars, out float conf, out var runs, null);
+                    OcrWordSplitter.InsertSpacesFromRuns(ref text, runs);
                     float[]? edges = CharEdgesFromRuns(runs, tLen, maxImgW, item.ResizedW, item.Crop.Width);
+                    if (!string.IsNullOrEmpty(text))
+                        text = OcrWordSplitter.NormalizeGluedWords(text, ref edges);
                     outputs[idx] = new RecOutputItem(text, conf, edges);
                 }
             }
@@ -1497,7 +1500,10 @@ public class PaddleOcrService : IDisposable
         // argmax 序列可经字典还原原文，详细日志也只记录维度／步数，不收集序列。
         string text = CtcDecode(output, _dictChars, out confidence, out var runs, null);
         if (AppLogger.DetailedLoggingEnabled) AppLogger.Debug($"REC argmax 步数={tLen}");
+        OcrWordSplitter.InsertSpacesFromRuns(ref text, runs);
         charEdges = CharEdgesFromRuns(runs, tLen, recInputW, recResizedW, crop.Width);
+        if (!string.IsNullOrEmpty(text))
+            text = OcrWordSplitter.NormalizeGluedWords(text, ref charEdges);
         if (AppLogger.DetailedLoggingEnabled) AppLogger.Debug($"REC 解码字符数={text.Length} (置信度 {confidence:F3})");
         return text;
     }

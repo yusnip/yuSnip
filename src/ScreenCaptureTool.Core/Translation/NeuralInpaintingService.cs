@@ -95,10 +95,19 @@ public sealed class NeuralInpaintingService : IDisposable
         });
     }
 
-    /// <summary>按用户空闲策略计划 LaMa 会话释放（0 = 立即释放，&gt;0 = N 分钟后无使用则释放）。</summary>
+    /// <summary>按用户空闲策略计划 LaMa 会话释放（-1 = 常驻内存不自动释放，0 = 立即释放，&gt;0 = N 分钟后无使用则释放）。</summary>
     public void TouchIdleUnload(int idleMinutes)
     {
-        if (idleMinutes <= 0)
+        if (idleMinutes < 0)
+        {
+            lock (_syncLock)
+            {
+                _idleTimer?.Dispose();
+                _idleTimer = null;
+            }
+            return;
+        }
+        if (idleMinutes == 0)
         {
             UnloadModels();
             return;

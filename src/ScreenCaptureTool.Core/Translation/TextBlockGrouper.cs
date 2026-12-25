@@ -989,14 +989,6 @@ public static class TextBlockGrouper
         return result;
     }
 
-    private static readonly Regex UrlDomainRegex = new(
-        @"^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.(com|net|org|cn|io|co|gov|edu|top|app|dev|ai|xyz|info|biz|me|uk|ng|us|jp|kr)(/\S*)?$",
-        RegexOptions.IgnoreCase | RegexOptions.Compiled);
-
-    private static readonly Regex EmailRegex = new(
-        @"^[^@\s]+@[^@\s]+\.[^@\s]+$",
-        RegexOptions.Compiled);
-
     private static readonly Regex NumberedListRegex = new(
         @"^(?:\d{1,2}[\.\)、]\s*\S|\(\d{1,2}\))",
         RegexOptions.Compiled);
@@ -1043,23 +1035,7 @@ public static class TextBlockGrouper
     }
 
     private static bool IsNonTranslatableText(string text)
-    {
-        // 单字符 ASCII 符号/图标误识（如关闭按钮 "X"、扳手图标 "X"、信息图标 "i"）直接跳过
-        if (text.Length == 1 && text[0] < 128)
-            return true;
-        if (text.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
-            || text.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
-            || text.StartsWith("www.", StringComparison.OrdinalIgnoreCase))
-            return true;
-        if (UrlDomainRegex.IsMatch(text) || EmailRegex.IsMatch(text))
-            return true;
-        bool hasLetter = false;
-        for (int i = 0; i < text.Length; i++)
-        {
-            if (char.IsLetter(text[i])) { hasLetter = true; break; }
-        }
-        return !hasLetter;
-    }
+        => TranslationTextFilter.IsNonTranslatablePassthrough(text);
 
     private static string CleanOcrText(string text)
     {

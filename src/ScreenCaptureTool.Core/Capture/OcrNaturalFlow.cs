@@ -15,6 +15,7 @@ public static class OcrNaturalFlow
 {
     private static readonly Regex ClosePunctHeadRegex = new(@"^[，。！？；：、）》”』】\],.!?;:\)]", RegexOptions.Compiled);
     private static readonly Regex BulletMarkerHeadRegex = new(@"^\s*(?:[•·▪‣◦●]\s*|[-–—*]\s+)", RegexOptions.Compiled);
+    private static readonly Regex StandaloneOrderedMarkerRegex = new(@"^\d{1,3}[.)、．]$", RegexOptions.Compiled);
     private static readonly Regex OrderedMarkerHeadRegex = new(@"^\s*(?:\d{1,3}[.)、。．](?!\d)|[（(][一二三四五六七八九十百\d]+[）)]|[一二三四五六七八九十]+[、.．]|\[\d{1,3}\]|【\d{1,3}】|[①-⑳])\s*", RegexOptions.Compiled);
     private static readonly Regex HyphenTailRegex = new(@"[A-Za-z]-$", RegexOptions.Compiled);
     private static readonly Regex LowerHeadRegex = new(@"^[a-z]", RegexOptions.Compiled);
@@ -55,6 +56,8 @@ public static class OcrNaturalFlow
         {
             var b = boxes[i];
             if (string.IsNullOrWhiteSpace(b.Text)) continue;
+            string trimmed = b.Text.Trim();
+            if (trimmed.Length == 1 && trimmed[0] < 128 && b.Score < 0.72f) continue;
             validBoxes.Add(b);
             origIndices.Add(b.LineIndex >= 0 ? b.LineIndex : i);
         }
@@ -128,7 +131,67 @@ public static class OcrNaturalFlow
             paraIdx++;
         }
 
-        return result;
+        return MergeStandaloneOrderedMarkers(result);
+    }
+
+    private static List<OcrSemanticUnit> MergeStandaloneOrderedMarkers(List<OcrSemanticUnit> units)
+    {
+        if (units.Count < 2) return units;
+        var merged = new List<OcrSemanticUnit>(units.Count);
+        int paraIdx = 0;
+        int prevOrigPara = int.MinValue;
+        for (int i = 0; i < units.Count; i++)
+        {
+            var cur = units[i];
+            string curTrim = cur.Text.Trim();
+            if (i + 1 < units.Count
+                && StandaloneOrderedMarkerRegex.IsMatch(curTrim)
+                && !OrderedMarkerHeadRegex.IsMatch(units[i + 1].Text.TrimStart()))
+            {
+                var next = units[++i];
+                var boxSet = new List<int>(cur.BoxIndices.Length + next.BoxIndices.Length);
+                foreach (var idx in cur.BoxIndices) if (!boxSet.Contains(idx)) boxSet.Add(idx);
+                foreach (var idx in next.BoxIndices) if (!boxSet.Contains(idx)) boxSet.Add(idx);
+                boxSet.Sort();
+                if (next.ParagraphIndex != prevOrigPara && merged.Count > 0) paraIdx++;
+                prevOrigPara = next.ParagraphIndex;
+                merged.Add(new OcrSemanticUnit($"{curTrim} {next.Text.Trim()}", merged.Count == 0 ? 0 : paraIdx, boxSet.ToArray()));
+            }
+            else
+            {
+                if (merged.Count > 0 && cur.ParagraphIndex != prevOrigPara) paraIdx++;
+                prevOrigPara = cur.ParagraphIndex;
+                merged.Add(cur with { ParagraphIndex = merged.Count == 0 ? 0 : paraIdx });
+            }
+        }
+        return merged;
+    }
+
+    private static List<OcrParagraphGroup> MergeStandaloneOrderedMarkerGroups(List<OcrParagraphGroup> groups)
+    {
+        if (groups.Count < 2) return groups;
+        var merged = new List<OcrParagraphGroup>(groups.Count);
+        for (int i = 0; i < groups.Count; i++)
+        {
+            var cur = groups[i];
+            string curTrim = cur.Text.Trim();
+            if (i + 1 < groups.Count
+                && StandaloneOrderedMarkerRegex.IsMatch(curTrim)
+                && !OrderedMarkerHeadRegex.IsMatch(groups[i + 1].Text.TrimStart()))
+            {
+                var next = groups[++i];
+                var boxSet = new List<int>(cur.BoxIndices.Length + next.BoxIndices.Length);
+                foreach (var idx in cur.BoxIndices) if (!boxSet.Contains(idx)) boxSet.Add(idx);
+                foreach (var idx in next.BoxIndices) if (!boxSet.Contains(idx)) boxSet.Add(idx);
+                boxSet.Sort();
+                merged.Add(new OcrParagraphGroup($"{curTrim} {next.Text.Trim()}", boxSet.ToArray()));
+            }
+            else
+            {
+                merged.Add(cur);
+            }
+        }
+        return merged;
     }
 
     private static string JoinParagraphLinesWithSpans(
@@ -262,6 +325,8 @@ public static class OcrNaturalFlow
         {
             var b = boxes[i];
             if (string.IsNullOrWhiteSpace(b.Text)) continue;
+            string trimmed = b.Text.Trim();
+            if (trimmed.Length == 1 && trimmed[0] < 128 && b.Score < 0.72f) continue;
             validBoxes.Add(b);
             origIndices.Add(b.LineIndex >= 0 ? b.LineIndex : i);
         }
@@ -290,7 +355,7 @@ public static class OcrNaturalFlow
             if (!string.IsNullOrWhiteSpace(paraText))
                 result.Add(new OcrParagraphGroup(paraText, boxIndices));
         }
-        return result;
+        return MergeStandaloneOrderedMarkerGroups(result);
     }
 
     private static List<List<OcrResultBox>> GroupBoxesIntoParagraphs(List<OcrResultBox> boxes, float medH, float medGap)

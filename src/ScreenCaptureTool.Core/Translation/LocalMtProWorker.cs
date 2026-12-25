@@ -835,7 +835,7 @@ public sealed class LocalMtProWorker : IDisposable
     private void UpdateIdleMinutes(int idleMinutes)
     {
         lock (_stateLock)
-            _lastIdleMinutes = Math.Clamp(idleMinutes, 0, 60);
+            _lastIdleMinutes = idleMinutes < 0 ? -1 : Math.Clamp(idleMinutes, 0, 60);
     }
 
     private void EnterRequest()
@@ -856,9 +856,9 @@ public sealed class LocalMtProWorker : IDisposable
             if (_activeRequests > 0) _activeRequests--;
             if (_activeRequests == 0)
             {
-                if (_lastIdleMinutes <= 0)
+                if (_lastIdleMinutes == 0)
                     stopNow = true;
-                else
+                else if (_lastIdleMinutes > 0)
                     ArmIdleTimerLocked(_lastIdleMinutes);
             }
         }
@@ -869,6 +869,7 @@ public sealed class LocalMtProWorker : IDisposable
     {
         lock (_stateLock)
         {
+            if (_lastIdleMinutes < 0) return;
             if (_activeRequests == 0 && _process != null && !_process.HasExited)
             {
                 int mins = Math.Max(1, _lastIdleMinutes); // 预拉起后至少保活 1 分钟等 OCR 完毕

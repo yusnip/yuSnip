@@ -65,7 +65,7 @@ public sealed class TranslationConfig
     /// <summary>本地翻译模型档位（轻量包 / 高精包）。</summary>
     public LocalMtTier LocalTier { get; set; } = LocalMtTier.Pro;
 
-    /// <summary>本地模型空闲自动释放时长（分钟）；0 表示翻译完立即退出释放内存。</summary>
+    /// <summary>本地模型空闲自动释放时长（分钟）；-1 表示常驻内存不自动释放，0 表示翻译完立即退出释放内存。</summary>
     public int LocalIdleUnloadMinutes { get; set; } = 2;
 
     /// <summary>HTTP 请求超时（毫秒），默认 30 秒。</summary>

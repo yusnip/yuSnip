@@ -2387,7 +2387,7 @@
                                         <Grid x:Name="RowLocalMtIdle" Classes="fieldRow" ColumnDefinitions="*,Auto">
                                             <StackPanel Classes="fieldInfo" Grid.Column="0" VerticalAlignment="Center">
                                                 <TextBlock Text="空闲释放内存" Classes="fieldLabel" />
-                                                <TextBlock Text="翻译完成后自动退出独立模型进程归还全部内存；下次翻译将在 OCR 阶段后台预拉起。" Classes="fieldHint" TextWrapping="Wrap" />
+                                                <TextBlock Text="翻译完成后按设定时长自动释放模型内存；选择「常驻」可免去重复冷启动加载。" Classes="fieldHint" TextWrapping="Wrap" />
                                             </StackPanel>
                                             <controls:ContinuousBorder Grid.Column="1" Classes="segmentedGroup">
                                                 <StackPanel Orientation="Horizontal">
@@ -2396,6 +2396,9 @@
                                                     <RadioButton x:Name="RadLocalMtIdle2" GroupName="GrpLocalMtIdle" Classes="segmented" Content="2 分钟" />
                                                     <Rectangle Classes="segmentedDivider" />
                                                     <RadioButton x:Name="RadLocalMtIdle5" GroupName="GrpLocalMtIdle" Classes="segmented" Content="5 分钟" />
+                                                    <Rectangle Classes="segmentedDivider" />
+                                                    <RadioButton x:Name="RadLocalMtIdleKeep" GroupName="GrpLocalMtIdle" Classes="segmented" Content="常驻"
+                                                                 ToolTip.Tip="模型加载后常驻内存，持续保持热启动速度；软件退出时自动释放。" />
                                                 </StackPanel>
                                             </controls:ContinuousBorder>
                                         </Grid>

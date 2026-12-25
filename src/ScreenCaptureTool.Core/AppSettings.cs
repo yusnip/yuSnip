@@ -268,7 +268,7 @@ namespace ScreenCaptureTool.Core
         public string TranslateLocalTier = "Pro";
         /// <summary>用户是否已显式选择过本地翻译模型档位（设置页切换或首次弹窗确认后置为 true）。</summary>
         public bool TranslateLocalTierChosen = false;
-        /// <summary>本地翻译模型空闲自动释放时长（分钟）：0（用完即释）/ 2（默认）/ 5。</summary>
+        /// <summary>本地翻译模型空闲自动释放时长（分钟）：-1（常驻）/ 0（用完即释）/ 2（默认）/ 5。</summary>
         public int TranslateLocalIdleMinutes = 2;
         /// <summary>图片到文本按段流式翻译，逐段展示原译文对照（默认关闭，旧配置缺键也关闭）。</summary>
         public bool TranslateStreamEnabled = false;
@@ -2772,10 +2772,11 @@ namespace ScreenCaptureTool.Core
         public static Translation.LocalMtTier ParseTranslateLocalTier(string value) =>
             NormalizeTranslateLocalTier(value) == "Lite" ? Translation.LocalMtTier.Lite : Translation.LocalMtTier.Pro;
 
-        /// <summary>规范化本地翻译模型空闲自动释放时长（分钟：0 / 2 / 5）。</summary>
+        /// <summary>规范化本地翻译模型空闲自动释放时长（分钟：-1 常驻 / 0 用完即释 / 2 / 5）。</summary>
         public static int NormalizeTranslateLocalIdleMinutes(int value)
         {
-            if (value <= 0) return 0;
+            if (value < 0) return -1;
+            if (value == 0) return 0;
             if (value >= 5) return 5;
             return 2;
         }

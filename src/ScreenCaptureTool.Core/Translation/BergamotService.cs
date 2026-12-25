@@ -347,9 +347,9 @@ public sealed unsafe class BergamotService : IDisposable
             if (_activeCalls > 0) _activeCalls--;
             if (_activeCalls == 0 && (_enZhHandle != IntPtr.Zero || _zhEnHandle != IntPtr.Zero))
             {
-                if (_lastIdleMinutes <= 0)
+                if (_lastIdleMinutes == 0)
                     unloadNow = true;
-                else
+                else if (_lastIdleMinutes > 0)
                 {
                     _idleTimer?.Dispose();
                     _idleTimer = new Timer(_ =>

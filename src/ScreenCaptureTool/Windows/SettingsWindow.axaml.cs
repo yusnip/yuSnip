@@ -574,6 +574,7 @@ public partial class SettingsWindow : Window
         if (RadLocalMtIdle0 != null) RadLocalMtIdle0.IsChecked = idleMins == 0;
         if (RadLocalMtIdle2 != null) RadLocalMtIdle2.IsChecked = idleMins == 2;
         if (RadLocalMtIdle5 != null) RadLocalMtIdle5.IsChecked = idleMins == 5;
+        if (RadLocalMtIdleKeep != null) RadLocalMtIdleKeep.IsChecked = idleMins < 0;
 
         string trMode = s.ToTranslationConfig().Mode == TranslationMode.ImageToImage ? "ImageToImage" : "ImageToText";
         RadTranslateImageToText.IsChecked = trMode == "ImageToText";
@@ -913,6 +914,7 @@ public partial class SettingsWindow : Window
         if (RadLocalMtIdle0 != null) RadLocalMtIdle0.IsCheckedChanged += (_, _) => AutoSaveSettings();
         if (RadLocalMtIdle2 != null) RadLocalMtIdle2.IsCheckedChanged += (_, _) => AutoSaveSettings();
         if (RadLocalMtIdle5 != null) RadLocalMtIdle5.IsCheckedChanged += (_, _) => AutoSaveSettings();
+        if (RadLocalMtIdleKeep != null) RadLocalMtIdleKeep.IsCheckedChanged += (_, _) => AutoSaveSettings();
 
         TxtBaiduAppId.LostFocus += (_, _) => AutoSaveSettings();
         TxtBaiduSecretKey.LostFocus += (_, _) => AutoSaveSettings();
@@ -1118,6 +1120,7 @@ public partial class SettingsWindow : Window
             else if (RadLocalMtPro?.IsChecked == true) _settings.TranslateLocalTier = "Pro";
             if (RadLocalMtIdle0?.IsChecked == true) _settings.TranslateLocalIdleMinutes = 0;
             else if (RadLocalMtIdle5?.IsChecked == true) _settings.TranslateLocalIdleMinutes = 5;
+            else if (RadLocalMtIdleKeep?.IsChecked == true) _settings.TranslateLocalIdleMinutes = -1;
             else if (RadLocalMtIdle2?.IsChecked == true) _settings.TranslateLocalIdleMinutes = 2;
 
             if (TxtBaiduAppId != null) _settings.BaiduAppId = (TxtBaiduAppId.Text ?? "").Trim();

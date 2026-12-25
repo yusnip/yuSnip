@@ -56,53 +56,101 @@ public sealed partial class TranslationService
         return result;
     }
 
-    /// <summary>图片区域按 ID 合批，Index 每批最多 64 项／4000 字符；支持可选逐条完成回调实现渐进式上屏。</summary>
+    /// <summary>图片区域按 ID 合批，Index 每批最多 64 项／4000 字符；支持可选逐条完成回调实现渐进式上屏。
+    /// 非翻译符号/数字/账号（如 ×5、1/13、7.07-7.10、@账号）统一 0ms 原样透传，不耗费引擎请求。</summary>
     public async Task<TextSegmentsTranslationResult> TranslateSegmentsAsync(IReadOnlyList<string> segments,
         string sourceLang, string targetLang, CancellationToken ct = default,
         Action<int, string>? onUnitCompleted = null)
     {
         if (_provider == null) return TextSegmentsTranslationResult.Fail("NOT_CONFIGURED", "未启用翻译服务");
-        var results = new List<string>();
+        if (segments.Count == 0)
+            return new() { Success = true, Translations = Array.Empty<string>() };
+
+        var finalResults = new string[segments.Count];
+        var activeIndices = new List<int>(segments.Count);
+        var activeSegments = new List<string>(segments.Count);
+        for (int i = 0; i < segments.Count; i++)
+        {
+            string seg = segments[i] ?? string.Empty;
+            if (TranslationTextFilter.IsNonTranslatablePassthrough(seg))
+            {
+                finalResults[i] = seg;
+                onUnitCompleted?.Invoke(i, seg);
+            }
+            else
+            {
+                activeIndices.Add(i);
+                activeSegments.Add(seg);
+            }
+        }
+
+        if (activeIndices.Count == 0)
+            return new() { Success = true, Translations = finalResults };
+
+        Action<int, string>? wrappedCallback = onUnitCompleted == null
+            ? null
+            : (subIdx, val) =>
+            {
+                if (subIdx >= 0 && subIdx < activeIndices.Count)
+                {
+                    int origIdx = activeIndices[subIdx];
+                    finalResults[origIdx] = val;
+                    onUnitCompleted(origIdx, val);
+                }
+            };
+
+        TextSegmentsTranslationResult subResult;
         if (_provider is LocalMtTranslationProvider localMt)
         {
-            return await localMt.TranslateSegmentsAsync(segments, sourceLang, targetLang, ct, onUnitCompleted).ConfigureAwait(false);
+            subResult = await localMt.TranslateSegmentsAsync(activeSegments, sourceLang, targetLang, ct, wrappedCallback).ConfigureAwait(false);
         }
         else if (_provider is BingTranslationProvider bing)
         {
-            return await bing.TranslateSegmentsAsync(segments, sourceLang, targetLang, ct, onUnitCompleted).ConfigureAwait(false);
+            subResult = await bing.TranslateSegmentsAsync(activeSegments, sourceLang, targetLang, ct, wrappedCallback).ConfigureAwait(false);
         }
         else if (_provider is BaiduTranslationProvider baidu)
         {
-            return await TranslateChunkedWithCallbackAsync(
+            subResult = await TranslateChunkedWithCallbackAsync(
                 (batch, s, t, token) => baidu.TranslateSegmentsBatchAsync(batch, s, t, token),
-                segments, sourceLang, targetLang, ct, onUnitCompleted).ConfigureAwait(false);
+                activeSegments, sourceLang, targetLang, ct, wrappedCallback).ConfigureAwait(false);
         }
         else if (_provider is YoudaoTranslationProvider youdao)
         {
-            return await TranslateChunkedWithCallbackAsync(
+            subResult = await TranslateChunkedWithCallbackAsync(
                 (batch, s, t, token) => youdao.TranslateSegmentsBatchAsync(batch, s, t, token),
-                segments, sourceLang, targetLang, ct, onUnitCompleted).ConfigureAwait(false);
+                activeSegments, sourceLang, targetLang, ct, wrappedCallback).ConfigureAwait(false);
         }
         else
         {
-            for (int i = 0; i < segments.Count; i++)
+            var results = new List<string>(activeSegments.Count);
+            for (int i = 0; i < activeSegments.Count; i++)
             {
                 if (i > 0) await Task.Delay(1100, ct).ConfigureAwait(false);
                 ct.ThrowIfCancellationRequested();
-                var translated = await TranslateTextAsync(segments[i], sourceLang, targetLang, ct).ConfigureAwait(false);
+                var translated = await TranslateTextAsync(activeSegments[i], sourceLang, targetLang, ct).ConfigureAwait(false);
                 if (!translated.Success && translated.ErrorCode is "411" or "54003" or "59004" or "RATE_LIMITED")
                 {
                     await Task.Delay(1500, ct).ConfigureAwait(false);
-                    translated = await TranslateTextAsync(segments[i], sourceLang, targetLang, ct).ConfigureAwait(false);
+                    translated = await TranslateTextAsync(activeSegments[i], sourceLang, targetLang, ct).ConfigureAwait(false);
                 }
                 ct.ThrowIfCancellationRequested();
                 if (!translated.Success || string.IsNullOrWhiteSpace(translated.TranslatedText))
                     return TextSegmentsTranslationResult.Fail(translated.ErrorCode ?? "EMPTY_RESULT", translated.ErrorMessage ?? "翻译服务未返回对应译文");
                 results.Add(translated.TranslatedText);
-                onUnitCompleted?.Invoke(i, translated.TranslatedText);
+                wrappedCallback?.Invoke(i, translated.TranslatedText);
             }
+            subResult = new() { Success = true, Translations = results };
         }
-        return new() { Success = true, Translations = results };
+
+        if (!subResult.Success)
+            return subResult;
+        if (subResult.Translations.Count != activeIndices.Count)
+            return TextSegmentsTranslationResult.Fail("BATCH_MISMATCH", "分段翻译条数不匹配");
+
+        for (int k = 0; k < activeIndices.Count; k++)
+            finalResults[activeIndices[k]] = subResult.Translations[k];
+
+        return new() { Success = true, Translations = finalResults };
     }
 
     /// <summary>百度/有道超长文本按 ≤1500 字切批顺序调用，每完成一批立即回调上屏，同时严控 QPS。</summary>
