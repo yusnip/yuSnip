@@ -17,6 +17,16 @@ namespace ScreenCaptureTool.Core.Translation;
 /// <summary>窗口已译好的自然段与其覆盖的原始 OCR 行框索引，供翻译图直接合并碎行块并 100% 复用译文。</summary>
 public sealed record PrecomputedImageParagraph(string Source, string Target, int[] BoxIndices);
 
+/// <summary>图片翻译流式中间帧（预乘 BGRA32，零 PNG 编码开销，供 UI 直接拷贝进 WriteableBitmap）。</summary>
+public sealed record ProgressiveImageFrame(
+    int Width,
+    int Height,
+    byte[] Bgra32Premul,
+    int RowBytes,
+    int TranslatedBlockCount,
+    int TotalBlockCount,
+    bool IsRefinedBase);
+
 /// <summary>Index 专属本机成品图流程：OCR 稳定区域 → 编号翻译 → 背景判定与补图 → 实测字体回填。</summary>
 public static class LocalImageTranslation
 {
@@ -24,7 +34,8 @@ public static class LocalImageTranslation
         Func<Bitmap, Task<List<OcrLineRegion>>> recognize, CancellationToken ct = default,
         IReadOnlyList<OcrLineRegion>? precomputedLines = null,
         IReadOnlyDictionary<string, string>? precomputedTranslations = null,
-        IReadOnlyList<PrecomputedImageParagraph>? precomputedParagraphs = null)
+        IReadOnlyList<PrecomputedImageParagraph>? precomputedParagraphs = null,
+        Action<ProgressiveImageFrame>? onProgressiveFrame = null)
     {
         var timer = System.Diagnostics.Stopwatch.StartNew();
         string stage = "解码";
@@ -139,31 +150,281 @@ public static class LocalImageTranslation
                     long parallelStart = timer.ElapsedMilliseconds;
                     long transDoneMs = 0, inpaintDoneMs = 0;
 
-                    var translateTask = Task.Run(async () =>
+                    TextSegmentsTranslationResult nResult;
+                    SKBitmap? repairedBitmap = null;
+                    SKBitmap? coarseBase = null;
+
+                    if (onProgressiveFrame != null && activeBlocks.Count > 0)
                     {
-                        if (toTranslate.Length == 0)
+                        using var origSk = NeuralInpaintingService.CreateSkBitmapFromGdi(image);
+                        coarseBase = NeuralInpaintingService.Instance.BuildCoarseBaseBitmap(
+                            image, grouping.FullMask, grouping.MaskBoxes, out bool allBlocksSmooth);
+
+                        var textToIndices = new Dictionary<string, List<int>>(StringComparer.Ordinal);
+                        for (int bi = 0; bi < activeBlocks.Count; bi++)
                         {
-                            transDoneMs = 0;
-                            return new TextSegmentsTranslationResult { Success = true, Translations = new List<string>() };
+                            string key = activeBlocks[bi].CombinedText;
+                            if (!textToIndices.TryGetValue(key, out var list))
+                            {
+                                list = new List<int>(1);
+                                textToIndices[key] = list;
+                            }
+                            list.Add(bi);
                         }
-                        var r = await translator.TranslateSegmentsAsync(toTranslate, nSrc, nTgt, ct).ConfigureAwait(false);
-                        transDoneMs = timer.ElapsedMilliseconds - parallelStart;
-                        return r;
-                    }, ct);
 
-                    var inpaintTask = Task.Run(() =>
+                        var liveTranslations = new string[activeBlocks.Count];
+                        int translatedCount = 0;
+                        for (int bi = 0; bi < activeBlocks.Count; bi++)
+                        {
+                            string key = activeBlocks[bi].CombinedText;
+                            if (TranslationTextFilter.IsAlreadyTargetLanguage(key, nTgt, effectiveDocLang))
+                            {
+                                liveTranslations[bi] = key;
+                                translatedCount++;
+                            }
+                            else if (normalizedCache != null && normalizedCache.TryGetValue(NormalizeCacheKey(key), out string? cachedTgt))
+                            {
+                                liveTranslations[bi] = cachedTgt;
+                                translatedCount++;
+                            }
+                            else
+                            {
+                                liveTranslations[bi] = string.Empty;
+                            }
+                        }
+
+                        // 全图纯色/平滑渐变时粗涂底图已达最终品质，跳过神经网络精修
+                        SKBitmap? refinedBase = allBlocksSmooth ? coarseBase : null;
+                        bool isRefinedReady = allBlocksSmooth;
+
+                        object stateLock = new();
+                        object composeLock = new();
+                        bool previewClosed = false;
+                        bool pendingEmit = false;
+                        bool emitRunning = false;
+                        long lastEmitTick = 0;
+                        Timer? coalesceTimer = null;
+
+                        void EmitSnapshotOnce()
+                        {
+                            string[] snapTrans;
+                            SKBitmap snapBase;
+                            bool snapRefined;
+                            int snapDone;
+
+                            lock (composeLock)
+                            {
+                                if (previewClosed || ct.IsCancellationRequested) return;
+                                lock (stateLock)
+                                {
+                                    snapTrans = (string[])liveTranslations.Clone();
+                                    snapBase = refinedBase ?? coarseBase;
+                                    snapRefined = isRefinedReady;
+                                    snapDone = translatedCount;
+                                    lastEmitTick = Environment.TickCount64;
+                                }
+
+                                if (snapDone <= 0) return;
+
+                                try
+                                {
+                                    var frameFrame = ComposeProgressiveFrame(origSk, snapBase, activeBlocks, snapTrans, nTgt, ct);
+                                    using (frameFrame)
+                                    {
+                                        int byteLen = frameFrame.Height * frameFrame.RowBytes;
+                                        byte[] buf = new byte[byteLen];
+                                        Marshal.Copy(frameFrame.GetPixels(), buf, 0, byteLen);
+                                        onProgressiveFrame(new ProgressiveImageFrame(
+                                            frameFrame.Width, frameFrame.Height, buf, frameFrame.RowBytes,
+                                            snapDone, activeBlocks.Count, snapRefined));
+                                    }
+                                }
+                                catch (OperationCanceledException) { }
+                                catch (Exception ex)
+                                {
+                                    AppLogger.Warn("[本机图片翻译·流式] 中间帧合成跳过：" + ex.Message);
+                                }
+                            }
+                        }
+
+                        void DrainEmitLoop()
+                        {
+                            while (true)
+                            {
+                                EmitSnapshotOnce();
+                                lock (stateLock)
+                                {
+                                    if (!pendingEmit || previewClosed)
+                                    {
+                                        emitRunning = false;
+                                        return;
+                                    }
+                                    pendingEmit = false;
+                                }
+                            }
+                        }
+
+                        void ScheduleEmit(bool immediate)
+                        {
+                            bool startNow = false;
+                            lock (stateLock)
+                            {
+                                if (previewClosed || translatedCount <= 0) return;
+                                long elapsed = Environment.TickCount64 - lastEmitTick;
+                                if (immediate || elapsed >= 90)
+                                {
+                                    if (emitRunning)
+                                    {
+                                        pendingEmit = true;
+                                        return;
+                                    }
+                                    emitRunning = true;
+                                    pendingEmit = false;
+                                    startNow = true;
+                                }
+                                else
+                                {
+                                    pendingEmit = true;
+                                    coalesceTimer ??= new Timer(_ =>
+                                    {
+                                        bool kick = false;
+                                        lock (stateLock)
+                                        {
+                                            if (previewClosed || !pendingEmit) return;
+                                            if (!emitRunning)
+                                            {
+                                                emitRunning = true;
+                                                pendingEmit = false;
+                                                kick = true;
+                                            }
+                                        }
+                                        if (kick) Task.Run(DrainEmitLoop);
+                                    }, null, Timeout.Infinite, Timeout.Infinite);
+                                    long waitMs = Math.Clamp(90 - elapsed, 15, 90);
+                                    coalesceTimer.Change(waitMs, Timeout.Infinite);
+                                }
+                            }
+                            if (startNow)
+                                _ = Task.Run(DrainEmitLoop);
+                        }
+
+                        try
+                        {
+                            if (translatedCount > 0 && translatedCount < activeBlocks.Count)
+                                ScheduleEmit(immediate: true);
+
+                            var translateTask = Task.Run(async () =>
+                            {
+                                if (toTranslate.Length == 0)
+                                {
+                                    transDoneMs = 0;
+                                    return new TextSegmentsTranslationResult { Success = true, Translations = new List<string>() };
+                                }
+                                bool firstArrived = false;
+                                var r = await translator.TranslateSegmentsAsync(toTranslate, nSrc, nTgt, ct,
+                                    onUnitCompleted: (subIdx, tgtVal) =>
+                                    {
+                                        if (subIdx < 0 || subIdx >= toTranslate.Length) return;
+                                        if (string.IsNullOrWhiteSpace(tgtVal)) return;
+                                        string srcKey = toTranslate[subIdx];
+                                        if (!textToIndices.TryGetValue(srcKey, out var idxs)) return;
+
+                                        bool kickImmediate = false;
+                                        lock (stateLock)
+                                        {
+                                            foreach (int bi in idxs)
+                                            {
+                                                if (string.IsNullOrEmpty(liveTranslations[bi]))
+                                                    translatedCount++;
+                                                liveTranslations[bi] = tgtVal;
+                                            }
+                                            if (!firstArrived)
+                                            {
+                                                firstArrived = true;
+                                                kickImmediate = true;
+                                            }
+                                        }
+                                        ScheduleEmit(immediate: kickImmediate);
+                                    }).ConfigureAwait(false);
+                                transDoneMs = timer.ElapsedMilliseconds - parallelStart;
+                                return r;
+                            }, ct);
+
+                            var inpaintTask = Task.Run(() =>
+                            {
+                                if (allBlocksSmooth)
+                                {
+                                    inpaintDoneMs = timer.ElapsedMilliseconds - parallelStart;
+                                    return coarseBase;
+                                }
+                                var sk = NeuralInpaintingService.Instance.InpaintToSkBitmap(
+                                    image, grouping.FullMask, grouping.MaskBoxes, translator.Config.InpaintQuality, ct);
+                                int lamaIdle = translator.Config.InpaintIdleUnloadMinutes;
+                                NeuralInpaintingService.Instance.TouchIdleUnload(lamaIdle);
+                                inpaintDoneMs = timer.ElapsedMilliseconds - parallelStart;
+
+                                bool upgradeNow = false;
+                                lock (stateLock)
+                                {
+                                    refinedBase = sk;
+                                    isRefinedReady = true;
+                                    upgradeNow = translatedCount > 0 && !previewClosed;
+                                }
+                                if (upgradeNow)
+                                    ScheduleEmit(immediate: true);
+                                return sk;
+                            }, ct);
+
+                            await Task.WhenAll(translateTask, inpaintTask).ConfigureAwait(false);
+                            nResult = translateTask.Result;
+                            repairedBitmap = inpaintTask.Result;
+                        }
+                        finally
+                        {
+                            lock (stateLock)
+                            {
+                                previewClosed = true;
+                                pendingEmit = false;
+                                coalesceTimer?.Dispose();
+                                coalesceTimer = null;
+                            }
+                            lock (composeLock) { }
+                            if (coarseBase != null && !ReferenceEquals(coarseBase, repairedBitmap))
+                            {
+                                try { coarseBase.Dispose(); } catch { }
+                            }
+                        }
+                    }
+                    else
                     {
-                        var sk = NeuralInpaintingService.Instance.InpaintToSkBitmap(
-                            image, grouping.FullMask, grouping.MaskBoxes, translator.Config.InpaintQuality, ct);
-                        int lamaIdle = translator.Config.InpaintIdleUnloadMinutes;
-                        NeuralInpaintingService.Instance.TouchIdleUnload(lamaIdle);
-                        inpaintDoneMs = timer.ElapsedMilliseconds - parallelStart;
-                        return sk;
-                    }, ct);
+                        var translateTask = Task.Run(async () =>
+                        {
+                            if (toTranslate.Length == 0)
+                            {
+                                transDoneMs = 0;
+                                return new TextSegmentsTranslationResult { Success = true, Translations = new List<string>() };
+                            }
+                            var r = await translator.TranslateSegmentsAsync(toTranslate, nSrc, nTgt, ct).ConfigureAwait(false);
+                            transDoneMs = timer.ElapsedMilliseconds - parallelStart;
+                            return r;
+                        }, ct);
 
-                    await Task.WhenAll(translateTask, inpaintTask).ConfigureAwait(false);
-                    var nResult = translateTask.Result;
-                    using var repairedBitmap = inpaintTask.Result;
+                        var inpaintTask = Task.Run(() =>
+                        {
+                            var sk = NeuralInpaintingService.Instance.InpaintToSkBitmap(
+                                image, grouping.FullMask, grouping.MaskBoxes, translator.Config.InpaintQuality, ct);
+                            int lamaIdle = translator.Config.InpaintIdleUnloadMinutes;
+                            NeuralInpaintingService.Instance.TouchIdleUnload(lamaIdle);
+                            inpaintDoneMs = timer.ElapsedMilliseconds - parallelStart;
+                            return sk;
+                        }, ct);
+
+                        await Task.WhenAll(translateTask, inpaintTask).ConfigureAwait(false);
+                        nResult = translateTask.Result;
+                        repairedBitmap = inpaintTask.Result;
+                    }
+
+                    using var _repairedScope = repairedBitmap;
 
                     ct.ThrowIfCancellationRequested();
                     if (!nResult.Success)
@@ -406,6 +667,16 @@ public static class LocalImageTranslation
                     ? OrientedGeometry.ComputeOrientedBounds(mergedLines, avgAngle)
                     : axisUnion;
 
+                Rectangle mergedMaskRect = Rectangle.Empty;
+                foreach (int idx in matched)
+                {
+                    var mr = blocks[idx].MaskRect;
+                    if (mr.Width > 0 && mr.Height > 0)
+                        mergedMaskRect = mergedMaskRect.IsEmpty ? mr : Rectangle.Union(mergedMaskRect, mr);
+                }
+                if (mergedMaskRect.IsEmpty)
+                    mergedMaskRect = Rectangle.Round(union);
+
                 heights.Sort();
                 float medH = heights[heights.Count / 2];
                 string key = string.IsNullOrWhiteSpace(para.Source)
@@ -421,7 +692,8 @@ public static class LocalImageTranslation
                     AngleDeg: avgAngle,
                     Alignment: alignment,
                     MedianLineHeight: medH,
-                    Style: style));
+                    Style: style,
+                    MaskRect: mergedMaskRect));
             }
         }
 
@@ -432,6 +704,86 @@ public static class LocalImageTranslation
         }
 
         return result.OrderBy(b => b.Bounds.Top).ThenBy(b => b.Bounds.Left).ToList();
+    }
+
+    /// <summary>
+    /// 方案 A 中间帧合成：未译完的块保留原图文字；已译完的块从干净底图（粗涂或精修）拷贝擦除区域
+    /// （跳过仍未翻译的邻块边界防咬字），再统一调用 SkiaTextRenderer 按完整块列表原位渲染。
+    /// </summary>
+    private static unsafe SKBitmap ComposeProgressiveFrame(
+        SKBitmap origSk,
+        SKBitmap cleanBase,
+        IReadOnlyList<GroupedTextBlock> allBlocks,
+        string[] liveTranslations,
+        string targetLang,
+        CancellationToken ct)
+    {
+        var frame = origSk.Copy();
+        int w = frame.Width;
+        int h = frame.Height;
+        int baseRowBytes = cleanBase.RowBytes;
+        int dstRowBytes = frame.RowBytes;
+        byte* pBase = (byte*)cleanBase.GetPixels();
+        byte* pDst = (byte*)frame.GetPixels();
+        var bounds = new Rectangle(0, 0, w, h);
+
+        for (int i = 0; i < allBlocks.Count; i++)
+        {
+            if (string.IsNullOrEmpty(liveTranslations[i])) continue;
+            var rawMask = allBlocks[i].MaskRect;
+            if (rawMask.Width <= 0 || rawMask.Height <= 0)
+                rawMask = Rectangle.Round(allBlocks[i].Bounds);
+
+            var patch = Rectangle.Intersect(Rectangle.Inflate(rawMask, 4, 4), bounds);
+            if (patch.Width <= 0 || patch.Height <= 0) continue;
+
+            // 收集与当前擦除补丁相交、且尚未翻译完成的邻块（避免擦除边距咬掉相邻未译文字）
+            List<RectangleF>? guardRects = null;
+            for (int j = 0; j < allBlocks.Count; j++)
+            {
+                if (j == i || !string.IsNullOrEmpty(liveTranslations[j])) continue;
+                var jb = allBlocks[j].Bounds;
+                if (jb.IntersectsWith(patch))
+                    (guardRects ??= new List<RectangleF>(2)).Add(jb);
+            }
+
+            if (guardRects == null)
+            {
+                long copyBytes = (long)patch.Width * 4;
+                for (int y = patch.Top; y < patch.Bottom; y++)
+                {
+                    byte* srcRow = pBase + (long)y * baseRowBytes + patch.Left * 4;
+                    byte* dstRow = pDst + (long)y * dstRowBytes + patch.Left * 4;
+                    Buffer.MemoryCopy(srcRow, dstRow, copyBytes, copyBytes);
+                }
+            }
+            else
+            {
+                for (int y = patch.Top; y < patch.Bottom; y++)
+                {
+                    byte* srcRow = pBase + (long)y * baseRowBytes;
+                    byte* dstRow = pDst + (long)y * dstRowBytes;
+                    for (int x = patch.Left; x < patch.Right; x++)
+                    {
+                        bool protectedPx = false;
+                        for (int g = 0; g < guardRects.Count; g++)
+                        {
+                            if (guardRects[g].Contains(x, y)) { protectedPx = true; break; }
+                        }
+                        if (protectedPx) continue;
+                        int off = x * 4;
+                        dstRow[off + 0] = srcRow[off + 0];
+                        dstRow[off + 1] = srcRow[off + 1];
+                        dstRow[off + 2] = srcRow[off + 2];
+                        dstRow[off + 3] = srcRow[off + 3];
+                    }
+                }
+            }
+        }
+
+        SkiaTextRenderer.RenderBlocks(frame, allBlocks, liveTranslations, targetLang, out _, ct);
+        frame.NotifyPixelsChanged();
+        return frame;
     }
 
     private static string NormalizeCacheKey(string? text)

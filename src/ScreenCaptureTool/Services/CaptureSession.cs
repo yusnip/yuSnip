@@ -1773,7 +1773,8 @@ public sealed class CaptureSession
                                 translator,
                                 pngBytes,
                                 ownerSticker: sticker,
-                                onStageStatus: msg => Dispatcher.UIThread.Post(() => sticker?.ShowTranslatingOverlay(msg))).ConfigureAwait(false);
+                                onStageStatus: msg => Dispatcher.UIThread.Post(() => sticker?.ShowTranslatingOverlay(msg)),
+                                onProgressiveFrame: frame => sticker?.UpdateProgressiveTranslationPreview(frame)).ConfigureAwait(false);
 
                             if (!result.Success || result.ImageBytes == null)
                             {

@@ -397,6 +397,195 @@ public sealed class NeuralInpaintingService : IDisposable
         }
     }
 
+    /// <summary>将 GDI+ Bitmap 转为预乘 BGRA32 SKBitmap（供流式图片翻译复用）。</summary>
+    public static SKBitmap CreateSkBitmapFromGdi(Bitmap sourceBitmap) => BitmapToPremulSkBitmap(sourceBitmap);
+
+    /// <summary>
+    /// 极速构建流式预览用「粗涂底图」：纯色/渐变块先走 Stage A 2D 平面直出（最终品质），
+    /// 若仍有复杂背景块则仅用 512px 归一化 OpenCV Telea 快速填底（约 5–15ms），
+    /// 非掩膜区 100% 保留原图清晰像素。若 <paramref name="allBlocksSmooth"/> 为 true，
+    /// 返回的位图已达最终品质，调用方可完全跳过神经网络精修推理。
+    /// </summary>
+    public unsafe SKBitmap BuildCoarseBaseBitmap(Bitmap sourceBitmap, byte[] fullMask, IReadOnlyList<Rectangle> maskBoxes,
+        out bool allBlocksSmooth)
+    {
+        if (sourceBitmap == null) throw new ArgumentNullException(nameof(sourceBitmap));
+        int w = sourceBitmap.Width;
+        int h = sourceBitmap.Height;
+        var result = BitmapToPremulSkBitmap(sourceBitmap);
+        if (maskBoxes == null || maskBoxes.Count == 0 || fullMask.Length != w * h)
+        {
+            allBlocksSmooth = true;
+            return result;
+        }
+
+        try
+        {
+            using var nativeBgr = BitmapToBgrMat(sourceBitmap);
+            using var nativeMask = new Mat(h, w, MatType.CV_8UC1);
+            Marshal.Copy(fullMask, 0, nativeMask.Data, fullMask.Length);
+
+            const int coarseCap = 512;
+            int shortSide = Math.Min(w, h);
+            double workScale = shortSide > coarseCap ? (double)coarseCap / shortSide : 1.0;
+            bool needScale = workScale < 0.999;
+
+            int workW = needScale ? Math.Max(16, (int)Math.Round(w * workScale)) : w;
+            int workH = needScale ? Math.Max(16, (int)Math.Round(h * workScale)) : h;
+
+            using var origWorkBgr = needScale ? new Mat() : nativeBgr.Clone();
+            using var workMask = needScale ? new Mat() : nativeMask.Clone();
+            if (needScale)
+            {
+                Cv2.Resize(nativeBgr, origWorkBgr, new OpenCvSharp.Size(workW, workH), 0, 0, InterpolationFlags.Area);
+                Cv2.Resize(nativeMask, workMask, new OpenCvSharp.Size(workW, workH), 0, 0, InterpolationFlags.Nearest);
+                if (workScale < 0.5)
+                {
+                    using var k3 = Cv2.GetStructuringElement(MorphShapes.Ellipse, new OpenCvSharp.Size(3, 3));
+                    Cv2.Dilate(workMask, workMask, k3);
+                }
+            }
+
+            var workBounds = new Rectangle(0, 0, workW, workH);
+            var workBoxes = new List<Rectangle>(maskBoxes.Count);
+            foreach (var raw in maskBoxes)
+            {
+                var scaled = needScale
+                    ? new Rectangle(
+                        (int)Math.Floor(raw.X * workScale),
+                        (int)Math.Floor(raw.Y * workScale),
+                        Math.Max(1, (int)Math.Ceiling(raw.Width * workScale)),
+                        Math.Max(1, (int)Math.Ceiling(raw.Height * workScale)))
+                    : raw;
+                var clipped = Rectangle.Intersect(scaled, workBounds);
+                if (clipped.Width > 0 && clipped.Height > 0)
+                    workBoxes.Add(clipped);
+            }
+            if (workBoxes.Count == 0)
+            {
+                allBlocksSmooth = true;
+                return result;
+            }
+
+            using var workResult = origWorkBgr.Clone();
+            using var workSrc = origWorkBgr.Clone();
+            using var remMask = workMask.Clone();
+
+            int remainingCount = 0;
+            foreach (var box in workBoxes)
+            {
+                if (!TryFillSmoothBackground(workResult, workSrc, remMask, box, isLightweightModel: true))
+                    remainingCount++;
+            }
+
+            allBlocksSmooth = remainingCount == 0 || Cv2.CountNonZero(remMask) == 0;
+
+            Mat finalWork;
+            if (allBlocksSmooth)
+            {
+                // 全图均为纯色/平滑渐变：直接按原图分辨率执行 Stage A 直出，免去后续神经网络精修
+                using var hiResult = nativeBgr.Clone();
+                using var hiSrc = nativeBgr.Clone();
+                using var hiMask = nativeMask.Clone();
+                bool hiAllSmooth = true;
+                foreach (var box in maskBoxes)
+                {
+                    var clipped = Rectangle.Intersect(box, new Rectangle(0, 0, w, h));
+                    if (clipped.Width <= 0 || clipped.Height <= 0) continue;
+                    if (!TryFillSmoothBackground(hiResult, hiSrc, hiMask, clipped, isLightweightModel: true))
+                    {
+                        hiAllSmooth = false;
+                        break;
+                    }
+                }
+                if (hiAllSmooth && Cv2.CountNonZero(hiMask) == 0)
+                {
+                    CompositeMatOntoSkBitmap(result, hiResult, nativeMask, kSize: 5, sigma: 1.3);
+                    result.NotifyPixelsChanged();
+                    return result;
+                }
+                allBlocksSmooth = false;
+            }
+
+            using (var teleaOut = new Mat())
+            {
+                Cv2.Inpaint(workSrc, remMask, teleaOut, 3.0, InpaintMethod.Telea);
+                // 仅将未通过 Stage A 的区域覆盖进 workResult，已直出的纯色/渐变区保持零模糊锐利
+                teleaOut.CopyTo(workResult, remMask);
+            }
+            finalWork = needScale ? new Mat() : workResult.Clone();
+            using (finalWork)
+            {
+                if (needScale)
+                    Cv2.Resize(workResult, finalWork, new OpenCvSharp.Size(w, h), 0, 0, InterpolationFlags.Linear);
+                CompositeMatOntoSkBitmap(result, finalWork, nativeMask, kSize: 5, sigma: 1.3);
+            }
+            result.NotifyPixelsChanged();
+            return result;
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[图片修复] 粗涂底图降级为原图：{ex.Message}");
+            allBlocksSmooth = false;
+            return result;
+        }
+    }
+
+    private static unsafe void CompositeMatOntoSkBitmap(SKBitmap target, Mat nativeOutBgr, Mat nativeMask, int kSize, double sigma)
+    {
+        int w = target.Width, h = target.Height;
+        using var featherMask = new Mat();
+        Cv2.GaussianBlur(nativeMask, featherMask, new OpenCvSharp.Size(kSize, kSize), sigma);
+
+        byte* inpaintBase = (byte*)nativeOutBgr.DataPointer;
+        int inpaintStep = (int)nativeOutBgr.Step();
+        byte* rawMaskBase = (byte*)nativeMask.DataPointer;
+        int rawMaskStep = (int)nativeMask.Step();
+        byte* alphaBase = (byte*)featherMask.DataPointer;
+        int alphaStep = (int)featherMask.Step();
+        byte* outBase = (byte*)target.GetPixels();
+        int dstStride = target.RowBytes;
+
+        for (int y = 0; y < h; y++)
+        {
+            byte* ipRow = inpaintBase + (long)y * inpaintStep;
+            byte* rmRow = rawMaskBase + (long)y * rawMaskStep;
+            byte* aRow = alphaBase + (long)y * alphaStep;
+            byte* dstRow = outBase + (long)y * dstStride;
+
+            for (int x = 0; x < w; x++)
+            {
+                byte rawA = rmRow[x];
+                byte softA = aRow[x];
+                if (rawA == 0 && softA == 0) continue;
+
+                float alpha = rawA > 127 ? 1.0f : softA / 255.0f;
+                int px = x * 4;
+                byte dstA = dstRow[px + 3];
+                if (dstA == 0) continue;
+
+                float inv = 1.0f - alpha;
+                byte nb = ipRow[x * 3 + 0];
+                byte ng = ipRow[x * 3 + 1];
+                byte nr = ipRow[x * 3 + 2];
+
+                if (dstA < 255)
+                {
+                    float af = dstA / 255.0f;
+                    dstRow[px + 0] = (byte)Math.Clamp(dstRow[px + 0] * inv + nb * af * alpha, 0f, 255f);
+                    dstRow[px + 1] = (byte)Math.Clamp(dstRow[px + 1] * inv + ng * af * alpha, 0f, 255f);
+                    dstRow[px + 2] = (byte)Math.Clamp(dstRow[px + 2] * inv + nr * af * alpha, 0f, 255f);
+                }
+                else
+                {
+                    dstRow[px + 0] = (byte)Math.Clamp(dstRow[px + 0] * inv + nb * alpha, 0f, 255f);
+                    dstRow[px + 1] = (byte)Math.Clamp(dstRow[px + 1] * inv + ng * alpha, 0f, 255f);
+                    dstRow[px + 2] = (byte)Math.Clamp(dstRow[px + 2] * inv + nr * alpha, 0f, 255f);
+                }
+            }
+        }
+    }
+
     /// <summary>
     /// 按指定 <paramref name="quality"/> 档位执行短边归一化背景修复，
     /// 返回与原图同尺寸的 <see cref="SKBitmap"/>（非掩膜区域逐像素原样保留）。

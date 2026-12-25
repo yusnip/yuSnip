@@ -189,6 +189,8 @@ public partial class StickerWindow : Window, ScreenCaptureTool.Services.IAnnotat
     private bool _annotationCleanSourceOwned;
     /// <summary>标注期间顶替 <c>StickerImage.Source</c> 的干净底显示位图（文本/Markdown/颜色贴图与再次进入解烤时用）。</summary>
     private Avalonia.Media.Imaging.Bitmap? _annotationCleanDisplay;
+    private Avalonia.Media.Imaging.WriteableBitmap? _progressivePreviewBitmap;
+    private int _progressivePreviewGen;
     /// <summary>当前显示的位图是否为已烘焙成品：决定再次进入标注要不要先解烤回干净底图。</summary>
     private bool _annotationDisplayBaked;
     /// <summary><c>_source</c> 是否为某次退出时烤出的成品：成品的内容只在标注会话结束时有效，
@@ -8539,7 +8541,8 @@ private void OnTranslateClick(object? sender, RoutedEventArgs e)
                     translator,
                     pngBytes,
                     ownerSticker: this,
-                    onStageStatus: msg => Dispatcher.UIThread.Post(() => ShowTranslatingOverlay(msg))).ConfigureAwait(false);
+                    onStageStatus: msg => Dispatcher.UIThread.Post(() => ShowTranslatingOverlay(msg)),
+                    onProgressiveFrame: frame => UpdateProgressiveTranslationPreview(frame, hasShell ? contentRect : null)).ConfigureAwait(false);
 
                             if (!result.Success || result.ImageBytes == null)
                             {
@@ -8964,6 +8967,142 @@ private void OnTranslateClick(object? sender, RoutedEventArgs e)
     public void HideTranslatingOverlay()
     {
         if (TranslatingOverlay != null) TranslatingOverlay.IsVisible = false;
+        ClearProgressivePreview(restoreSourceIfShowing: true);
+    }
+
+    /// <summary>释放流式图片翻译中间预览缓冲（并失效任何排队中的 UI 帧）。</summary>
+    private void ClearProgressivePreview(bool restoreSourceIfShowing = false)
+    {
+        System.Threading.Interlocked.Increment(ref _progressivePreviewGen);
+        if (_progressivePreviewBitmap != null)
+        {
+            if (ReferenceEquals(StickerImage.Source, _progressivePreviewBitmap))
+                StickerImage.Source = restoreSourceIfShowing ? _source : null;
+            try { _progressivePreviewBitmap.Dispose(); } catch { }
+            _progressivePreviewBitmap = null;
+        }
+    }
+
+    /// <summary>接收图片翻译流式中间帧（方案 A：原地逐块翻转，保留原图圆角/阴影外壳 alpha）。</summary>
+    public unsafe void UpdateProgressiveTranslationPreview(ProgressiveImageFrame frame, System.Drawing.Rectangle? contentRect = null)
+    {
+        int gen = System.Threading.Volatile.Read(ref _progressivePreviewGen);
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (_isClosed || gen != System.Threading.Volatile.Read(ref _progressivePreviewGen) || _bitmap == null)
+                return;
+
+            int bw = _bitmap.Width;
+            int bh = _bitmap.Height;
+            if (bw <= 0 || bh <= 0) return;
+
+            if (_progressivePreviewBitmap == null
+                || _progressivePreviewBitmap.PixelSize.Width != bw
+                || _progressivePreviewBitmap.PixelSize.Height != bh)
+            {
+                if (ReferenceEquals(StickerImage.Source, _progressivePreviewBitmap))
+                    StickerImage.Source = _source;
+                try { _progressivePreviewBitmap?.Dispose(); } catch { }
+                _progressivePreviewBitmap = new Avalonia.Media.Imaging.WriteableBitmap(
+                    new PixelSize(bw, bh),
+                    new Avalonia.Vector(96, 96),
+                    Avalonia.Platform.PixelFormat.Bgra8888,
+                    Avalonia.Platform.AlphaFormat.Premul);
+
+                // 首帧用原图预乘 BGRA 初始化，保证圆角/阴影外壳区域逐像素保真
+                using var initFb = _progressivePreviewBitmap.Lock();
+                var data = _bitmap.LockBits(new System.Drawing.Rectangle(0, 0, bw, bh),
+                    System.Drawing.Imaging.ImageLockMode.ReadOnly,
+                    System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+                try
+                {
+                    byte* sBase = (byte*)data.Scan0;
+                    byte* dBase = (byte*)initFb.Address;
+                    for (int y = 0; y < bh; y++)
+                    {
+                        byte* sr = sBase + (long)y * data.Stride;
+                        byte* dr = dBase + (long)y * initFb.RowBytes;
+                        for (int x = 0; x < bw; x++)
+                        {
+                            int px = x * 4;
+                            byte a = sr[px + 3];
+                            if (a == 255)
+                            {
+                                dr[px + 0] = sr[px + 0];
+                                dr[px + 1] = sr[px + 1];
+                                dr[px + 2] = sr[px + 2];
+                                dr[px + 3] = 255;
+                            }
+                            else if (a == 0)
+                            {
+                                dr[px + 0] = dr[px + 1] = dr[px + 2] = dr[px + 3] = 0;
+                            }
+                            else
+                            {
+                                dr[px + 0] = (byte)(sr[px + 0] * a / 255);
+                                dr[px + 1] = (byte)(sr[px + 1] * a / 255);
+                                dr[px + 2] = (byte)(sr[px + 2] * a / 255);
+                                dr[px + 3] = a;
+                            }
+                        }
+                    }
+                }
+                finally
+                {
+                    _bitmap.UnlockBits(data);
+                }
+            }
+
+            using (var fb = _progressivePreviewBitmap.Lock())
+            {
+                byte* dBase = (byte*)fb.Address;
+                fixed (byte* sBase = frame.Bgra32Premul)
+                {
+                    if (contentRect is { } cr && frame.Width == cr.Width && frame.Height == cr.Height)
+                    {
+                        int maxY = Math.Min(cr.Height, bh - cr.Y);
+                        int maxX = Math.Min(cr.Width, bw - cr.X);
+                        for (int y = 0; y < maxY; y++)
+                        {
+                            byte* sr = sBase + (long)y * frame.RowBytes;
+                            byte* dr = dBase + (long)(cr.Y + y) * fb.RowBytes + cr.X * 4;
+                            for (int x = 0; x < maxX; x++)
+                            {
+                                int px = x * 4;
+                                if (dr[px + 3] == 255)
+                                {
+                                    dr[px + 0] = sr[px + 0];
+                                    dr[px + 1] = sr[px + 1];
+                                    dr[px + 2] = sr[px + 2];
+                                }
+                            }
+                        }
+                    }
+                    else if (frame.Width == bw && frame.Height == bh)
+                    {
+                        int copyBytes = Math.Min(frame.RowBytes, fb.RowBytes);
+                        int rows = Math.Min(bh, fb.Size.Height);
+                        for (int y = 0; y < rows; y++)
+                        {
+                            Buffer.MemoryCopy(
+                                sBase + (long)y * frame.RowBytes,
+                                dBase + (long)y * fb.RowBytes,
+                                fb.RowBytes,
+                                copyBytes);
+                        }
+                    }
+                }
+            }
+
+            if (!ReferenceEquals(StickerImage.Source, _progressivePreviewBitmap))
+                StickerImage.Source = _progressivePreviewBitmap;
+            StickerImage.InvalidateVisual();
+
+            if (frame.TranslatedBlockCount > 0 && frame.TranslatedBlockCount < frame.TotalBlockCount)
+                ShowTranslatingOverlay($"翻译中 {frame.TranslatedBlockCount}/{frame.TotalBlockCount}…");
+            else if (frame.TranslatedBlockCount >= frame.TotalBlockCount && !frame.IsRefinedBase)
+                ShowTranslatingOverlay("精修背景中…");
+        });
     }
 
     /// <summary>
@@ -8988,6 +9127,7 @@ private void OnTranslateClick(object? sender, RoutedEventArgs e)
         ResetImageAdjustBaselineForExternalReplace();
         // 替换图源不重置 _scale，也不动窗口位置 —— 用户在等待期间做的
         // 缩放与移动因此得以保留（ApplyScale 会按当前 _scale 重算布局）。
+        ClearProgressivePreview(restoreSourceIfShowing: false);
         HideTranslatingOverlay();
 
         // 真正换图才作废字级笔迹；退出画布只是合成同一画面，字框和标记仍对应新图像素。
@@ -10660,6 +10800,7 @@ private void OnTranslateClick(object? sender, RoutedEventArgs e)
         // （EnsureHistoryRecorded 以 _isClosed 为守卫，必须先于置位调用）。
         if (HistoryId == null) EnsureHistoryRecorded();
         _isClosed = true;
+        ClearProgressivePreview(restoreSourceIfShowing: false);
         EndStickerDrag("窗口关闭");
         DisposeLayeredPinSurface();
         ExitAnnotationMode();

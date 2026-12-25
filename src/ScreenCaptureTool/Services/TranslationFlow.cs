@@ -192,7 +192,8 @@ public static class TranslationFlow
         StickerWindow? ownerSticker, Action<string>? onStageStatus, CancellationToken ct = default,
         System.Collections.Generic.IReadOnlyList<OcrLineRegion>? precomputedOcrLines = null,
         System.Collections.Generic.IReadOnlyDictionary<string, string>? precomputedTranslations = null,
-        System.Collections.Generic.IReadOnlyList<PrecomputedImageParagraph>? precomputedParagraphs = null)
+        System.Collections.Generic.IReadOnlyList<PrecomputedImageParagraph>? precomputedParagraphs = null,
+        Action<ProgressiveImageFrame>? onProgressiveFrame = null)
     {
         if (translator.Config.Provider is TranslationProvider.Baidu or TranslationProvider.Youdao
             && translator.Config.UseCloudImageTranslation)
@@ -297,7 +298,7 @@ public static class TranslationFlow
             return ImageTranslationResult.Fail(ImageTranslationFailure.Unknown, "背景修复模型未就绪，请重试下载");
         ct.ThrowIfCancellationRequested();
         return await Task.Run(() => LocalImageTranslation.TranslateAsync(png, activeTranslator,
-            bitmap => CaptureSession.GetSharedOcrService().ExtractLinesWithBoxesAsync(bitmap), ct, precomputedOcrLines, precomputedTranslations, precomputedParagraphs), ct).ConfigureAwait(false);
+            bitmap => CaptureSession.GetSharedOcrService().ExtractLinesWithBoxesAsync(bitmap), ct, precomputedOcrLines, precomputedTranslations, precomputedParagraphs, onProgressiveFrame), ct).ConfigureAwait(false);
     }
 
     /// <summary>历史分流常量（已废弃）：已取消超过 400 字强制开编辑主窗口的限制，所有文本均统一出浮窗。</summary>

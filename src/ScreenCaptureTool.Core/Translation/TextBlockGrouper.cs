@@ -35,7 +35,8 @@ public sealed record GroupedTextBlock(
     TextAlign Alignment,
     float MedianLineHeight,
     TextBlockStyle Style,
-    bool HasLeadingIcon = false);
+    bool HasLeadingIcon = false,
+    Rectangle MaskRect = default);
 
 public sealed record TextGroupingResult(
     IReadOnlyList<GroupedTextBlock> Blocks,
@@ -209,6 +210,15 @@ public static class TextBlockGrouper
             var alignment = DetectAlignment(ordered, union, isVert, avgAngle);
             var dominantStyle = PickDominantStyle(ordered);
 
+            Rectangle maskUnion = Rectangle.Empty;
+            foreach (var o in ordered)
+            {
+                if (o.MaskRect.Width > 0 && o.MaskRect.Height > 0)
+                    maskUnion = maskUnion.IsEmpty ? o.MaskRect : Rectangle.Union(maskUnion, o.MaskRect);
+            }
+            if (maskUnion.IsEmpty)
+                maskUnion = Rectangle.Round(union);
+
             blocks.Add(new GroupedTextBlock(
                 union,
                 ordered.Select(o => o.Region).ToList(),
@@ -218,7 +228,8 @@ public static class TextBlockGrouper
                 alignment,
                 medianH,
                 dominantStyle,
-                HasLeadingIcon: ordered.Any(o => o.HasLeadingIcon)));
+                HasLeadingIcon: ordered.Any(o => o.HasLeadingIcon),
+                MaskRect: maskUnion));
         }
 
         blocks = blocks.OrderBy(b => b.Bounds.Top).ThenBy(b => b.Bounds.Left).ToList();
