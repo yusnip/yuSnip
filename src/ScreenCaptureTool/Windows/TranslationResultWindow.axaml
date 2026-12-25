@@ -65,13 +65,14 @@
             <Setter Property="Foreground" Value="{DynamicResource SctTextPrimaryBrush}" />
         </Style>
 
-        <!-- 译文纯净阅读块：无厚重卡片壳，左侧 2px 轻柔指示线用于悬停/图文联动 -->
+        <!-- 译文纯净阅读块：通栏零卡片、零分割线，左侧 2px 强调线仅悬停/图文联动出现 -->
         <Style Selector="Border.trReadBlock">
             <Setter Property="Background" Value="Transparent" />
             <Setter Property="BorderBrush" Value="Transparent" />
             <Setter Property="BorderThickness" Value="2,0,0,0" />
-            <Setter Property="CornerRadius" Value="{DynamicResource SctRadiusSmall}" />
-            <Setter Property="Padding" Value="10,7,8,7" />
+            <Setter Property="CornerRadius" Value="0" />
+            <Setter Property="Padding" Value="22,10,20,10" />
+            <Setter Property="HorizontalAlignment" Value="Stretch" />
         </Style>
         <Style Selector="Border.trReadBlock:pointerover, Border.trReadBlock.linked">
             <Setter Property="Background" Value="{DynamicResource SctRowHoverBgBrush}" />
@@ -82,12 +83,13 @@
             <Setter Property="BorderBrush" Value="{DynamicResource SctAccentBrush}" />
         </Style>
 
-        <!-- 双语对照行：极细底分割线清单，紧凑无白洞 -->
+        <!-- 双语对照行：通栏 1px 发丝线清单，分割线从左到右贯通不悬空 -->
         <Style Selector="Border.trCompareRow">
             <Setter Property="Background" Value="Transparent" />
             <Setter Property="BorderBrush" Value="{DynamicResource SctSoftBorderBrush}" />
             <Setter Property="BorderThickness" Value="0,0,0,1" />
-            <Setter Property="Padding" Value="12,9,10,9" />
+            <Setter Property="Padding" Value="18,12,18,12" />
+            <Setter Property="HorizontalAlignment" Value="Stretch" />
         </Style>
         <Style Selector="Border.trCompareRow:pointerover, Border.trCompareRow.linked">
             <Setter Property="Background" Value="{DynamicResource SctRowHoverBgBrush}" />
@@ -395,28 +397,28 @@
 
                 <Grid Grid.Row="1" x:Name="TextContentHost" SizeChanged="OnTextContentHostSizeChanged">
 
-                    <!-- ① 译文（默认，有图时）：无厚重卡片套壳的纯净阅读面，宽屏左对齐并与上方切换栏对齐 -->
+                    <!-- ① 译文（默认，有图时）：通栏编辑式散文阅读面，内文限制舒适行宽(760px) -->
                     <ScrollViewer x:Name="ReadingScroll"
                                   Background="{DynamicResource SctBackgroundBrush}"
                                   HorizontalScrollBarVisibility="Disabled"
                                   VerticalScrollBarVisibility="Auto"
                                   IsVisible="False">
                         <StackPanel x:Name="ReadingHost"
-                                    Margin="16,10,20,20"
-                                    Spacing="4"
-                                    HorizontalAlignment="Left" />
+                                    Margin="0,12,0,24"
+                                    Spacing="8"
+                                    HorizontalAlignment="Stretch" />
                     </ScrollViewer>
 
-                    <!-- ② 对照：紧凑发丝线分隔的逐句双语清单，宽屏左对齐并与上方切换栏对齐 -->
+                    <!-- ② 对照：通栏发丝线分隔的序号 + 引用原文 + 译文核对清单 -->
                     <ScrollViewer x:Name="CompareScroll"
                                   Background="{DynamicResource SctBackgroundBrush}"
                                   HorizontalScrollBarVisibility="Disabled"
                                   VerticalScrollBarVisibility="Auto"
                                   IsVisible="False">
                         <StackPanel x:Name="CompareHost"
-                                    Margin="12,6,16,20"
+                                    Margin="0,2,0,24"
                                     Spacing="0"
-                                    HorizontalAlignment="Left" />
+                                    HorizontalAlignment="Stretch" />
                     </ScrollViewer>
 
                     <!-- ③ 编辑原文（纯文本翻译默认直入）：整段可编辑原文 + 整段只读译文 -->

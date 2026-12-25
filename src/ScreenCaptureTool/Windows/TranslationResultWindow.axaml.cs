@@ -408,7 +408,6 @@ public partial class TranslationResultWindow : Window
             if (!_skipAutoPreGenOnOpen)
                 StartPreGenerateTranslatedImageIfEligible();
         }
-        UpdateTextHostReadingWidth();
         UpdateStatusHint();
     }
 
@@ -561,18 +560,8 @@ public partial class TranslationResultWindow : Window
         _splitRatio = shouldTop ? 0.36 : 0.44;
         ApplyBodyGridOrientation();
         ApplySubPaneOrientations();
-        UpdateTextHostReadingWidth();
         if (_imgAutoFit)
             Dispatcher.UIThread.Post(() => FitImage(), DispatcherPriority.Render);
-    }
-
-    private void UpdateTextHostReadingWidth()
-    {
-        double availW = TextContentHost.Bounds.Width;
-        if (availW <= 40) return;
-        // 宽屏左对齐且收敛到舒适阅读行宽(960px)，与上方「译文|对照|编辑原文」严丝合缝对齐；窄窗铺满可用宽度
-        ReadingHost.Width = Math.Clamp(availW - 36, 200, 960);
-        CompareHost.Width = Math.Clamp(availW - 28, 200, 960);
     }
 
     private void ApplySubPaneOrientations()
@@ -850,7 +839,6 @@ public partial class TranslationResultWindow : Window
         }
 
         ApplySubPaneOrientations();
-        UpdateTextHostReadingWidth();
         UpdateLabels();
         UpdateCopyButtonText();
         UpdateVisibleTextView();
@@ -914,14 +902,20 @@ public partial class TranslationResultWindow : Window
 
     private Border BuildReadingBlock(int index, string src, string tgt, out SelectableTextBlock tgtTextBlock)
     {
-        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+        var grid = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("*,Auto"),
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+        };
         var tgtTb = new SelectableTextBlock
         {
             Text = string.IsNullOrEmpty(tgt) ? "…" : tgt,
-            FontSize = 14,
-            LineHeight = 23,
+            FontSize = 15.5,
+            LineHeight = 27,
             FontWeight = FontWeight.Normal,
             TextWrapping = TextWrapping.Wrap,
+            MaxWidth = 760,
+            HorizontalAlignment = HorizontalAlignment.Left,
             SelectionBrush = this.TryFindResource("SctBadgeBgBrush", out var sb) ? sb as IBrush : null,
         };
         tgtTb.Bind(SelectableTextBlock.ForegroundProperty, this.GetResourceObservable("SctTextPrimaryBrush"));
@@ -934,7 +928,7 @@ public partial class TranslationResultWindow : Window
             Classes = { "trGhost", "trBlockCopy" },
             Content = "复制",
             VerticalAlignment = VerticalAlignment.Top,
-            Margin = new Thickness(8, 0, 0, 0),
+            Margin = new Thickness(12, 2, 0, 0),
         };
         ToolTip.SetTip(copyBtn, "复制本段译文");
         copyBtn.Click += (_, _) =>
@@ -974,31 +968,62 @@ public partial class TranslationResultWindow : Window
 
     private Border BuildCompareRow(int idx, AlignedLine line, bool isLast, out SelectableTextBlock tgtTextBlock)
     {
-        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
-        var stack = new StackPanel { Spacing = 3 };
+        var grid = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("28,*,Auto"),
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+        };
+
+        var idxTb = new TextBlock
+        {
+            Text = $"{idx + 1:D2}",
+            FontSize = 11,
+            FontWeight = FontWeight.Medium,
+            Margin = new Thickness(0, 3, 8, 0),
+            VerticalAlignment = VerticalAlignment.Top,
+        };
+        idxTb.Bind(TextBlock.ForegroundProperty, this.GetResourceObservable("SctTextTertiaryBrush"));
+        Grid.SetColumn(idxTb, 0);
+        grid.Children.Add(idxTb);
+
+        var stack = new StackPanel
+        {
+            Spacing = 6,
+            MaxWidth = 760,
+            HorizontalAlignment = HorizontalAlignment.Left,
+        };
 
         var srcTb = new SelectableTextBlock
         {
             Text = line.Source,
             FontSize = 12,
-            LineHeight = 17,
+            LineHeight = 18,
+            FontWeight = FontWeight.Normal,
             TextWrapping = TextWrapping.Wrap,
             SelectionBrush = this.TryFindResource("SctBadgeBgBrush", out var sb1) ? sb1 as IBrush : null,
         };
         srcTb.Bind(SelectableTextBlock.ForegroundProperty, this.GetResourceObservable("SctTextMutedBrush"));
+        var srcQuoteBorder = new Border
+        {
+            BorderThickness = new Thickness(2, 0, 0, 0),
+            Padding = new Thickness(8, 1, 0, 1),
+            Child = srcTb,
+        };
+        srcQuoteBorder.Bind(Border.BorderBrushProperty, this.GetResourceObservable("SctBorderBrush"));
+
         var tgtTb = new SelectableTextBlock
         {
             Text = string.IsNullOrEmpty(line.Target) ? "…" : line.Target,
-            FontSize = 13.5,
-            LineHeight = 21,
-            FontWeight = FontWeight.Normal,
+            FontSize = 15,
+            LineHeight = 24,
+            FontWeight = FontWeight.Medium,
             TextWrapping = TextWrapping.Wrap,
             SelectionBrush = this.TryFindResource("SctBadgeBgBrush", out var sb2) ? sb2 as IBrush : null,
         };
         tgtTb.Bind(SelectableTextBlock.ForegroundProperty, this.GetResourceObservable("SctTextPrimaryBrush"));
-        stack.Children.Add(srcTb);
+        stack.Children.Add(srcQuoteBorder);
         stack.Children.Add(tgtTb);
-        Grid.SetColumn(stack, 0);
+        Grid.SetColumn(stack, 1);
         grid.Children.Add(stack);
         tgtTextBlock = tgtTb;
 
@@ -1007,7 +1032,7 @@ public partial class TranslationResultWindow : Window
             Classes = { "trGhost", "trBlockCopy" },
             Content = "复制",
             VerticalAlignment = VerticalAlignment.Top,
-            Margin = new Thickness(8, 0, 0, 0),
+            Margin = new Thickness(12, 0, 0, 0),
         };
         ToolTip.SetTip(copyBtn, "复制此条译文");
         copyBtn.Click += (_, _) =>
@@ -1015,7 +1040,7 @@ public partial class TranslationResultWindow : Window
             string? liveTgt = idx < _compareTargetBlocks.Count ? _compareTargetBlocks[idx].Text : line.Target;
             CopyWithStatus(liveTgt, "已复制该条译文");
         };
-        Grid.SetColumn(copyBtn, 1);
+        Grid.SetColumn(copyBtn, 2);
         grid.Children.Add(copyBtn);
 
         var row = new Border
@@ -1458,7 +1483,6 @@ public partial class TranslationResultWindow : Window
     private void OnTextContentHostSizeChanged(object? sender, SizeChangedEventArgs e)
     {
         ApplySubPaneOrientations();
-        UpdateTextHostReadingWidth();
     }
 
     private void UpdateVisibleTextView()
