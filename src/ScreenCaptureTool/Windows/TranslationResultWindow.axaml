@@ -72,7 +72,7 @@
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="CornerRadius" Value="{DynamicResource SctRadiusControl}" />
             <Setter Property="BoxShadow" Value="{DynamicResource SctWorkspaceCardShadow}" />
-            <Setter Property="Padding" Value="10,7" />
+            <Setter Property="Padding" Value="11,8" />
             <Setter Property="Cursor" Value="Hand" />
         </Style>
         <Style Selector="Border.trCard:pointerover, Border.trCard.linked">
@@ -441,7 +441,7 @@
                                   HorizontalScrollBarVisibility="Disabled"
                                   VerticalScrollBarVisibility="Auto"
                                   IsVisible="False">
-                        <UniformGrid x:Name="BilingualGrid" Columns="1" Margin="12,12,14,14" MaxWidth="920" VerticalAlignment="Top" />
+                        <StackPanel x:Name="BilingualRowsHost" Spacing="6" Margin="12,10,14,14" MaxWidth="920" VerticalAlignment="Top" />
                     </ScrollViewer>
 
                     <!-- ② 分行 + 双语 关：短/中词条「左原文 | 右译文」，长句「上原文 / 下译文」，同步滚动 + 图文联动 -->

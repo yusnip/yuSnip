@@ -848,30 +848,33 @@ public partial class TranslationResultWindow : Window
         _sepTargetBlocks.Clear();
         _mergedParaCards.Clear();
         _mergedParaTargetBlocks.Clear();
-        BilingualGrid.Children.Clear();
+        ClearBilingualRowsHost();
+        _bilingualCols = 0;
         SepSrcList.Children.Clear();
         SepTgtList.Children.Clear();
         MergedBilingualHost.Children.Clear();
 
-        // ① 分行/逐句 + 双语 开（严格上原文 / 下译文）
+        // ① 分行/逐句 + 双语 开（严格上原文 / 下译文，按内容自适应高度，消除短卡片底部白洞）
         for (int i = 0; i < _alignedLines.Count; i++)
         {
             int idx = i;
             var line = _alignedLines[i];
 
-            var stack = new StackPanel { Spacing = 2 };
+            var stack = new StackPanel { Spacing = 3 };
             var srcTb = new TextBlock
             {
                 Text = line.Source,
                 FontSize = 11.5,
+                LineHeight = 16,
                 TextWrapping = TextWrapping.Wrap,
             };
             srcTb.Bind(TextBlock.ForegroundProperty, this.GetResourceObservable("SctTextMutedBrush"));
             var tgtTb = new TextBlock
             {
                 Text = string.IsNullOrEmpty(line.Target) ? "…" : line.Target,
-                FontSize = 13,
-                FontWeight = FontWeight.SemiBold,
+                FontSize = 13.5,
+                LineHeight = 20,
+                FontWeight = FontWeight.Normal,
                 TextWrapping = TextWrapping.Wrap,
             };
             tgtTb.Bind(TextBlock.ForegroundProperty, this.GetResourceObservable("SctTextPrimaryBrush"));
@@ -881,14 +884,14 @@ public partial class TranslationResultWindow : Window
             var card = new Border
             {
                 Classes = { "trCard" },
-                Margin = new Thickness(0, 0, 6, 6),
+                Margin = new Thickness(0),
+                VerticalAlignment = VerticalAlignment.Top,
                 Child = stack,
                 ContextMenu = BuildLineContextMenu(line),
             };
             WireLinkedItemEvents(card, idx, line);
             _biCards.Add(card);
             _biTargetBlocks.Add(tgtTb);
-            BilingualGrid.Children.Add(card);
         }
 
         // ② 分行/逐句 + 双语 关（左原文 | 右译文，或长句上/下）
@@ -918,7 +921,7 @@ public partial class TranslationResultWindow : Window
             MergedBilingualHost.Children.Add(pCard);
         }
 
-        UpdateBilingualColumns();
+        UpdateBilingualColumns(forceRelayout: true);
         ApplySubPaneOrientations();
         UpdateLabels();
         UpdateVisibleTextView();
@@ -1475,28 +1478,81 @@ public partial class TranslationResultWindow : Window
         }
     }
 
-    private void UpdateBilingualColumns()
+    private int _bilingualCols;
+
+    private void ClearBilingualRowsHost()
+    {
+        for (int i = 0; i < BilingualRowsHost.Children.Count; i++)
+        {
+            if (BilingualRowsHost.Children[i] is Grid rowGrid)
+                rowGrid.Children.Clear();
+        }
+        BilingualRowsHost.Children.Clear();
+    }
+
+    private void UpdateBilingualColumns(bool forceRelayout = false)
     {
         int cols = 1;
-        if (_alignedLines.Count > 0 && ComputeAverageSourceLength() < 20)
+        if (_alignedLines.Count > 0)
         {
-            double availW = TextContentHost.Bounds.Width > 0 ? TextContentHost.Bounds.Width - 24 : 480;
-            cols = Math.Clamp((int)(availW / 185.0), 1, 4);
-            BilingualGrid.MaxWidth = double.PositiveInfinity;
+            double avgLen = ComputeAverageSourceLength();
+            int maxLen = _alignedLines.Max(l => l.Source.Length);
+            // 仅当全部条目都较短时才启用多列，避免长短混排海报把长段落挤进窄列
+            if (avgLen < 20 && maxLen < 36)
+            {
+                double availW = TextContentHost.Bounds.Width > 0 ? TextContentHost.Bounds.Width - 26 : 480;
+                cols = Math.Clamp((int)(availW / 200.0), 1, 4);
+            }
         }
-        else
+        BilingualRowsHost.MaxWidth = cols > 1 ? double.PositiveInfinity : 920;
+
+        if (!forceRelayout && cols == _bilingualCols)
+            return;
+
+        _bilingualCols = cols;
+        ClearBilingualRowsHost();
+
+        if (_biCards.Count == 0)
+            return;
+
+        if (cols == 1)
         {
-            BilingualGrid.MaxWidth = 920;
+            for (int i = 0; i < _biCards.Count; i++)
+            {
+                var card = _biCards[i];
+                card.Margin = new Thickness(0);
+                card.VerticalAlignment = VerticalAlignment.Top;
+                BilingualRowsHost.Children.Add(card);
+            }
+            return;
         }
-        BilingualGrid.Columns = cols;
-        var cardMargin = cols == 1 ? new Thickness(0, 0, 0, 7) : new Thickness(0, 0, 6, 6);
-        for (int i = 0; i < _biCards.Count; i++)
-            _biCards[i].Margin = cardMargin;
+
+        for (int i = 0; i < _biCards.Count; i += cols)
+        {
+            var colDefs = new ColumnDefinitions();
+            for (int c = 0; c < cols; c++)
+                colDefs.Add(new ColumnDefinition(1, GridUnitType.Star));
+            var rowGrid = new Grid
+            {
+                ColumnDefinitions = colDefs,
+                VerticalAlignment = VerticalAlignment.Top,
+            };
+            int rowCount = Math.Min(cols, _biCards.Count - i);
+            for (int c = 0; c < rowCount; c++)
+            {
+                var card = _biCards[i + c];
+                card.Margin = c < cols - 1 ? new Thickness(0, 0, 6, 0) : new Thickness(0);
+                card.VerticalAlignment = VerticalAlignment.Stretch;
+                Grid.SetColumn(card, c);
+                rowGrid.Children.Add(card);
+            }
+            BilingualRowsHost.Children.Add(rowGrid);
+        }
     }
 
     private void OnTextContentHostSizeChanged(object? sender, SizeChangedEventArgs e)
     {
-        UpdateBilingualColumns();
+        UpdateBilingualColumns(forceRelayout: true);
         ApplySubPaneOrientations();
     }
 
