@@ -2907,55 +2907,56 @@
 
                                         <controls:ContinuousBorder Classes="softDivider" />
 
-                                        <Grid ColumnDefinitions="*,24,*" RowDefinitions="Auto,12,Auto">
-                                            <Grid Grid.Row="0" Grid.Column="0" ColumnDefinitions="*,Auto">
-                                                <TextBlock Grid.Column="0" Text="OCR 识别引擎" VerticalAlignment="Center" Margin="0,0,10,0"
-                                                           FontSize="13" FontWeight="Medium" Foreground="{DynamicResource SctTextPrimaryBrush}" />
-                                                <ComboBox x:Name="CmbModelIdleOcr" Grid.Column="1" MinWidth="116" VerticalAlignment="Center"
+                                        <Grid ColumnDefinitions="*,12,*,12,*,12,*">
+                                            <StackPanel Grid.Column="0" Spacing="6">
+                                                <TextBlock Text="OCR 识别引擎" FontSize="12" FontWeight="Medium"
+                                                           Foreground="{DynamicResource SctTextSecondaryBrush}"
+                                                           TextTrimming="CharacterEllipsis" />
+                                                <ComboBox x:Name="CmbModelIdleOcr" HorizontalAlignment="Stretch"
                                                           SelectionChanged="OnModelIdleOverrideSelectionChanged">
                                                     <ComboBoxItem Tag="Follow" Content="跟随全局" />
                                                     <ComboBoxItem Tag="Immediate" Content="用完即释" />
                                                     <ComboBoxItem Tag="Auto" Content="自动释放" />
                                                     <ComboBoxItem Tag="Resident" Content="常驻" />
                                                 </ComboBox>
-                                            </Grid>
-                                            <Grid Grid.Row="0" Grid.Column="2" ColumnDefinitions="*,Auto">
-                                                <TextBlock Grid.Column="0" Text="抠图模型" VerticalAlignment="Center" Margin="0,0,10,0"
-                                                           FontSize="13" FontWeight="Medium" Foreground="{DynamicResource SctTextPrimaryBrush}" />
-                                                <ComboBox x:Name="CmbModelIdleMatting" Grid.Column="1" MinWidth="116" VerticalAlignment="Center"
+                                            </StackPanel>
+                                            <StackPanel Grid.Column="2" Spacing="6">
+                                                <TextBlock Text="抠图模型" FontSize="12" FontWeight="Medium"
+                                                           Foreground="{DynamicResource SctTextSecondaryBrush}"
+                                                           TextTrimming="CharacterEllipsis" />
+                                                <ComboBox x:Name="CmbModelIdleMatting" HorizontalAlignment="Stretch"
                                                           SelectionChanged="OnModelIdleOverrideSelectionChanged">
                                                     <ComboBoxItem Tag="Follow" Content="跟随全局" />
                                                     <ComboBoxItem Tag="Immediate" Content="用完即释" />
                                                     <ComboBoxItem Tag="Auto" Content="自动释放" />
                                                     <ComboBoxItem Tag="Resident" Content="常驻" />
                                                 </ComboBox>
-                                            </Grid>
-                                            <Grid Grid.Row="2" Grid.Column="0" ColumnDefinitions="*,Auto">
-                                                <TextBlock Grid.Column="0" Text="消除与背景修复" VerticalAlignment="Center" Margin="0,0,10,0"
-                                                           FontSize="13" FontWeight="Medium" Foreground="{DynamicResource SctTextPrimaryBrush}" />
-                                                <ComboBox x:Name="CmbModelIdleInpaint" Grid.Column="1" MinWidth="116" VerticalAlignment="Center"
+                                            </StackPanel>
+                                            <StackPanel Grid.Column="4" Spacing="6">
+                                                <TextBlock Text="消除与背景修复" FontSize="12" FontWeight="Medium"
+                                                           Foreground="{DynamicResource SctTextSecondaryBrush}"
+                                                           TextTrimming="CharacterEllipsis" />
+                                                <ComboBox x:Name="CmbModelIdleInpaint" HorizontalAlignment="Stretch"
                                                           SelectionChanged="OnModelIdleOverrideSelectionChanged">
                                                     <ComboBoxItem Tag="Follow" Content="跟随全局" />
                                                     <ComboBoxItem Tag="Immediate" Content="用完即释" />
                                                     <ComboBoxItem Tag="Auto" Content="自动释放" />
                                                     <ComboBoxItem Tag="Resident" Content="常驻" />
                                                 </ComboBox>
-                                            </Grid>
-                                            <Grid Grid.Row="2" Grid.Column="2" ColumnDefinitions="*,Auto">
-                                                <TextBlock Grid.Column="0" Text="本地翻译模型" VerticalAlignment="Center" Margin="0,0,10,0"
-                                                           FontSize="13" FontWeight="Medium" Foreground="{DynamicResource SctTextPrimaryBrush}" />
-                                                <ComboBox x:Name="CmbModelIdleLocalMt" Grid.Column="1" MinWidth="116" VerticalAlignment="Center"
+                                            </StackPanel>
+                                            <StackPanel Grid.Column="6" Spacing="6">
+                                                <TextBlock Text="本地翻译模型" FontSize="12" FontWeight="Medium"
+                                                           Foreground="{DynamicResource SctTextSecondaryBrush}"
+                                                           TextTrimming="CharacterEllipsis" />
+                                                <ComboBox x:Name="CmbModelIdleLocalMt" HorizontalAlignment="Stretch"
                                                           SelectionChanged="OnModelIdleOverrideSelectionChanged">
                                                     <ComboBoxItem Tag="Follow" Content="跟随全局" />
                                                     <ComboBoxItem Tag="Immediate" Content="用完即释" />
                                                     <ComboBoxItem Tag="Auto" Content="自动释放" />
                                                     <ComboBoxItem Tag="Resident" Content="常驻" />
                                                 </ComboBox>
-                                            </Grid>
+                                            </StackPanel>
                                         </Grid>
-
-                                        <TextBlock Text="注：在线翻译不占本地模型内存；本地翻译模型（轻量包 / 高精包）共用同一项策略。"
-                                                   Classes="fieldHint" TextWrapping="Wrap" Margin="0,2,0,0" />
                                     </StackPanel>
                                 </controls:ContinuousBorder>
 
