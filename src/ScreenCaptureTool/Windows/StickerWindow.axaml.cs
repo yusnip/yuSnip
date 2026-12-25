@@ -9097,6 +9097,7 @@ private void OnTranslateClick(object? sender, RoutedEventArgs e)
             if (!ReferenceEquals(StickerImage.Source, _progressivePreviewBitmap))
                 StickerImage.Source = _progressivePreviewBitmap;
             StickerImage.InvalidateVisual();
+            RefreshProgressivePinSurface();
 
             if (frame.TranslatedBlockCount > 0 && frame.TranslatedBlockCount < frame.TotalBlockCount)
                 ShowTranslatingOverlay($"翻译中 {frame.TranslatedBlockCount}/{frame.TotalBlockCount}…");
@@ -9821,12 +9822,14 @@ private void OnTranslateClick(object? sender, RoutedEventArgs e)
         if (_isTextSelectable) return;
         // 已有缓存（含"无文本"的空结果）或非图片贴图，直接跳过
         if (_wordRegions != null) return;
+        // 正在进行图片翻译时跳过预热，避免与翻译流水线的 OCR 重复执行并争用锁
+        if (IsTranslateInFlight) return;
 
         Dispatcher.UIThread.Post(async () =>
         {
             try
             {
-                if (_isClosed || _bitmap == null) return;
+                if (_isClosed || _bitmap == null || IsTranslateInFlight) return;
                 if (StickerImage == null || !StickerImage.IsVisible) return;
 
                 int version = _wordContentVersion;

@@ -31,7 +31,7 @@ public sealed class LocalMtProWorker : IDisposable
     private const string Sentinel = "<<<END>>>";
     private const int ParallelSlots = 4;
 
-    private static readonly HttpClient LocalHttp = new() { Timeout = TimeSpan.FromSeconds(90) };
+    private static readonly HttpClient LocalHttp = new() { Timeout = TimeSpan.FromSeconds(130) };
 
     private readonly object _stateLock = new();
     private readonly SemaphoreSlim _startGate = new(1, 1);
@@ -101,12 +101,19 @@ public sealed class LocalMtProWorker : IDisposable
     }
 
     /// <summary>立即停止独立子进程并归还全部内存（卸载组件、空闲超时或退出时调用）。</summary>
-    public void Stop()
+    public void Stop() => StopCore(onlyIfPort: null, timeoutReset: false);
+
+    /// <summary>仅当当前子进程仍绑定指定端口时安全重置，避免误杀已重新拉起的新实例。</summary>
+    private void StopIfPortMatches(int port) => StopCore(onlyIfPort: port, timeoutReset: true);
+
+    private void StopCore(int? onlyIfPort, bool timeoutReset)
     {
         Process? procToKill;
         IntPtr jobToClose;
         lock (_stateLock)
         {
+            if (onlyIfPort.HasValue && (_port != onlyIfPort.Value || _process == null))
+                return;
             _idleTimer?.Dispose();
             _idleTimer = null;
             procToKill = _process;
@@ -126,7 +133,10 @@ public sealed class LocalMtProWorker : IDisposable
                     procToKill.Kill(entireProcessTree: true);
                     procToKill.WaitForExit(3000);
                 }
-                AppLogger.Info("[本地翻译·混元] 独立子进程已退出，内存已释放");
+                if (timeoutReset)
+                    AppLogger.Warn($"[本地翻译·混元] 子进程(端口={onlyIfPort})超时停滞，已自动重置");
+                else
+                    AppLogger.Info("[本地翻译·混元] 独立子进程已退出，内存已释放");
             }
             catch { }
             finally
@@ -161,7 +171,7 @@ public sealed class LocalMtProWorker : IDisposable
         {
             int port = await EnsureStartedAsync(ct).ConfigureAwait(false);
             string tgtName = MapLangNameZh(targetLang);
-            var (ok, content, err) = await TranslateSingleLineAsync(port, text, tgtName, targetLang, ct).ConfigureAwait(false);
+            var (ok, content, err) = await TranslateSingleLineAsync(port, text, tgtName, targetLang, ct, isLongArticle: true).ConfigureAwait(false);
             if (!ok) return TextTranslationResult.Fail("LOCAL_MT_ERROR", err ?? "本地高精模型推理失败");
             return TextTranslationResult.Ok(content.Trim(), sourceLang);
         }
@@ -195,83 +205,28 @@ public sealed class LocalMtProWorker : IDisposable
             string prompt = $"将以下文本准确翻译为{tgtName}，注意只需要输出翻译后的结果，不要额外解释：\n\n{text}";
             int maxTokens = Math.Clamp((int)(text.Length * 1.8) + 64, 128, 2048);
 
-            byte[] body;
-            using (var ms = new MemoryStream())
+            var (ok, content, err, timedOut) = await SendChatStreamAsync(
+                port,
+                prompt,
+                maxTokens,
+                stop: null,
+                sourceLength: text.Length,
+                totalTimeout: TimeSpan.FromSeconds(120),
+                firstTokenTimeout: TimeSpan.FromSeconds(25),
+                interTokenTimeout: TimeSpan.FromSeconds(20),
+                enforceRepetitionGuard: false,
+                onDelta: onDelta,
+                ct: ct).ConfigureAwait(false);
+
+            if (timedOut)
             {
-                using (var w = new Utf8JsonWriter(ms))
-                {
-                    w.WriteStartObject();
-                    w.WriteStartArray("messages");
-                    w.WriteStartObject();
-                    w.WriteString("role", "user");
-                    w.WriteString("content", prompt);
-                    w.WriteEndObject();
-                    w.WriteEndArray();
-                    w.WriteNumber("temperature", 0.0);
-                    w.WriteNumber("max_tokens", maxTokens);
-                    w.WriteNumber("repeat_penalty", 1.05);
-                    w.WriteBoolean("cache_prompt", true);
-                    w.WriteBoolean("stream", true);
-                    w.WriteEndObject();
-                }
-                body = ms.ToArray();
+                StopIfPortMatches(port);
+                return TextTranslationResult.Fail("LOCAL_MT_ERROR", "本地高精模型推理超时，已自动重置引擎");
             }
+            if (!ok)
+                return TextTranslationResult.Fail("LOCAL_MT_ERROR", err ?? "本地高精模型推理失败");
 
-            const int maxAttempts = 12;
-            for (int attempt = 1; attempt <= maxAttempts; attempt++)
-            {
-                using var req = new HttpRequestMessage(HttpMethod.Post, $"http://127.0.0.1:{port}/v1/chat/completions")
-                {
-                    Content = new ByteArrayContent(body),
-                };
-                req.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/json");
-
-                using var resp = await LocalHttp.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
-                if (resp.StatusCode == HttpStatusCode.ServiceUnavailable && attempt < maxAttempts)
-                {
-                    if (attempt == 1)
-                        AppLogger.Warn($"[本地翻译·混元] SSE 收到 HTTP 503，等待子进程就绪后重试 端口={port}");
-                    await Task.Delay(Math.Min(150 * attempt, 500), ct).ConfigureAwait(false);
-                    continue;
-                }
-                if (!resp.IsSuccessStatusCode)
-                    return TextTranslationResult.Fail("LOCAL_MT_ERROR", $"HTTP {(int)resp.StatusCode}");
-
-                var sb = new StringBuilder();
-                using var stream = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
-                using var reader = new StreamReader(stream, Encoding.UTF8);
-                while (true)
-                {
-                    ct.ThrowIfCancellationRequested();
-                    string? line = await reader.ReadLineAsync(ct).ConfigureAwait(false);
-                    if (line == null) break;
-                    if (!line.StartsWith("data:", StringComparison.Ordinal)) continue;
-                    string payload = line.AsSpan(5).Trim().ToString();
-                    if (payload.Length == 0 || string.Equals(payload, "[DONE]", StringComparison.Ordinal)) break;
-
-                    try
-                    {
-                        using var doc = JsonDocument.Parse(payload);
-                        if (!doc.RootElement.TryGetProperty("choices", out var choices) || choices.GetArrayLength() == 0)
-                            continue;
-                        var first = choices[0];
-                        if (first.TryGetProperty("delta", out var delta) && delta.TryGetProperty("content", out var cElem))
-                        {
-                            string? piece = cElem.GetString();
-                            if (!string.IsNullOrEmpty(piece))
-                            {
-                                sb.Append(piece);
-                                onDelta(piece);
-                            }
-                        }
-                    }
-                    catch { }
-                }
-
-                return TextTranslationResult.Ok(sb.ToString().Trim(), sourceLang);
-            }
-
-            return TextTranslationResult.Fail("LOCAL_MT_ERROR", "HTTP 503");
+            return TextTranslationResult.Ok(content.Trim(), sourceLang);
         }
         catch (OperationCanceledException) { throw; }
         catch (Exception ex)
@@ -303,13 +258,7 @@ public sealed class LocalMtProWorker : IDisposable
 
             if (segments.Count < 8 && !segments.Any(s => s.Length > 45))
             {
-                var single = await TranslateChunkWithFallbackAsync(port, segments, tgtName, targetLang, ct).ConfigureAwait(false);
-                if (single.Success && onUnitCompleted != null)
-                {
-                    for (int k = 0; k < single.Translations.Count; k++)
-                        onUnitCompleted(k, single.Translations[k]);
-                }
-                return single;
+                return await TranslateChunkWithFallbackAsync(port, segments, tgtName, targetLang, ct, onLineReady: onUnitCompleted).ConfigureAwait(false);
             }
 
             // 智能长短混合分流：
@@ -351,14 +300,21 @@ public sealed class LocalMtProWorker : IDisposable
                 {
                     var items = new string[idxs.Length];
                     for (int j = 0; j < idxs.Length; j++) items[j] = segments[idxs[j]];
-                    var r = await TranslateChunkWithFallbackAsync(port, items, tgtName, targetLang, ct).ConfigureAwait(false);
+                    var r = await TranslateChunkWithFallbackAsync(
+                        port,
+                        items,
+                        tgtName,
+                        targetLang,
+                        ct,
+                        onLineReady: (localIdx, trans) =>
+                        {
+                            merged[idxs[localIdx]] = trans;
+                            onUnitCompleted?.Invoke(idxs[localIdx], trans);
+                        }).ConfigureAwait(false);
                     if (r.Success)
                     {
                         for (int k = 0; k < r.Translations.Count && k < idxs.Length; k++)
-                        {
                             merged[idxs[k]] = r.Translations[k];
-                            onUnitCompleted?.Invoke(idxs[k], r.Translations[k]);
-                        }
                     }
                     return r;
                 }
@@ -387,15 +343,30 @@ public sealed class LocalMtProWorker : IDisposable
         }
     }
 
-    private static async Task<(bool Ok, string Content, string? Error)> TranslateSingleLineAsync(
-        int port, string text, string tgtName, string targetLang, CancellationToken ct)
+    private async Task<(bool Ok, string Content, string? Error)> TranslateSingleLineAsync(
+        int port, string text, string tgtName, string targetLang, CancellationToken ct, bool isLongArticle = false)
     {
         if (string.IsNullOrWhiteSpace(text))
             return (true, string.Empty, null);
 
         string prompt = $"将以下文本准确翻译为{tgtName}，注意只需要输出翻译后的结果，不要额外解释：\n\n{text}";
-        int maxTok = Math.Clamp((int)(text.Length * 1.8) + 64, 128, 2048);
-        var (ok, content, err) = await SendChatAsync(port, prompt, maxTok, stop: null, ct).ConfigureAwait(false);
+        int maxTok = isLongArticle
+            ? Math.Clamp((int)(text.Length * 1.8) + 64, 128, 2048)
+            : Math.Clamp((int)(text.Length * 1.4) + 32, 48, 512);
+        TimeSpan totalTimeout = isLongArticle ? TimeSpan.FromSeconds(90) : TimeSpan.FromSeconds(25);
+        TimeSpan firstTokenTimeout = isLongArticle ? TimeSpan.FromSeconds(25) : TimeSpan.FromSeconds(18);
+        TimeSpan interTokenTimeout = isLongArticle ? TimeSpan.FromSeconds(15) : TimeSpan.FromSeconds(10);
+        bool enforceGuard = !isLongArticle;
+
+        var (ok, content, err, timedOut) = await SendChatStreamAsync(
+            port, prompt, maxTok, stop: null, text.Length,
+            totalTimeout, firstTokenTimeout, interTokenTimeout,
+            enforceGuard, onDelta: null, ct).ConfigureAwait(false);
+        if (timedOut)
+        {
+            StopIfPortMatches(port);
+            return (false, string.Empty, "本地高精模型推理超时，已自动重置引擎");
+        }
         if (!ok) return (false, string.Empty, err);
 
         string clean = content.Replace("\r", "").Trim();
@@ -403,7 +374,15 @@ public sealed class LocalMtProWorker : IDisposable
         {
             string retryPrompt =
                 $"以下文本来自图片OCR识别（可能存在少量拼写残缺或漏字），请根据上下文推断语义并准确翻译为{tgtName}，只输出译文，不要解释：\n\n{text}";
-            var (rOk, rContent, _) = await SendChatAsync(port, retryPrompt, maxTok, stop: null, ct).ConfigureAwait(false);
+            var (rOk, rContent, _, rTimedOut) = await SendChatStreamAsync(
+                port, retryPrompt, maxTok, stop: null, text.Length,
+                totalTimeout, firstTokenTimeout, interTokenTimeout,
+                enforceGuard, onDelta: null, ct).ConfigureAwait(false);
+            if (rTimedOut)
+            {
+                StopIfPortMatches(port);
+                return (true, string.IsNullOrEmpty(clean) ? text : clean, null);
+            }
             if (rOk)
             {
                 string retryClean = rContent.Replace("\r", "").Trim();
@@ -418,7 +397,8 @@ public sealed class LocalMtProWorker : IDisposable
     }
 
     private async Task<TextSegmentsTranslationResult> TranslateChunkWithFallbackAsync(
-        int port, IReadOnlyList<string> chunk, string tgtName, string targetLang, CancellationToken ct)
+        int port, IReadOnlyList<string> chunk, string tgtName, string targetLang, CancellationToken ct,
+        Action<int, string>? onLineReady = null)
     {
         ct.ThrowIfCancellationRequested();
         if (chunk.Count == 0)
@@ -428,6 +408,7 @@ public sealed class LocalMtProWorker : IDisposable
         {
             var (ok, clean, err) = await TranslateSingleLineAsync(port, chunk[0], tgtName, targetLang, ct).ConfigureAwait(false);
             if (!ok) return TextSegmentsTranslationResult.Fail("LOCAL_MT_ERROR", err ?? "本地推理失败");
+            onLineReady?.Invoke(0, clean);
             return new() { Success = true, Translations = new[] { clean } };
         }
 
@@ -440,9 +421,10 @@ public sealed class LocalMtProWorker : IDisposable
             for (int i = 0; i < half; i++) leftPart.Add(chunk[i]);
             for (int i = half; i < chunk.Count; i++) rightPart.Add(chunk[i]);
 
-            var lp = await TranslateChunkWithFallbackAsync(port, leftPart, tgtName, targetLang, ct).ConfigureAwait(false);
+            var lp = await TranslateChunkWithFallbackAsync(port, leftPart, tgtName, targetLang, ct, onLineReady).ConfigureAwait(false);
             if (!lp.Success) return lp;
-            var rp = await TranslateChunkWithFallbackAsync(port, rightPart, tgtName, targetLang, ct).ConfigureAwait(false);
+            var rp = await TranslateChunkWithFallbackAsync(port, rightPart, tgtName, targetLang, ct,
+                onLineReady == null ? null : (idx, val) => onLineReady(half + idx, val)).ConfigureAwait(false);
             if (!rp.Success) return rp;
 
             var joinedMerged = new List<string>(chunk.Count);
@@ -455,9 +437,49 @@ public sealed class LocalMtProWorker : IDisposable
             $"请将以下每行文本逐行准确翻译为{tgtName}，严格保持相同行数（共 {chunk.Count} 行），" +
             $"每行只输出译文，译文结束后另起一行输出 {Sentinel}，不要额外解释：\n\n" +
             joined + $"\n{Sentinel}";
-        int estMaxTokens = Math.Clamp((int)(joined.Length * 1.4) + chunk.Count * 8 + 48, 160, 768);
+        int estMaxTokens = Math.Clamp((int)(joined.Length * 1.35) + chunk.Count * 6 + 32, 96, 512);
 
-        var (bOk, bContent, bErr) = await SendChatAsync(port, batchPrompt, estMaxTokens, new[] { Sentinel }, ct).ConfigureAwait(false);
+        var lineBuf = new StringBuilder();
+        int emittedCount = 0;
+        var emitted = new string?[chunk.Count];
+        Action<string>? streamDelta = onLineReady == null
+            ? null
+            : piece =>
+            {
+                for (int k = 0; k < piece.Length; k++)
+                {
+                    char c = piece[k];
+                    if (c == '\r') continue;
+                    if (c != '\n')
+                    {
+                        lineBuf.Append(c);
+                        continue;
+                    }
+                    string trimmedLine = lineBuf.ToString().Trim();
+                    lineBuf.Clear();
+                    if (trimmedLine.Length == 0 || string.Equals(trimmedLine, Sentinel, StringComparison.Ordinal))
+                        continue;
+                    if (emittedCount < chunk.Count)
+                    {
+                        if (!IsLikelyUntranslatedEcho(chunk[emittedCount], trimmedLine, targetLang))
+                        {
+                            emitted[emittedCount] = trimmedLine;
+                            onLineReady(emittedCount, trimmedLine);
+                        }
+                        emittedCount++;
+                    }
+                }
+            };
+
+        var (bOk, bContent, bErr, bTimedOut) = await SendChatStreamAsync(
+            port, batchPrompt, estMaxTokens, new[] { Sentinel }, joined.Length,
+            TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(18), TimeSpan.FromSeconds(10),
+            enforceRepetitionGuard: true, onDelta: streamDelta, ct: ct).ConfigureAwait(false);
+        if (bTimedOut)
+        {
+            StopIfPortMatches(port);
+            return TextSegmentsTranslationResult.Fail("LOCAL_MT_ERROR", "本地高精模型推理超时，已自动重置引擎");
+        }
         if (!bOk) return TextSegmentsTranslationResult.Fail("LOCAL_MT_ERROR", bErr ?? "本地批量推理失败");
 
         var lines = bContent.Replace("\r", "").Split('\n')
@@ -490,6 +512,15 @@ public sealed class LocalMtProWorker : IDisposable
                 }
             }
 
+            if (onLineReady != null)
+            {
+                for (int i = 0; i < lines.Count; i++)
+                {
+                    if (!string.Equals(emitted[i], lines[i], StringComparison.Ordinal))
+                        onLineReady(i, lines[i]);
+                }
+            }
+
             return new() { Success = true, Translations = lines };
         }
 
@@ -500,9 +531,10 @@ public sealed class LocalMtProWorker : IDisposable
         for (int i = 0; i < mid; i++) left.Add(chunk[i]);
         for (int i = mid; i < chunk.Count; i++) right.Add(chunk[i]);
 
-        var lr = await TranslateChunkWithFallbackAsync(port, left, tgtName, targetLang, ct).ConfigureAwait(false);
+        var lr = await TranslateChunkWithFallbackAsync(port, left, tgtName, targetLang, ct, onLineReady).ConfigureAwait(false);
         if (!lr.Success) return lr;
-        var rr = await TranslateChunkWithFallbackAsync(port, right, tgtName, targetLang, ct).ConfigureAwait(false);
+        var rr = await TranslateChunkWithFallbackAsync(port, right, tgtName, targetLang, ct,
+            onLineReady == null ? null : (idx, val) => onLineReady(mid + idx, val)).ConfigureAwait(false);
         if (!rr.Success) return rr;
 
         var merged = new List<string>(chunk.Count);
@@ -727,6 +759,19 @@ public sealed class LocalMtProWorker : IDisposable
 
             var sw = Stopwatch.StartNew();
             var proc = Process.Start(psi) ?? throw new InvalidOperationException("无法启动本地翻译引擎进程");
+            var errLock = new object();
+            var errTail = new Queue<string>(24);
+            proc.ErrorDataReceived += (_, e) =>
+            {
+                if (e.Data == null) return;
+                lock (errLock)
+                {
+                    if (errTail.Count >= 24) errTail.Dequeue();
+                    errTail.Enqueue(e.Data);
+                }
+            };
+            // 必须异步持续抽干 stderr：否则常驻模式下 Windows ~4KB 匿名管道会被请求日志写满导致 llama-server 永久死锁。
+            proc.BeginErrorReadLine();
             IntPtr job = AttachKillOnCloseJob(proc);
 
             lock (_stateLock)
@@ -745,11 +790,11 @@ public sealed class LocalMtProWorker : IDisposable
                 ct.ThrowIfCancellationRequested();
                 if (proc.HasExited)
                 {
-                    string errTail = "";
-                    try { errTail = proc.StandardError.ReadToEnd(); } catch { }
-                    if (errTail.Length > 300) errTail = errTail[^300..];
+                    string errText;
+                    lock (errLock) errText = string.Join('\n', errTail);
+                    if (errText.Length > 300) errText = errText[^300..];
                     Stop();
-                    throw new InvalidOperationException($"本地翻译引擎启动失败：{errTail}");
+                    throw new InvalidOperationException($"本地翻译引擎启动失败：{errText}");
                 }
                 try
                 {
@@ -780,8 +825,18 @@ public sealed class LocalMtProWorker : IDisposable
         }
     }
 
-    private static async Task<(bool Ok, string Content, string? Error)> SendChatAsync(
-        int port, string prompt, int maxTokens, string[]? stop, CancellationToken ct)
+    private static async Task<(bool Ok, string Content, string? Error, bool TimedOut)> SendChatStreamAsync(
+        int port,
+        string prompt,
+        int maxTokens,
+        string[]? stop,
+        int sourceLength,
+        TimeSpan totalTimeout,
+        TimeSpan firstTokenTimeout,
+        TimeSpan interTokenTimeout,
+        bool enforceRepetitionGuard,
+        Action<string>? onDelta,
+        CancellationToken ct)
     {
         byte[] body;
         using (var ms = new MemoryStream())
@@ -797,8 +852,9 @@ public sealed class LocalMtProWorker : IDisposable
                 w.WriteEndArray();
                 w.WriteNumber("temperature", 0.0);
                 w.WriteNumber("max_tokens", maxTokens);
-                w.WriteNumber("repeat_penalty", 1.05);
+                w.WriteNumber("repeat_penalty", 1.15);
                 w.WriteBoolean("cache_prompt", true);
+                w.WriteBoolean("stream", true);
                 if (stop != null && stop.Length > 0)
                 {
                     w.WriteStartArray("stop");
@@ -810,6 +866,10 @@ public sealed class LocalMtProWorker : IDisposable
             body = ms.ToArray();
         }
 
+        int hardLengthCeiling = Math.Max(140, sourceLength * 4 + 64);
+        using var totalCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        totalCts.CancelAfter(totalTimeout);
+
         const int maxAttempts = 12;
         for (int attempt = 1; attempt <= maxAttempts; attempt++)
         {
@@ -819,27 +879,167 @@ public sealed class LocalMtProWorker : IDisposable
             };
             req.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/json");
 
-            using var resp = await LocalHttp.SendAsync(req, ct).ConfigureAwait(false);
-            string raw = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-            if (resp.StatusCode == HttpStatusCode.ServiceUnavailable && attempt < maxAttempts)
+            HttpResponseMessage resp;
+            try
             {
-                if (attempt == 1)
-                    AppLogger.Warn($"[本地翻译·混元] 收到 HTTP 503，等待子进程就绪后重试 端口={port}");
-                await Task.Delay(Math.Min(150 * attempt, 500), ct).ConfigureAwait(false);
-                continue;
+                using var headerCts = CancellationTokenSource.CreateLinkedTokenSource(totalCts.Token);
+                headerCts.CancelAfter(firstTokenTimeout);
+                resp = await LocalHttp.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, headerCts.Token).ConfigureAwait(false);
             }
-            if (!resp.IsSuccessStatusCode)
-                return (false, "", $"HTTP {(int)resp.StatusCode}");
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (OperationCanceledException)
+            {
+                return (false, string.Empty, "本地翻译推理超时", true);
+            }
 
-            using var doc = JsonDocument.Parse(raw);
-            if (!doc.RootElement.TryGetProperty("choices", out var choices) || choices.GetArrayLength() == 0)
-                return (false, "", "本地引擎未返回结果");
+            using (resp)
+            {
+                if (resp.StatusCode == HttpStatusCode.ServiceUnavailable && attempt < maxAttempts)
+                {
+                    if (attempt == 1)
+                        AppLogger.Warn($"[本地翻译·混元] 收到 HTTP 503，等待子进程就绪后重试 端口={port}");
+                    try
+                    {
+                        await Task.Delay(Math.Min(150 * attempt, 500), totalCts.Token).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                    {
+                        throw;
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        return (false, string.Empty, "本地翻译推理超时", true);
+                    }
+                    continue;
+                }
+                if (!resp.IsSuccessStatusCode)
+                    return (false, string.Empty, $"HTTP {(int)resp.StatusCode}", false);
 
-            string content = choices[0].GetProperty("message").GetProperty("content").GetString() ?? "";
-            return (true, content, null);
+                var sb = new StringBuilder();
+                bool gotFirstToken = false;
+                try
+                {
+                    using var stream = await resp.Content.ReadAsStreamAsync(totalCts.Token).ConfigureAwait(false);
+                    using var reader = new StreamReader(stream, Encoding.UTF8);
+                    while (true)
+                    {
+                        using var readCts = CancellationTokenSource.CreateLinkedTokenSource(totalCts.Token);
+                        readCts.CancelAfter(gotFirstToken ? interTokenTimeout : firstTokenTimeout);
+                        string? line = await reader.ReadLineAsync(readCts.Token).ConfigureAwait(false);
+                        if (line == null) break;
+                        if (!line.StartsWith("data:", StringComparison.Ordinal)) continue;
+                        string payload = line.AsSpan(5).Trim().ToString();
+                        if (payload.Length == 0 || string.Equals(payload, "[DONE]", StringComparison.Ordinal)) break;
+
+                        string? piece = null;
+                        try
+                        {
+                            using var doc = JsonDocument.Parse(payload);
+                            if (!doc.RootElement.TryGetProperty("choices", out var choices) || choices.GetArrayLength() == 0)
+                                continue;
+                            var first = choices[0];
+                            if (first.TryGetProperty("delta", out var delta) && delta.TryGetProperty("content", out var cElem))
+                                piece = cElem.GetString();
+                        }
+                        catch { }
+
+                        if (string.IsNullOrEmpty(piece)) continue;
+                        gotFirstToken = true;
+                        sb.Append(piece);
+                        onDelta?.Invoke(piece);
+
+                        if (stop != null && EndsWithStopToken(sb, stop, out int trimLen))
+                        {
+                            sb.Length -= trimLen;
+                            break;
+                        }
+
+                        if (enforceRepetitionGuard)
+                        {
+                            if (sb.Length > hardLengthCeiling)
+                            {
+                                AppLogger.Warn($"[本地翻译·混元] 触发输出长度熔断({sb.Length}>{hardLengthCeiling})，提前终止");
+                                break;
+                            }
+                            if (TryTrimDegenerateRepetition(sb))
+                            {
+                                AppLogger.Warn("[本地翻译·混元] 检出尾段复读循环，已自动截断");
+                                break;
+                            }
+                        }
+                    }
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (OperationCanceledException)
+                {
+                    return (false, sb.ToString(), "本地翻译推理超时", true);
+                }
+
+                return (true, sb.ToString(), null, false);
+            }
         }
 
-        return (false, "", "HTTP 503");
+        return (false, string.Empty, "HTTP 503", false);
+    }
+
+    private static bool EndsWithStopToken(StringBuilder sb, string[] stop, out int trimLen)
+    {
+        for (int i = 0; i < stop.Length; i++)
+        {
+            string s = stop[i];
+            if (string.IsNullOrEmpty(s) || sb.Length < s.Length) continue;
+            bool match = true;
+            int offset = sb.Length - s.Length;
+            for (int j = 0; j < s.Length; j++)
+            {
+                if (sb[offset + j] != s[j]) { match = false; break; }
+            }
+            if (match) { trimLen = s.Length; return true; }
+        }
+        trimLen = 0;
+        return false;
+    }
+
+    private static bool TryTrimDegenerateRepetition(StringBuilder sb)
+    {
+        int len = sb.Length;
+        if (len < 40) return false;
+        const int repeats = 5;
+        for (int p = 2; p <= 16; p++)
+        {
+            int span = p * repeats;
+            if (len < span) break;
+            int start = len - span;
+            int lastStart = len - p;
+            bool hasContentChar = false;
+            for (int j = 0; j < p; j++)
+            {
+                if (char.IsLetterOrDigit(sb[lastStart + j])) { hasContentChar = true; break; }
+            }
+            if (!hasContentChar) continue;
+
+            bool allMatch = true;
+            for (int r = 0; r < repeats - 1 && allMatch; r++)
+            {
+                int blockStart = start + r * p;
+                for (int j = 0; j < p; j++)
+                {
+                    if (sb[blockStart + j] != sb[lastStart + j]) { allMatch = false; break; }
+                }
+            }
+            if (allMatch)
+            {
+                sb.Length = start + p;
+                return true;
+            }
+        }
+        return false;
     }
 
     private void UpdateIdleMinutes(int idleMinutes)

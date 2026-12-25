@@ -1732,21 +1732,24 @@ public sealed class CaptureSession
                     var previewBitmap = new System.Drawing.Bitmap(cropped!);
                     Dispatcher.UIThread.Post(() =>
                     {
+                        StickerWindow? preview = null;
                         try
                         {
-                            var preview = new StickerWindow(previewBitmap) { RecordUsageOnOpen = false };
+                            preview = new StickerWindow(previewBitmap) { RecordUsageOnOpen = false };
                             preview.SetStickerScreenPosition(new PixelPoint(screenX, screenY));
+                            // 提前占用该贴图的翻译闸门（与贴图右键入口共用同一把锁）：
+                            // 既防止 Show()/OnWindowOpened 触发静默 OCR 预热与后台翻译重复跑同一张图，
+                            // 也防止等待期间用户再对这张新贴图点「翻译」。
+                            if (!preview.TryBeginTranslate())
+                                AppLogger.Warn("[翻译] 新建贴图的闸门占用失败（不应发生），本次翻译仍继续");
                             preview.Show();
                             StickerFocusManager.SetFocus(preview);
                             preview.ShowTranslatingOverlay("翻译中…");
-                            // 占用该贴图的翻译闸门：与贴图右键入口共用同一把锁，
-                            // 等待期间用户再对这张新贴图点「翻译」会被拒绝
-                            if (!preview.TryBeginTranslate())
-                                AppLogger.Warn("[翻译] 新建贴图的闸门占用失败（不应发生），本次翻译仍继续");
                             stickerReady.TrySetResult(preview);
                         }
                         catch (Exception ex)
                         {
+                            try { preview?.EndTranslate(); } catch { }
                             AppLogger.Error("创建预览贴图失败", ex);
                             try { previewBitmap.Dispose(); } catch { }
                             stickerReady.TrySetResult(null);

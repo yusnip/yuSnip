@@ -240,6 +240,52 @@ internal sealed class LayeredPinSurface : IDisposable
         return true;
     }
 
+    /// <summary>原地更新的 WriteableBitmap 刷新：绕过引用判等，直接从 Premul BGRA32 缓冲拷贝像素并标记帧失效。</summary>
+    public unsafe bool UpdateWriteableImage(Avalonia.Media.Imaging.WriteableBitmap wb)
+    {
+        try
+        {
+            using var fb = wb.Lock();
+            if (fb.Format != Avalonia.Platform.PixelFormat.Bgra8888) return false;
+            int w = fb.Size.Width;
+            int h = fb.Size.Height;
+            if (w <= 0 || h <= 0) return false;
+            int stride = w * 4;
+            int size = stride * h;
+            var data = SKData.Create(size);
+            if (data == null) return false;
+
+            byte* srcBase = (byte*)fb.Address;
+            byte* dstBase = (byte*)data.Data;
+            if (fb.RowBytes == stride)
+            {
+                Buffer.MemoryCopy(srcBase, dstBase, size, size);
+            }
+            else
+            {
+                for (int y = 0; y < h; y++)
+                    Buffer.MemoryCopy(srcBase + (long)y * fb.RowBytes, dstBase + (long)y * stride, stride, stride);
+            }
+
+            var next = SKImage.FromPixels(new SKImageInfo(w, h, SKColorType.Bgra8888, SKAlphaType.Premul), data, stride);
+            data.Dispose();
+            if (next == null) return false;
+
+            ClearPictures();
+            _image?.Dispose();
+            _image = next;
+            _imageRef = wb;
+            _imageId++;
+            _hasLast = false;
+            return true;
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("LayeredPinSurface: 流式预览帧更新失败：" + ex.Message);
+            return false;
+        }
+    }
+
     public bool SetPictures(PinPicture[] pictures)
     {
         // 屏幕原点整数平移与从局部坐标重算的加法顺序不同，仅吸收双精度尾差。

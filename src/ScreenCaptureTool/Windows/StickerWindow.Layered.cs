@@ -152,6 +152,15 @@ public partial class StickerWindow
         Dispatcher.UIThread.Post(SyncPinNow, DispatcherPriority.Normal);
     }
 
+    /// <summary>流式图片翻译原地写入 WriteableBitmap 后，通知原生分层表面重读像素并提交新帧。</summary>
+    private void RefreshProgressivePinSurface()
+    {
+        if (!_pinActive || _pin == null || _isCanvasMode || _progressivePreviewBitmap == null)
+            return;
+        if (_pin.UpdateWriteableImage(_progressivePreviewBitmap))
+            RequestPinSync();
+    }
+
     /// <summary>
     /// 强制重对齐一帧，<b>不信任 <c>_hasLast</c> 的逐位判等</b>（<see cref="LayeredPinSurface.Invalidate"/>）。
     ///
