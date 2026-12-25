@@ -8,7 +8,7 @@
         Icon="/Assets/Black.ico"
         Title="翻译 - yuSnip"
         Width="860" Height="520"
-        MinWidth="540" MinHeight="380"
+        MinWidth="580" MinHeight="380"
         WindowStartupLocation="CenterScreen"
         SystemDecorations="Full"
         ExtendClientAreaToDecorationsHint="True"
@@ -23,20 +23,20 @@
         <StyleInclude Source="/Themes/WorkspaceToolTips.axaml" />
         <StyleInclude Source="/Themes/WorkspaceToggleButtons.axaml" />
 
-        <!-- 双语下拉：收敛 MinWidth 保障窄窗（540px）不挤压溢出 -->
+        <!-- 双语下拉：收敛宽度，和谐嵌入统一 44px 顶栏 -->
         <Style Selector="ComboBox.trLang">
-            <Setter Property="MinWidth" Value="108" />
-            <Setter Property="FontSize" Value="13" />
+            <Setter Property="MinWidth" Value="96" />
+            <Setter Property="Height" Value="30" />
+            <Setter Property="FontSize" Value="12.5" />
             <Setter Property="VerticalAlignment" Value="Center" />
         </Style>
 
-        <!-- 栏头：34px + 底部 1px 柔和分割线 -->
+        <!-- 栏头：继承各自工作区底色（无通栏灰条堆叠感），44px 给 32px 分段滑块充足呼吸空间 -->
         <Style Selector="Border.trPaneHead">
-            <Setter Property="Background" Value="{DynamicResource SctTitleBarBrush}" />
             <Setter Property="BorderBrush" Value="{DynamicResource SctSoftBorderBrush}" />
             <Setter Property="BorderThickness" Value="0,0,0,1" />
             <Setter Property="Padding" Value="12,0" />
-            <Setter Property="Height" Value="34" />
+            <Setter Property="Height" Value="44" />
         </Style>
 
         <!-- 紧凑栏内小标签行（分行纯对照 / 合并纯对照） -->
@@ -169,12 +169,10 @@
             <Setter Property="BorderThickness" Value="0" />
         </Style>
 
-        <!-- 紧凑分段按钮 -->
+        <!-- 紧凑分段按钮：保留 Controls.axaml 原生 32px 外轨与 28px 滑块高度，杜绝上下裁切 -->
         <Style Selector="RadioButton.trSeg">
-            <Setter Property="Height" Value="24" />
-            <Setter Property="MinHeight" Value="24" />
-            <Setter Property="Padding" Value="10,0" />
-            <Setter Property="FontSize" Value="12" />
+            <Setter Property="Padding" Value="12,0" />
+            <Setter Property="FontSize" Value="12.5" />
         </Style>
 
         <!-- 状态栏文字与指示点 -->
@@ -195,23 +193,43 @@
         </Style>
     </Window.Styles>
 
-    <Grid x:Name="RootGrid" RowDefinitions="36,40,*,25">
+    <Grid x:Name="RootGrid" RowDefinitions="44,*,26">
 
-        <!-- ══════ 标题栏（36px） ══════ -->
+        <!-- ══════ 统一顶栏（44px）：品牌 + 语言对 ──可拖拽空白── 重译 · 复制 · 窗口按钮 ══════ -->
         <Border Grid.Row="0"
                 Background="{DynamicResource SctTitleBarBrush}"
                 PointerPressed="OnTitleBarPointerPressed">
-            <Grid ColumnDefinitions="Auto,*,Auto">
-                <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" Margin="14,0,0,0" VerticalAlignment="Center">
+            <Grid ColumnDefinitions="Auto,*,Auto" Margin="12,0,0,0">
+                <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
                     <Path x:Name="IconTitle" Classes="sctIcon brand" />
-                    <TextBlock Text="翻译" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center"
+                    <TextBlock x:Name="TxtAppTitle" Text="翻译" FontSize="13" FontWeight="SemiBold"
+                               VerticalAlignment="Center" Margin="0,0,6,0"
                                Foreground="{DynamicResource SctTextPrimaryBrush}" />
-                    <Border Classes="trSceneBadge">
-                        <TextBlock x:Name="TxtSceneBadge" Text="文本翻译" FontSize="11" FontWeight="Medium"
-                                   Foreground="{DynamicResource SctBadgeTextBrush}" />
-                    </Border>
+                    <ComboBox x:Name="CmbSourceLang" Classes="trLang"
+                              SelectionChanged="OnSourceLangChanged" />
+                    <Button x:Name="BtnSwap" Classes="sctIconBtn"
+                            ToolTip.Tip="交换语言（Ctrl+S）" Click="OnSwapClick">
+                        <Path x:Name="IconSwap" Classes="sctIcon" />
+                    </Button>
+                    <ComboBox x:Name="CmbTargetLang" Classes="trLang"
+                              SelectionChanged="OnTargetLangChanged" />
                 </StackPanel>
+
                 <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Stretch" Spacing="0">
+                    <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center" Margin="0,0,10,0">
+                        <Button x:Name="BtnReTranslate" Classes="secondary" MinHeight="28" Padding="10,0"
+                                ToolTip.Tip="重新翻译（Ctrl+R / Ctrl+Enter）" Click="OnReTranslateClick">
+                            <StackPanel Orientation="Horizontal" Spacing="5">
+                                <Path x:Name="IconRefresh" Classes="sctIcon" Width="12.5" Height="12.5" />
+                                <TextBlock x:Name="TxtReTranslateLabel" Text="重新翻译" FontSize="12.5" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+                        <Button x:Name="BtnCopy" Classes="primary" MinHeight="28" Padding="12,0"
+                                Content="复制译文" FontSize="12.5"
+                                ToolTip.Tip="复制全部译文（Ctrl+Shift+C）" Click="OnCopyClick" />
+                    </StackPanel>
+                    <Rectangle Width="1" Height="16" VerticalAlignment="Center" Margin="0,0,4,0"
+                               Fill="{DynamicResource SctBorderBrush}" />
                     <Button x:Name="BtnPin" Classes="titleIcon titleBarBtn" ToolTip.Tip="窗口置顶"
                             AutomationProperties.Name="窗口置顶" Click="OnPinClick">
                         <Path x:Name="IconPin" Width="13" Height="13" Stretch="Uniform"
@@ -233,40 +251,11 @@
         </Border>
         <Rectangle Grid.Row="0" VerticalAlignment="Bottom" Height="1" Fill="{DynamicResource SctBorderBrush}" />
 
-        <!-- ══════ 顶栏（44px）：语言对 ──推右── 重新翻译 · 翻译 · 复制 ══════ -->
-        <Border Grid.Row="1"
-                Background="{DynamicResource SctBackgroundBrush}"
-                BorderBrush="{DynamicResource SctBorderBrush}"
-                BorderThickness="0,0,0,1"
-                Padding="12,0">
-            <Grid ColumnDefinitions="Auto,Auto,Auto,*,Auto,Auto" VerticalAlignment="Center">
-                <ComboBox Grid.Column="0" x:Name="CmbSourceLang" Classes="trLang"
-                          SelectionChanged="OnSourceLangChanged" />
-                <Button Grid.Column="1" x:Name="BtnSwap" Classes="sctIconBtn" Margin="6,0"
-                        ToolTip.Tip="交换语言（Ctrl+S）" Click="OnSwapClick">
-                    <Path x:Name="IconSwap" Classes="sctIcon" />
-                </Button>
-                <ComboBox Grid.Column="2" x:Name="CmbTargetLang" Classes="trLang"
-                          SelectionChanged="OnTargetLangChanged" />
-
-                <Button Grid.Column="4" x:Name="BtnReTranslate" Classes="secondary" MinHeight="29" Padding="10,0"
-                        ToolTip.Tip="重新翻译（Ctrl+R / Ctrl+Enter）" Click="OnReTranslateClick">
-                    <StackPanel Orientation="Horizontal" Spacing="5">
-                        <Path x:Name="IconRefresh" Classes="sctIcon" Width="12.5" Height="12.5" />
-                        <TextBlock x:Name="TxtReTranslateLabel" Text="重新翻译" FontSize="12.5" VerticalAlignment="Center" />
-                    </StackPanel>
-                </Button>
-                <Button Grid.Column="5" x:Name="BtnCopy" Classes="primary" MinHeight="29" Padding="12,0" Margin="6,0,0,0"
-                        Content="复制译文" FontSize="12.5"
-                        ToolTip.Tip="复制全部译文（Ctrl+Shift+C）" Click="OnCopyClick" />
-            </Grid>
-        </Border>
-
         <!-- ══════ 主体分栏（1px 无缝 T 字接缝 + 9px 零视觉缝拖拽热区） ══════ -->
-        <Grid Grid.Row="2" x:Name="BodyGrid" ColumnDefinitions="0.44*,1,0.56*" RowDefinitions="*">
+        <Grid Grid.Row="1" x:Name="BodyGrid" ColumnDefinitions="0.44*,1,0.56*" RowDefinitions="*">
 
             <!-- ── 图像区（有图时显示，温润侧栏色拉开白底文档层次） ── -->
-            <Grid x:Name="ImgPane" Grid.Column="0" RowDefinitions="34,*" IsVisible="False" Background="{DynamicResource SctWorkspaceSidebarBrush}">
+            <Grid x:Name="ImgPane" Grid.Column="0" RowDefinitions="44,*" IsVisible="False" Background="{DynamicResource SctWorkspaceSidebarBrush}">
                 <Border Grid.Row="0" Classes="trPaneHead">
                     <Grid ColumnDefinitions="Auto,*,Auto" VerticalAlignment="Center">
                         <controls:ContinuousBorder Grid.Column="0" Classes="segmentedGroup" VerticalAlignment="Center">
@@ -406,30 +395,28 @@
 
                 <Grid Grid.Row="1" x:Name="TextContentHost" SizeChanged="OnTextContentHostSizeChanged">
 
-                    <!-- ① 译文（默认，有图时）：无厚重卡片套壳的纯净阅读面，悬停自动联动原图 -->
+                    <!-- ① 译文（默认，有图时）：无厚重卡片套壳的纯净阅读面，宽屏左对齐并与上方切换栏对齐 -->
                     <ScrollViewer x:Name="ReadingScroll"
                                   Background="{DynamicResource SctBackgroundBrush}"
                                   HorizontalScrollBarVisibility="Disabled"
                                   VerticalScrollBarVisibility="Auto"
                                   IsVisible="False">
                         <StackPanel x:Name="ReadingHost"
-                                    Margin="12,10,14,16"
+                                    Margin="16,10,20,20"
                                     Spacing="4"
-                                    MaxWidth="860"
-                                    HorizontalAlignment="Stretch" />
+                                    HorizontalAlignment="Left" />
                     </ScrollViewer>
 
-                    <!-- ② 对照：紧凑发丝线分隔的逐句双语清单，零底部白洞 -->
+                    <!-- ② 对照：紧凑发丝线分隔的逐句双语清单，宽屏左对齐并与上方切换栏对齐 -->
                     <ScrollViewer x:Name="CompareScroll"
                                   Background="{DynamicResource SctBackgroundBrush}"
                                   HorizontalScrollBarVisibility="Disabled"
                                   VerticalScrollBarVisibility="Auto"
                                   IsVisible="False">
                         <StackPanel x:Name="CompareHost"
-                                    Margin="10,6,12,16"
+                                    Margin="12,6,16,20"
                                     Spacing="0"
-                                    MaxWidth="860"
-                                    HorizontalAlignment="Stretch" />
+                                    HorizontalAlignment="Left" />
                     </ScrollViewer>
 
                     <!-- ③ 编辑原文（纯文本翻译默认直入）：整段可编辑原文 + 整段只读译文 -->
@@ -489,8 +476,8 @@
             </Grid>
         </Grid>
 
-        <!-- ══════ 状态栏（25px） ══════ -->
-        <Border Grid.Row="3"
+        <!-- ══════ 状态栏（26px） ══════ -->
+        <Border Grid.Row="2"
                 Background="{DynamicResource SctTitleBarBrush}"
                 BorderBrush="{DynamicResource SctSoftBorderBrush}"
                 BorderThickness="0,1,0,0"

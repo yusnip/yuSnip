@@ -13,6 +13,7 @@ using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using ScreenCaptureTool.Controls;
 using ScreenCaptureTool.Core;
 using ScreenCaptureTool.Core.Capture;
@@ -150,7 +151,7 @@ public partial class TranslationResultWindow : Window
         SizeChanged += (_, _) => UpdateResponsiveLayoutForWidth();
         PropertyChanged += (_, e) =>
         {
-            if (e.Property == WindowStateProperty)
+            if (e.Property == WindowStateProperty || e.Property == OffScreenMarginProperty)
                 UpdateMaximizeChrome();
         };
     }
@@ -407,6 +408,7 @@ public partial class TranslationResultWindow : Window
             if (!_skipAutoPreGenOnOpen)
                 StartPreGenerateTranslatedImageIfEligible();
         }
+        UpdateTextHostReadingWidth();
         UpdateStatusHint();
     }
 
@@ -434,7 +436,6 @@ public partial class TranslationResultWindow : Window
 
     private void ApplyAdaptiveLayoutAndSize()
     {
-        TxtSceneBadge.Text = _hasImage ? "截图翻译" : "文本翻译";
         ImgPane.IsVisible = _hasImage;
         MainSplitter.IsVisible = _hasImage;
         TextPaneHead.IsVisible = _hasImage;
@@ -546,9 +547,11 @@ public partial class TranslationResultWindow : Window
 
     private void UpdateResponsiveLayoutForWidth()
     {
-        if (!_hasImage || _isWideStrip) return;
         double w = Bounds.Width;
         if (w <= 0) return;
+        TxtAppTitle.IsVisible = w >= 700;
+
+        if (!_hasImage || _isWideStrip) return;
 
         // 40px 滞回防抖：窄窗 < 680 折叠为上图下文，拉宽 >= 720 恢复左图右文
         bool shouldTop = _imageOnTop ? w < 720 : w < 680;
@@ -558,8 +561,18 @@ public partial class TranslationResultWindow : Window
         _splitRatio = shouldTop ? 0.36 : 0.44;
         ApplyBodyGridOrientation();
         ApplySubPaneOrientations();
+        UpdateTextHostReadingWidth();
         if (_imgAutoFit)
             Dispatcher.UIThread.Post(() => FitImage(), DispatcherPriority.Render);
+    }
+
+    private void UpdateTextHostReadingWidth()
+    {
+        double availW = TextContentHost.Bounds.Width;
+        if (availW <= 40) return;
+        // 宽屏左对齐且收敛到舒适阅读行宽(960px)，与上方「译文|对照|编辑原文」严丝合缝对齐；窄窗铺满可用宽度
+        ReadingHost.Width = Math.Clamp(availW - 36, 200, 960);
+        CompareHost.Width = Math.Clamp(availW - 28, 200, 960);
     }
 
     private void ApplySubPaneOrientations()
@@ -837,6 +850,7 @@ public partial class TranslationResultWindow : Window
         }
 
         ApplySubPaneOrientations();
+        UpdateTextHostReadingWidth();
         UpdateLabels();
         UpdateCopyButtonText();
         UpdateVisibleTextView();
@@ -1444,6 +1458,7 @@ public partial class TranslationResultWindow : Window
     private void OnTextContentHostSizeChanged(object? sender, SizeChangedEventArgs e)
     {
         ApplySubPaneOrientations();
+        UpdateTextHostReadingWidth();
     }
 
     private void UpdateVisibleTextView()
@@ -2634,8 +2649,20 @@ public partial class TranslationResultWindow : Window
     private void OnTitleBarPointerPressed(object? sender, PointerPressedEventArgs e)
     {
         if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
+        if (e.Source is Visual v && IsInsideInteractiveTitleControl(v)) return;
         if (e.ClickCount == 2) { ToggleMaximize(); return; }
         try { BeginMoveDrag(e); } catch { }
+    }
+
+    private static bool IsInsideInteractiveTitleControl(Visual visual)
+    {
+        for (Visual? cur = visual; cur != null; cur = cur.GetVisualParent())
+        {
+            if (cur is Button or ComboBox or TextBox or Avalonia.Controls.Primitives.Popup)
+                return true;
+            if (cur is Window) break;
+        }
+        return false;
     }
 
     private void OnMinimizeClick(object? sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
