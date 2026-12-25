@@ -331,50 +331,22 @@ public sealed class BaiduTranslationProvider : ITranslationProvider
         var sw = System.Diagnostics.Stopwatch.StartNew();
         try
         {
-            string fromCode = TranslationLanguage.GetBaiduCode(sourceLang);
-            string toCode = TranslationLanguage.GetBaiduCode(targetLang);
-
-            using var ms = new MemoryStream();
-            using (var writer = new Utf8JsonWriter(ms))
+            var first = await SendImageRequestAsync(imageBytes, sourceLang, targetLang, sw, ct).ConfigureAwait(false);
+            // 混合语种纠偏：若 auto 模式产商将图判为与目标语同族（例如截图中局部中文对话），但 contents[].src 统计主语种明显为外文，
+            // 指定真实主语种重发一次，避免外层门面误反转成 zh→en 而浪费一次计费并翻反方向
+            if (string.Equals(sourceLang, TranslationLanguage.Auto, StringComparison.OrdinalIgnoreCase)
+                && first.Result.Success
+                && LanguageDetector.IsSameLanguage(first.Result.DetectedSourceLanguage, targetLang)
+                && !string.IsNullOrEmpty(first.ContentsDominantLang)
+                && first.ContentsDominantLang != TranslationLanguage.Auto
+                && !LanguageDetector.IsSameLanguage(first.ContentsDominantLang, targetLang))
             {
-                writer.WriteStartObject();
-                writer.WriteString("from", fromCode);
-                writer.WriteString("to", toCode);
-                writer.WriteString("appid", _appId);
-                // content = 图片 base64，不含 data:image/...;base64, 前缀
-                writer.WriteString("content", Convert.ToBase64String(imageBytes));
-                writer.WriteNumber("paste", ImagePaste);
-                writer.WriteNumber("need_intervene", ImageNeedIntervene);
-                writer.WriteNumber("view_type", ImageViewType);
-                writer.WriteString("model_type", ImageModelType);
-                writer.WriteEndObject();
+                AppLogger.Info($"[翻译·Baidu] 图片混合语种纠偏：产商判 {first.Result.DetectedSourceLanguage}，实测主语种 {first.ContentsDominantLang}，指定源语种重发");
+                var corrected = await SendImageRequestAsync(imageBytes, first.ContentsDominantLang, targetLang, sw, ct).ConfigureAwait(false);
+                if (corrected.Result.Success && corrected.Result.ImageBytes is { Length: > 0 })
+                    return ImageTranslationResult.Ok(corrected.Result.ImageBytes, first.ContentsDominantLang, sw.ElapsedMilliseconds);
             }
-
-            using var request = new HttpRequestMessage(HttpMethod.Post, ImageApiUrl)
-            {
-                Content = new ByteArrayContent(ms.ToArray())
-            };
-            request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
-            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _apiKey);
-
-            // 超时按请求挂，理由同 TranslateTextAsync 的注释。
-            // 实测 4K 全屏 8.8s（普通图 1.0~1.2s），默认 30s 够用，故不单独放宽。
-            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            cts.CancelAfter(_timeoutMs);
-
-            string json;
-            try
-            {
-                using var response = await _httpClient.SendAsync(request, cts.Token).ConfigureAwait(false);
-                json = await response.Content.ReadAsStringAsync(cts.Token).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
-            {
-                return ImageTranslationResult.Fail(ImageTranslationFailure.Timeout,
-                    $"翻译请求超时（{_timeoutMs / 1000} 秒），请检查网络后重试", sw.ElapsedMilliseconds);
-            }
-
-            return ParseImageResponse(json, sw.ElapsedMilliseconds);
+            return first.Result;
         }
         catch (OperationCanceledException) { throw; }
         catch (Exception ex)
@@ -384,12 +356,65 @@ public sealed class BaiduTranslationProvider : ITranslationProvider
         }
     }
 
+    private async Task<(ImageTranslationResult Result, string? ContentsDominantLang)> SendImageRequestAsync(
+        byte[] imageBytes,
+        string sourceLang,
+        string targetLang,
+        System.Diagnostics.Stopwatch sw,
+        CancellationToken ct)
+    {
+        string fromCode = TranslationLanguage.GetBaiduCode(sourceLang);
+        string toCode = TranslationLanguage.GetBaiduCode(targetLang);
+
+        using var ms = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(ms))
+        {
+            writer.WriteStartObject();
+            writer.WriteString("from", fromCode);
+            writer.WriteString("to", toCode);
+            writer.WriteString("appid", _appId);
+            // content = 图片 base64，不含 data:image/...;base64, 前缀
+            writer.WriteString("content", Convert.ToBase64String(imageBytes));
+            writer.WriteNumber("paste", ImagePaste);
+            writer.WriteNumber("need_intervene", ImageNeedIntervene);
+            writer.WriteNumber("view_type", ImageViewType);
+            writer.WriteString("model_type", ImageModelType);
+            writer.WriteEndObject();
+        }
+
+        using var request = new HttpRequestMessage(HttpMethod.Post, ImageApiUrl)
+        {
+            Content = new ByteArrayContent(ms.ToArray())
+        };
+        request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _apiKey);
+
+        // 超时按请求挂，理由同 TranslateTextAsync 的注释。
+        // 实测 4K 全屏 8.8s（普通图 1.0~1.2s），默认 30s 够用，故不单独放宽。
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        cts.CancelAfter(_timeoutMs);
+
+        string json;
+        try
+        {
+            using var response = await _httpClient.SendAsync(request, cts.Token).ConfigureAwait(false);
+            json = await response.Content.ReadAsStringAsync(cts.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            return (ImageTranslationResult.Fail(ImageTranslationFailure.Timeout,
+                $"翻译请求超时（{_timeoutMs / 1000} 秒），请检查网络后重试", sw.ElapsedMilliseconds), null);
+        }
+
+        return ParseImageResponse(json, sw.ElapsedMilliseconds);
+    }
+
     /// <summary>
     /// 解析图片翻译 V2.0 响应。
     /// 🔴 成败**只看 body 的 error_code，不看 HTTP 状态码**：实测产商连 <c>59004 qps limit</c>
     /// 都回 HTTP 200（210ms 即回），按"非 2xx 才算失败"的写法会静默吞掉失败。
     /// </summary>
-    private static ImageTranslationResult ParseImageResponse(string json, long elapsedMs)
+    private static (ImageTranslationResult Result, string? ContentsDominantLang) ParseImageResponse(string json, long elapsedMs)
     {
         try
         {
@@ -405,7 +430,7 @@ public sealed class BaiduTranslationProvider : ITranslationProvider
                 if (code != "0")
                 {
                     string raw = root.TryGetProperty("error_msg", out var msgProp) ? msgProp.GetString() ?? "" : "";
-                    return ImageTranslationResult.Fail(MapImageFailure(code), $"[{code}] {raw}", elapsedMs);
+                    return (ImageTranslationResult.Fail(MapImageFailure(code), $"[{code}] {raw}", elapsedMs), null);
                 }
             }
 
@@ -413,6 +438,8 @@ public sealed class BaiduTranslationProvider : ITranslationProvider
             // 归一成内部语言码：门面要靠它判断"图上文字已属目标语"从而切次级目标语
             if (!string.IsNullOrEmpty(detected))
                 detected = TranslationLanguage.ToInternalCode(detected, TranslationProvider.Baidu);
+
+            string? contentsDominant = DetectDominantSourceFromContents(root);
 
             string? pasteImg = null;
             if (root.TryGetProperty("paste_img", out var imgProp) &&
@@ -422,22 +449,43 @@ public sealed class BaiduTranslationProvider : ITranslationProvider
             if (!string.IsNullOrEmpty(pasteImg))
             {
                 // 成品图按产商原样解码，不重编码：重编码只会额外糊一层压缩噪声
-                return ImageTranslationResult.Ok(Convert.FromBase64String(pasteImg), detected, elapsedMs);
+                return (ImageTranslationResult.Ok(Convert.FromBase64String(pasteImg), detected, elapsedMs), contentsDominant);
             }
 
             // 无 paste_img：图上没文字时产商返回的就是空 contents，报"未识别到文字"比"格式异常"有用
             int blocks = root.TryGetProperty("contents", out var contentsProp) &&
                          contentsProp.ValueKind == JsonValueKind.Array
                 ? contentsProp.GetArrayLength() : 0;
-            return blocks == 0
+            return (blocks == 0
                 ? ImageTranslationResult.Fail(ImageTranslationFailure.NoText, "error_code=0 且 contents 为空", elapsedMs)
-                : ImageTranslationResult.Fail(ImageTranslationFailure.Unknown, "响应中缺少 paste_img", elapsedMs);
+                : ImageTranslationResult.Fail(ImageTranslationFailure.Unknown, "响应中缺少 paste_img", elapsedMs), contentsDominant);
         }
         catch (Exception ex)
         {
-            return ImageTranslationResult.Fail(ImageTranslationFailure.Unknown,
-                "解析图片翻译响应失败: " + ex.Message, elapsedMs);
+            return (ImageTranslationResult.Fail(ImageTranslationFailure.Unknown,
+                "解析图片翻译响应失败: " + ex.Message, elapsedMs), null);
         }
+    }
+
+    private static string? DetectDominantSourceFromContents(JsonElement root)
+    {
+        if (!root.TryGetProperty("contents", out var contentsProp) || contentsProp.ValueKind != JsonValueKind.Array)
+            return null;
+        var sb = new StringBuilder();
+        foreach (var item in contentsProp.EnumerateArray())
+        {
+            if (item.ValueKind == JsonValueKind.Object
+                && item.TryGetProperty("src", out var srcEl)
+                && srcEl.ValueKind == JsonValueKind.String)
+            {
+                string? s = srcEl.GetString();
+                if (!string.IsNullOrWhiteSpace(s))
+                    sb.Append(s).Append('\n');
+            }
+        }
+        if (sb.Length == 0) return null;
+        string dom = LanguageDetector.Detect(sb.ToString());
+        return dom == TranslationLanguage.Auto ? null : dom;
     }
 
     /// <summary>

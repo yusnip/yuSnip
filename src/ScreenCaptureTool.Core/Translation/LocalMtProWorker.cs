@@ -523,16 +523,26 @@ public sealed class LocalMtProWorker : IDisposable
             || trimmedSrc.StartsWith("www.", StringComparison.OrdinalIgnoreCase))
             return false;
 
-        // 忽略无空格的短全大写缩写（如 FPS、C4D、PNG、CPU）
+        // 忽略无空格的短全大写缩写（如 FPS、C4D、PNG、HTML），保留真实短词（如 CAMP、SALE、FREE、MENU）
         if (trimmedSrc.Length <= 5 && !trimmedSrc.Contains(' '))
         {
             bool allUpperOrDigit = true;
+            bool hasDigit = false;
+            bool hasVowel = false;
             for (int i = 0; i < trimmedSrc.Length; i++)
             {
                 char c = trimmedSrc[i];
-                if (!((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'))) { allUpperOrDigit = false; break; }
+                if (c >= '0' && c <= '9') { hasDigit = true; continue; }
+                if (c >= 'A' && c <= 'Z')
+                {
+                    if (c is 'A' or 'E' or 'I' or 'O' or 'U' or 'Y') hasVowel = true;
+                    continue;
+                }
+                allUpperOrDigit = false;
+                break;
             }
-            if (allUpperOrDigit) return false;
+            if (allUpperOrDigit && (trimmedSrc.Length <= 3 || hasDigit || !hasVowel))
+                return false;
         }
 
         CountScripts(trimmedSrc, out int srcCjk, out int srcKana, out int srcHangul,

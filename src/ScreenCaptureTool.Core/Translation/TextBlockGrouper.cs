@@ -868,14 +868,22 @@ public static class TextBlockGrouper
             string topText = topLA.Region.Text.Trim();
             string botText = botLA.Region.Text.Trim();
 
-            // 列表项开头（* / • / 1. 等）必须单独成块，保留列表分行排版（续行无标记仍正常合并）
+            // 列表项开头（* / • / 1. 等）及 UI 行图标前缀必须单独成块，避免图层/菜单多行粘连
             if (StartsWithListMarker(botText)) return false;
+            if (StartsWithUiRowPrefix(botText)) return false;
+            if (topText.EndsWith(" fx", StringComparison.OrdinalIgnoreCase)) return false;
 
             float maxH = MathF.Max(topH, botH);
             float minH = MathF.Min(topH, botH);
             float vGap = botT - topB;
             // UI 侧栏/菜单/表单项间距通常 >= 0.38*maxH，真实折行段落 <= 0.35*maxH
             if (vGap > maxH * 0.36f || vGap < -minH * 0.30f) return false;
+
+            // 小字号 UI 面板中的短 Title-Case 列表项（如图层列表/菜单项）不跨行合并
+            if (!tilted && maxH <= 22f && vGap >= maxH * 0.08f
+                && topText.Length <= 24 && botText.Length <= 24
+                && IsShortTitleCaseUiItem(topText) && IsShortTitleCaseUiItem(botText))
+                return false;
 
             // 全大写分组标题（PREFERENCES / AGENT / SYSTEM / PROJECTS 等）不并入下方常规项
             if (IsAllCapsLabel(topText) && !IsAllCapsLabel(botText)) return false;
@@ -1018,8 +1026,42 @@ public static class TextBlockGrouper
     }
 
     private static readonly Regex LeadingIconGlyphRegex = new(
-        @"^[↓↑←→▼▲◆◇▷▽△•·]+\s+",
+        @"^[↓↑←→▼▲◆◇▷▽△•·\)〉>›»口□■▪▫○●◎]+\s*(?=[A-Za-z0-9\u4E00-\u9FFF])",
         RegexOptions.Compiled);
+
+    private static bool StartsWithUiRowPrefix(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return false;
+        string t = text.TrimStart();
+        if (t.Length == 0) return false;
+        if (t[0] is ')' or '〉' or '>' or '›' or '»' or '口' or '□' or '○' or '●' or '◎')
+            return true;
+        if (t.Length >= 3 && t[0] is 'T' or 'Q' && t[1] == ' ' && char.IsUpper(t[2]))
+            return true;
+        return false;
+    }
+
+    private static bool IsShortTitleCaseUiItem(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text) || text.Length > 24) return false;
+        string t = text.Trim();
+        if (t.Length == 0 || t[^1] is ',' or '-' or ';' or ':') return false;
+        var words = t.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (words.Length is < 1 or > 4) return false;
+        foreach (var w in words)
+        {
+            char first = w[0];
+            if (char.IsLetter(first))
+            {
+                if (!char.IsUpper(first)) return false;
+            }
+            else if (!char.IsDigit(first) && first is not ('T' or 'Q' or '口' or '□' or ')' or '〉'))
+            {
+                return false;
+            }
+        }
+        return true;
+    }
 
     private static bool IsAllCapsLabel(string s)
     {

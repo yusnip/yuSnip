@@ -438,6 +438,43 @@ public static class SkiaTextRenderer
         int reqWeight = style.FontWeight > 0 ? style.FontWeight : (style.IsBold ? 700 : 400);
         float fauxBoldPx = ComputeFauxBoldWidth(fontSize, reqWeight, actualWeight);
 
+        SKColor effectiveFill = style.FillColor;
+        double bgLum = RelativeLuminance(bgMean);
+        double contrast = WcagContrast(effectiveFill, bgMean);
+
+        // 纯色深/浅 UI 底上若采样文字色过暗或过浅（对比度 < 4.2），温和提亮/压暗至可读阈值，不加突兀描边光晕
+        if (!style.HasStroke && bgStd <= 38f && contrast < 4.2)
+        {
+            if (bgLum < 0.12)
+            {
+                SKColor targetLight = new SKColor(210, 210, 218);
+                for (float t = 0.2f; t <= 0.851f; t += 0.13f)
+                {
+                    var cand = new SKColor(
+                        (byte)Math.Round(style.FillColor.Red + (targetLight.Red - style.FillColor.Red) * t),
+                        (byte)Math.Round(style.FillColor.Green + (targetLight.Green - style.FillColor.Green) * t),
+                        (byte)Math.Round(style.FillColor.Blue + (targetLight.Blue - style.FillColor.Blue) * t));
+                    effectiveFill = cand;
+                    contrast = WcagContrast(effectiveFill, bgMean);
+                    if (contrast >= 4.5) break;
+                }
+            }
+            else if (bgLum > 0.72)
+            {
+                SKColor targetDark = new SKColor(32, 32, 38);
+                for (float t = 0.2f; t <= 0.851f; t += 0.13f)
+                {
+                    var cand = new SKColor(
+                        (byte)Math.Round(style.FillColor.Red + (targetDark.Red - style.FillColor.Red) * t),
+                        (byte)Math.Round(style.FillColor.Green + (targetDark.Green - style.FillColor.Green) * t),
+                        (byte)Math.Round(style.FillColor.Blue + (targetDark.Blue - style.FillColor.Blue) * t));
+                    effectiveFill = cand;
+                    contrast = WcagContrast(effectiveFill, bgMean);
+                    if (contrast >= 4.5) break;
+                }
+            }
+        }
+
         var fill = new SKPaint(font)
         {
             IsAntialias = true,
@@ -445,7 +482,7 @@ public static class SkiaTextRenderer
             StrokeWidth = fauxBoldPx,
             StrokeJoin = SKStrokeJoin.Round,
             StrokeCap = SKStrokeCap.Round,
-            Color = style.FillColor,
+            Color = effectiveFill,
         };
 
         if (style.HasStroke)
@@ -465,10 +502,9 @@ public static class SkiaTextRenderer
 
         // 未检测到原描边时，仅在背景与文字对比明显不足或高方差复杂纹理上才加极克制的柔和描边；
         // 对普通深浅 UI/气泡/海报纯色卡片绝不加多余黑边。
-        double contrast = WcagContrast(style.FillColor, bgMean);
         if (contrast < 2.8 || (bgStd > 45f && contrast < 5.5))
         {
-            float fillLum = RelativeLuminance(style.FillColor);
+            float fillLum = RelativeLuminance(effectiveFill);
             SKColor haloColor = fillLum >= 0.45f
                 ? new SKColor(18, 18, 22, 175)
                 : new SKColor(250, 250, 252, 175);

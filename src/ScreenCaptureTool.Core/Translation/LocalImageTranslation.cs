@@ -63,8 +63,20 @@ public static class LocalImageTranslation
             // 若 LaMa 神经网络图片修复模型就绪，走「精准笔画掩膜 + 段落聚类 + 并行(翻译 & LaMa 修复) + Skia 风格还原重排」零妥协管线。
             if (NeuralInpaintingService.Instance.IsModelAvailable)
             {
+                string rawAllSource = string.Join('\n', lines.Select(l => l.Text));
+                var (nSrc, nTgt, _, _) = LanguageDetector.ResolveLanguages(rawAllSource, translator.Config.SourceLanguage,
+                    translator.Config.TargetLanguage, translator.Config.SecondaryTargetLanguage);
+
+                // 先剔除已属目标语言的文本行（含中文+文件名/快捷键及单汉字 UI 图标误识），避免进入 LaMa 擦除掩膜破坏原生清晰度并节省算力
+                var linesForGrouping = lines.Where(l => !TranslationTextFilter.IsAlreadyTargetLanguage(l.Text, nTgt)).ToList();
+                if (linesForGrouping.Count == 0)
+                {
+                    AppLogger.Info($"[本机图片翻译·神经] 全部 {lines.Count} 行已属目标语言，原图直出 总计={timer.ElapsedMilliseconds}ms");
+                    return ImageTranslationResult.Ok(bytes, nSrc, timer.ElapsedMilliseconds, 0, Array.Empty<RenderedTextBlockRect>());
+                }
+
                 stage = "聚类掩膜";
-                var grouping = TextBlockGrouper.Build(pixels, image.Width, image.Height, lines);
+                var grouping = TextBlockGrouper.Build(pixels, image.Width, image.Height, linesForGrouping);
                 long groupedMs = timer.ElapsedMilliseconds;
                 if (grouping.Blocks.Count > 0)
                 {
@@ -75,9 +87,6 @@ public static class LocalImageTranslation
                         activeBlocks = MergeBlocksByPrecomputedParagraphs(activeBlocks, precomputedParagraphs, paraTargetOverrides);
                     }
 
-                    string blockSource = string.Join('\n', activeBlocks.Select(b => b.CombinedText));
-                    var (nSrc, nTgt, _, _) = LanguageDetector.ResolveLanguages(blockSource, translator.Config.SourceLanguage,
-                        translator.Config.TargetLanguage, translator.Config.SecondaryTargetLanguage);
                     var uniqueBlocks = activeBlocks.Select(b => b.CombinedText).Distinct(StringComparer.Ordinal).ToArray();
                     // 优先复用窗口已译缓存（精确 / 段落框合并覆盖 / 空白归一化匹配），未命中项再请求翻译引擎
                     Dictionary<string, string>? normalizedCache = null;
@@ -108,7 +117,7 @@ public static class LocalImageTranslation
                     int reusedCount = 0;
                     foreach (var t in uniqueBlocks)
                     {
-                        if (IsAlreadyTargetLanguage(t, nTgt))
+                        if (TranslationTextFilter.IsAlreadyTargetLanguage(t, nTgt))
                         {
                             blockMap[t] = t;
                         }
@@ -430,19 +439,6 @@ public static class LocalImageTranslation
         }
         if (sb.Length > 0 && sb[^1] == ' ') sb.Length -= 1;
         return sb.ToString();
-    }
-
-    private static bool IsAlreadyTargetLanguage(string text, string targetLang)
-    {
-        if (targetLang is not ("zh" or "cht")) return false;
-        int cjk = 0, ascii = 0;
-        for (int i = 0; i < text.Length; i++)
-        {
-            char c = text[i];
-            if (c >= '\u4E00' && c <= '\u9FFF') cjk++;
-            else if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) ascii++;
-        }
-        return cjk >= 2 && cjk >= ascii;
     }
 
     private static List<OcrLineRegion> FilterPrecomputedLines(IReadOnlyList<OcrLineRegion> source, int width, int height)
