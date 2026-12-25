@@ -85,18 +85,24 @@ public partial class TranslationResultWindow : Window
     private Task? _imgTranslateTask;
     private CancellationTokenSource? _imgTranslateCts;
 
-    // 图像拖拽平移与丝滑缩放动画
+    // 图像拖拽平移与纯 GPU 矩阵变换缩放（零布局重排、零滚轮冲突、零闪烁）
+    private readonly Avalonia.Media.MatrixTransform _imgTransform = new();
     private bool _imgPanning;
     private bool _imgPanCaptured;
     private AvaloniaPoint _imgPanStart;
-    private Vector _imgPanStartOffset;
+    private double _imgPanX;
+    private double _imgPanY;
+    private double _imgPanStartX;
+    private double _imgPanStartY;
     private double _imgTargetScale = 1.0;
+    private double _imgTargetPanX;
+    private double _imgTargetPanY;
+    private bool _zoomAnimUseAnchor;
     private DispatcherTimer? _zoomAnimTimer;
     private double _zoomAnchorImgX;
     private double _zoomAnchorImgY;
     private double _zoomAnchorViewX;
     private double _zoomAnchorViewY;
-    private bool _hasZoomAnchor;
     private DispatcherTimer? _editDebounceTimer;
     private const string RestoreWindowIconPath = "M5 9h10v10H5V9zm2 2v6h6v-6H7zm2-6h10v10h-2V7H9V5z";
 
@@ -164,10 +170,16 @@ public partial class TranslationResultWindow : Window
 
         HighlightOverlay.BoxHoverChanged += OnOverlayBoxHoverChanged;
         HighlightOverlay.BoxClicked += OnOverlayBoxClicked;
+        ImgPaperFrame.RenderTransform = _imgTransform;
         ImgCanvasHost.SizeChanged += (_, _) =>
         {
-            if (_hasImage && _imgAutoFit)
-                FitImage();
+            if (!_hasImage) return;
+            if (_imgAutoFit) FitImage();
+            else
+            {
+                ClampPan(_imgScale, ref _imgPanX, ref _imgPanY);
+                ApplyImgTransform();
+            }
         };
         SizeChanged += (_, _) => UpdateResponsiveLayoutForWidth();
         PropertyChanged += (_, e) =>
@@ -460,6 +472,12 @@ public partial class TranslationResultWindow : Window
             HighlightOverlay.SetBoxes(null);
         }
 
+        if (_hasImage)
+        {
+            ImgContainer.Width = _imgPixelW;
+            ImgContainer.Height = _imgPixelH;
+            HighlightOverlay.Scale = 1.0;
+        }
         ImgPreview.Source = _origAvaloniaBitmap;
     }
 
@@ -1436,7 +1454,7 @@ public partial class TranslationResultWindow : Window
         HighlightOverlay.MergeMultiBoxAsGroupFrame = groupAsParagraph;
         var activeBoxes = GetActiveOverlayBoxes();
         HighlightOverlay.SetBoxes(activeBoxes.Count > 0 ? activeBoxes : null);
-        HighlightOverlay.Scale = _imgScale;
+        HighlightOverlay.Scale = 1.0;
         HighlightOverlay.LinkageEnabled = CanUseLinkage;
         HighlightOverlay.IsVisible = true;
 
@@ -1470,29 +1488,22 @@ public partial class TranslationResultWindow : Window
         }
         if (!any) return;
 
-        double scale = _imgScale > 0 ? _imgScale : 1.0;
-        double vpW = ImgScroll.Viewport.Width;
-        double vpH = ImgScroll.Viewport.Height;
+        double vpW = ImgCanvasHost.Bounds.Width;
+        double vpH = ImgCanvasHost.Bounds.Height;
         if (vpW <= 10 || vpH <= 10) return;
 
-        double rTop = minY * scale;
-        double rBot = maxY * scale;
-        double rLeft = minX * scale;
-        double rRight = maxX * scale;
-        double curY = ImgScroll.Offset.Y;
-        double curX = ImgScroll.Offset.X;
+        double cx = (minX + maxX) * 0.5;
+        double cy = (minY + maxY) * 0.5;
+        double screenX = cx * _imgScale + _imgPanX;
+        double screenY = cy * _imgScale + _imgPanY;
+        if (screenX >= 16 && screenX <= vpW - 16 && screenY >= 16 && screenY <= vpH - 16)
+            return;
 
-        double targetY = curY;
-        if (rTop < curY + 12 || rBot > curY + vpH - 12)
-            targetY = Math.Max(0, (rTop + rBot) * 0.5 - vpH * 0.5);
-
-        double targetX = curX;
-        if (rLeft < curX + 12 || rRight > curX + vpW - 12)
-            targetX = Math.Max(0, (rLeft + rRight) * 0.5 - vpW * 0.5);
-
-        double maxOffX = Math.Max(0, ImgScroll.Extent.Width - vpW);
-        double maxOffY = Math.Max(0, ImgScroll.Extent.Height - vpH);
-        ImgScroll.Offset = new Vector(Math.Clamp(targetX, 0, maxOffX), Math.Clamp(targetY, 0, maxOffY));
+        _zoomAnimTimer?.Stop();
+        _imgPanX = vpW * 0.5 - cx * _imgScale;
+        _imgPanY = vpH * 0.5 - cy * _imgScale;
+        ClampPan(_imgScale, ref _imgPanX, ref _imgPanY);
+        ApplyImgTransform();
     }
 
     private void ApplyHighlightClasses()
@@ -1914,28 +1925,91 @@ public partial class TranslationResultWindow : Window
         return Math.Clamp(Math.Min(fit, 1.0), MinZoom, 1.0);
     }
 
+    private void ClampPan(double scale, ref double panX, ref double panY)
+    {
+        if (!_hasImage) return;
+        const double pad = 20.0;
+        double vpW = ImgCanvasHost.Bounds.Width;
+        double vpH = ImgCanvasHost.Bounds.Height;
+        if (vpW <= 1 || vpH <= 1) return;
+
+        double sw = _imgPixelW * scale;
+        double sh = _imgPixelH * scale;
+        panX = sw + pad * 2 <= vpW
+            ? (vpW - sw) * 0.5
+            : Math.Clamp(panX, vpW - sw - pad, pad);
+        panY = sh + pad * 2 <= vpH
+            ? (vpH - sh) * 0.5
+            : Math.Clamp(panY, vpH - sh - pad, pad);
+    }
+
+    private void ApplyImgTransform()
+    {
+        if (!_hasImage) return;
+        _imgTransform.Matrix = new Avalonia.Matrix(_imgScale, 0, 0, _imgScale, _imgPanX, _imgPanY);
+        if (TxtZoomPct != null) TxtZoomPct.Text = $"{Math.Round(_imgScale * 100)}%";
+        UpdateZoomFitToggleUi();
+    }
+
     private void FitImage(bool showHud = false)
     {
         _zoomAnimTimer?.Stop();
-        _hasZoomAnchor = false;
         _imgAutoFit = true;
-        ImgPaperFrame.VerticalAlignment = _isTallImage ? VerticalAlignment.Top : VerticalAlignment.Center;
         double fit = ComputeFitScale();
-        _imgTargetScale = fit;
-        ApplyImageScale(fit);
+        _imgScale = _imgTargetScale = fit;
+
+        double vpW = ImgCanvasHost.Bounds.Width;
+        double vpH = ImgCanvasHost.Bounds.Height;
+        if (vpW > 1 && vpH > 1)
+        {
+            _imgPanX = (vpW - _imgPixelW * fit) * 0.5;
+            _imgPanY = _isTallImage ? 20.0 : (vpH - _imgPixelH * fit) * 0.5;
+            ClampPan(fit, ref _imgPanX, ref _imgPanY);
+        }
+        ApplyImgTransform();
     }
 
-    private void ApplyImageScale(double scale)
+    private void AnimateToFit()
     {
         if (!_hasImage) return;
-        _imgScale = Math.Clamp(scale, MinZoom, MaxZoom);
-        double w = Math.Max(1, _imgPixelW * _imgScale);
-        double h = Math.Max(1, _imgPixelH * _imgScale);
-        ImgContainer.Width = w;
-        ImgContainer.Height = h;
-        HighlightOverlay.Scale = _imgScale;
-        if (TxtZoomPct != null) TxtZoomPct.Text = $"{Math.Round(_imgScale * 100)}%";
-        UpdateZoomFitToggleUi();
+        _imgAutoFit = true;
+        _zoomAnimUseAnchor = false;
+        double fit = ComputeFitScale();
+        _imgTargetScale = fit;
+
+        double vpW = ImgCanvasHost.Bounds.Width;
+        double vpH = ImgCanvasHost.Bounds.Height;
+        _imgTargetPanX = (vpW - _imgPixelW * fit) * 0.5;
+        _imgTargetPanY = _isTallImage ? 20.0 : (vpH - _imgPixelH * fit) * 0.5;
+        ClampPan(fit, ref _imgTargetPanX, ref _imgTargetPanY);
+        EnsureZoomAnimTimer();
+    }
+
+    private void AnimateZoomCentered(double targetScale)
+    {
+        if (!_hasImage) return;
+        double vpW = ImgCanvasHost.Bounds.Width;
+        double vpH = ImgCanvasHost.Bounds.Height;
+        double cx = vpW * 0.5;
+        double cy = vpH * 0.5;
+        _zoomAnchorViewX = cx;
+        _zoomAnchorViewY = cy;
+        _zoomAnchorImgX = (cx - _imgPanX) / Math.Max(0.01, _imgScale);
+        _zoomAnchorImgY = (cy - _imgPanY) / Math.Max(0.01, _imgScale);
+        _imgTargetScale = Math.Clamp(targetScale, MinZoom, MaxZoom);
+        _zoomAnimUseAnchor = true;
+        EnsureZoomAnimTimer();
+    }
+
+    private void EnsureZoomAnimTimer()
+    {
+        if (_zoomAnimTimer == null)
+        {
+            _zoomAnimTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(16) };
+            _zoomAnimTimer.Tick += OnZoomAnimTick;
+        }
+        if (!_zoomAnimTimer.IsEnabled)
+            _zoomAnimTimer.Start();
     }
 
     private void UpdateZoomFitToggleUi()
@@ -1947,44 +2021,6 @@ public partial class TranslationResultWindow : Window
         ToolTip.SetTip(BtnZoomFitToggle, isOneToOne ? "适应窗口 (Ctrl+0)" : "原始大小 (100%)");
     }
 
-    private void StartSmoothZoomTo(double targetScale, AvaloniaPoint? anchorInScroll = null, AvaloniaPoint? anchorInImg = null)
-    {
-        if (!_hasImage) return;
-        _imgTargetScale = Math.Clamp(targetScale, MinZoom, MaxZoom);
-
-        if (anchorInScroll.HasValue && anchorInImg.HasValue)
-        {
-            _zoomAnchorViewX = anchorInScroll.Value.X;
-            _zoomAnchorViewY = anchorInScroll.Value.Y;
-            _zoomAnchorImgX = anchorInImg.Value.X / Math.Max(0.01, _imgScale);
-            _zoomAnchorImgY = anchorInImg.Value.Y / Math.Max(0.01, _imgScale);
-            _hasZoomAnchor = true;
-        }
-        else if (!_hasZoomAnchor)
-        {
-            double vpW = ImgScroll.Viewport.Width > 1 ? ImgScroll.Viewport.Width : ImgCanvasHost.Bounds.Width;
-            double vpH = ImgScroll.Viewport.Height > 1 ? ImgScroll.Viewport.Height : ImgCanvasHost.Bounds.Height;
-            const double framePad = 21.0;
-            _zoomAnchorViewX = vpW * 0.5;
-            _zoomAnchorViewY = vpH * 0.5;
-            _zoomAnchorImgX = ImgContainer.Width + framePad * 2 > vpW
-                ? (ImgScroll.Offset.X + _zoomAnchorViewX - framePad) / Math.Max(0.01, _imgScale)
-                : _imgPixelW * 0.5;
-            _zoomAnchorImgY = ImgContainer.Height + framePad * 2 > vpH
-                ? (ImgScroll.Offset.Y + _zoomAnchorViewY - framePad) / Math.Max(0.01, _imgScale)
-                : _imgPixelH * 0.5;
-            _hasZoomAnchor = true;
-        }
-
-        if (_zoomAnimTimer == null)
-        {
-            _zoomAnimTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(16) };
-            _zoomAnimTimer.Tick += OnZoomAnimTick;
-        }
-        if (!_zoomAnimTimer.IsEnabled)
-            _zoomAnimTimer.Start();
-    }
-
     private void OnZoomAnimTick(object? sender, EventArgs e)
     {
         if (!_hasImage)
@@ -1993,92 +2029,99 @@ public partial class TranslationResultWindow : Window
             return;
         }
 
-        double diff = _imgTargetScale - _imgScale;
-        double next = Math.Abs(diff) < 0.0015 ? _imgTargetScale : _imgScale + diff * 0.35;
-        ApplyImageScale(next);
+        const double ease = 0.34;
+        double sDiff = _imgTargetScale - _imgScale;
+        _imgScale = Math.Abs(sDiff) < 0.0012 ? _imgTargetScale : _imgScale + sDiff * ease;
 
-        if (_hasZoomAnchor)
+        bool done;
+        if (_zoomAnimUseAnchor)
         {
-            ImgScroll.UpdateLayout();
-            const double framePad = 21.0;
-            double vpW = ImgScroll.Viewport.Width;
-            double vpH = ImgScroll.Viewport.Height;
-            double contentW = ImgContainer.Width + framePad * 2;
-            double contentH = ImgContainer.Height + framePad * 2;
-
-            double offX = contentW > vpW
-                ? Math.Clamp(framePad + _zoomAnchorImgX * _imgScale - _zoomAnchorViewX, 0, Math.Max(0, ImgScroll.Extent.Width - vpW))
-                : 0;
-            double offY = contentH > vpH
-                ? Math.Clamp(framePad + _zoomAnchorImgY * _imgScale - _zoomAnchorViewY, 0, Math.Max(0, ImgScroll.Extent.Height - vpH))
-                : 0;
-            ImgScroll.Offset = new Vector(offX, offY);
+            _imgPanX = _zoomAnchorViewX - _zoomAnchorImgX * _imgScale;
+            _imgPanY = _zoomAnchorViewY - _zoomAnchorImgY * _imgScale;
+            ClampPan(_imgScale, ref _imgPanX, ref _imgPanY);
+            done = Math.Abs(_imgTargetScale - _imgScale) < 0.0012;
+        }
+        else
+        {
+            double xDiff = _imgTargetPanX - _imgPanX;
+            double yDiff = _imgTargetPanY - _imgPanY;
+            _imgPanX = Math.Abs(xDiff) < 0.4 ? _imgTargetPanX : _imgPanX + xDiff * ease;
+            _imgPanY = Math.Abs(yDiff) < 0.4 ? _imgTargetPanY : _imgPanY + yDiff * ease;
+            ClampPan(_imgScale, ref _imgPanX, ref _imgPanY);
+            done = Math.Abs(_imgTargetScale - _imgScale) < 0.0012
+                && Math.Abs(_imgTargetPanX - _imgPanX) < 0.4
+                && Math.Abs(_imgTargetPanY - _imgPanY) < 0.4;
         }
 
-        if (Math.Abs(_imgTargetScale - _imgScale) < 0.0015)
-        {
-            _zoomAnimTimer?.Stop();
-            _hasZoomAnchor = false;
-        }
+        ApplyImgTransform();
+        if (done) _zoomAnimTimer?.Stop();
     }
 
     private void OnZoomOutClick(object? sender, RoutedEventArgs e)
     {
         if (!_hasImage) return;
         _imgAutoFit = false;
-        _hasZoomAnchor = false;
-        StartSmoothZoomTo(_imgTargetScale / 1.2);
+        double baseScale = _zoomAnimTimer?.IsEnabled == true ? _imgTargetScale : _imgScale;
+        AnimateZoomCentered(baseScale / 1.2);
     }
 
     private void OnZoomInClick(object? sender, RoutedEventArgs e)
     {
         if (!_hasImage) return;
         _imgAutoFit = false;
-        _hasZoomAnchor = false;
-        StartSmoothZoomTo(_imgTargetScale * 1.2);
+        double baseScale = _zoomAnimTimer?.IsEnabled == true ? _imgTargetScale : _imgScale;
+        AnimateZoomCentered(baseScale * 1.2);
     }
 
     private void OnZoomFitToggleClick(object? sender, RoutedEventArgs e)
     {
         if (!_hasImage) return;
-        _hasZoomAnchor = false;
         bool isOneToOne = !_imgAutoFit && Math.Abs(_imgScale - 1.0) < 0.015;
         if (isOneToOne)
-        {
-            _imgAutoFit = true;
-            ImgPaperFrame.VerticalAlignment = _isTallImage ? VerticalAlignment.Top : VerticalAlignment.Center;
-            StartSmoothZoomTo(ComputeFitScale());
-        }
+            AnimateToFit();
         else
         {
             _imgAutoFit = false;
-            StartSmoothZoomTo(1.0);
+            AnimateZoomCentered(1.0);
         }
     }
 
-    private void OnImgCanvasDoubleTapped(object? sender, TappedEventArgs e)
-    {
-        if (!_hasImage) return;
-        _hasZoomAnchor = false;
-        _imgAutoFit = true;
-        ImgPaperFrame.VerticalAlignment = _isTallImage ? VerticalAlignment.Top : VerticalAlignment.Center;
-        StartSmoothZoomTo(ComputeFitScale());
-    }
+    private void OnImgCanvasDoubleTapped(object? sender, TappedEventArgs e) => AnimateToFit();
 
     private void OnImgCanvasWheel(object? sender, PointerWheelEventArgs e)
     {
         if (!_hasImage) return;
-        // 超长竖图：直接滚轮浏览，Ctrl+滚轮缩放；常规图：直接滚轮缩放，免去按住修饰键
-        if (_isTallImage && !e.KeyModifiers.HasFlag(KeyModifiers.Control)) return;
         if (Math.Abs(e.Delta.Y) < 1e-6) return;
 
-        double factor = Math.Pow(1.14, e.Delta.Y);
-        double baseTarget = _zoomAnimTimer?.IsEnabled == true ? _imgTargetScale : _imgScale;
-        double target = Math.Clamp(baseTarget * factor, MinZoom, MaxZoom);
-        if (Math.Abs(target - _imgScale) < 0.001 && Math.Abs(target - _imgTargetScale) < 0.001) return;
+        // 超长竖图：直接滚轮浏览，Ctrl+滚轮缩放；常规图：直接滚轮缩放
+        if (_isTallImage && !e.KeyModifiers.HasFlag(KeyModifiers.Control))
+        {
+            _zoomAnimTimer?.Stop();
+            _imgPanY += e.Delta.Y * 72.0;
+            ClampPan(_imgScale, ref _imgPanX, ref _imgPanY);
+            ApplyImgTransform();
+            e.Handled = true;
+            return;
+        }
 
+        double factor = Math.Pow(1.14, e.Delta.Y);
+        var cursor = e.GetPosition(ImgCanvasHost);
+        bool animRunning = _zoomAnimTimer?.IsEnabled == true && _zoomAnimUseAnchor;
+        if (!animRunning
+            || Math.Abs(cursor.X - _zoomAnchorViewX) > 4.0
+            || Math.Abs(cursor.Y - _zoomAnchorViewY) > 4.0)
+        {
+            _zoomAnchorViewX = cursor.X;
+            _zoomAnchorViewY = cursor.Y;
+            _zoomAnchorImgX = (cursor.X - _imgPanX) / Math.Max(0.01, _imgScale);
+            _zoomAnchorImgY = (cursor.Y - _imgPanY) / Math.Max(0.01, _imgScale);
+        }
+
+        double baseTarget = animRunning ? _imgTargetScale : _imgScale;
+        _imgTargetScale = Math.Clamp(baseTarget * factor, MinZoom, MaxZoom);
         _imgAutoFit = false;
-        StartSmoothZoomTo(target, e.GetPosition(ImgScroll), e.GetPosition(ImgContainer));
+        _zoomAnimUseAnchor = true;
+        EnsureZoomAnimTimer();
         e.Handled = true;
     }
 
@@ -2086,11 +2129,11 @@ public partial class TranslationResultWindow : Window
     {
         if (!_hasImage || !e.GetCurrentPoint(ImgCanvasHost).Properties.IsLeftButtonPressed) return;
         _zoomAnimTimer?.Stop();
-        _hasZoomAnchor = false;
         _imgPanning = true;
         _imgPanCaptured = false;
         _imgPanStart = e.GetPosition(ImgCanvasHost);
-        _imgPanStartOffset = ImgScroll.Offset;
+        _imgPanStartX = _imgPanX;
+        _imgPanStartY = _imgPanY;
     }
 
     private void OnImgCanvasPointerMoved(object? sender, PointerEventArgs e)
@@ -2111,11 +2154,10 @@ public partial class TranslationResultWindow : Window
                 e.Pointer.Capture(ImgCanvasHost);
             }
             ImgCanvasHost.Cursor = new Cursor(StandardCursorType.SizeAll);
-            double maxOffX = Math.Max(0, ImgScroll.Extent.Width - ImgScroll.Viewport.Width);
-            double maxOffY = Math.Max(0, ImgScroll.Extent.Height - ImgScroll.Viewport.Height);
-            ImgScroll.Offset = new Vector(
-                Math.Clamp(_imgPanStartOffset.X - delta.X, 0, maxOffX),
-                Math.Clamp(_imgPanStartOffset.Y - delta.Y, 0, maxOffY));
+            _imgPanX = _imgPanStartX + delta.X;
+            _imgPanY = _imgPanStartY + delta.Y;
+            ClampPan(_imgScale, ref _imgPanX, ref _imgPanY);
+            ApplyImgTransform();
             e.Handled = true;
         }
     }
@@ -3285,7 +3327,7 @@ public partial class TranslationResultWindow : Window
         if (ctrl && !shift && e.Key == Key.R) { e.Handled = true; _ = DoTranslateAsync(); return; }
         if (_hasImage && ctrl && (e.Key is Key.OemPlus or Key.Add)) { e.Handled = true; OnZoomInClick(null, new RoutedEventArgs()); return; }
         if (_hasImage && ctrl && (e.Key is Key.OemMinus or Key.Subtract)) { e.Handled = true; OnZoomOutClick(null, new RoutedEventArgs()); return; }
-        if (_hasImage && ctrl && (e.Key is Key.D0 or Key.NumPad0)) { e.Handled = true; _hasZoomAnchor = false; _imgAutoFit = true; ImgPaperFrame.VerticalAlignment = _isTallImage ? VerticalAlignment.Top : VerticalAlignment.Center; StartSmoothZoomTo(ComputeFitScale()); return; }
+        if (_hasImage && ctrl && (e.Key is Key.D0 or Key.NumPad0)) { e.Handled = true; AnimateToFit(); return; }
         if (e.Key == Key.Escape)
         {
             if (CmbSourceLang.IsDropDownOpen || CmbTargetLang.IsDropDownOpen) return;

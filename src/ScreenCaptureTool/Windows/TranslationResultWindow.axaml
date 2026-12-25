@@ -325,13 +325,12 @@
                         PointerCaptureLost="OnImgCanvasPointerCaptureLost"
                         DoubleTapped="OnImgCanvasDoubleTapped">
                     <Grid>
-                        <ScrollViewer x:Name="ImgScroll"
-                                      HorizontalScrollBarVisibility="Auto"
-                                      VerticalScrollBarVisibility="Auto">
+                        <Canvas x:Name="ImgViewport"
+                                Background="Transparent"
+                                ClipToBounds="True">
                             <Border x:Name="ImgPaperFrame"
-                                    Margin="20"
-                                    HorizontalAlignment="Center"
-                                    VerticalAlignment="Center"
+                                    Canvas.Left="0" Canvas.Top="0"
+                                    RenderTransformOrigin="0,0"
                                     BorderBrush="{DynamicResource SctBorderBrush}"
                                     BorderThickness="1"
                                     BoxShadow="{DynamicResource SctWorkspaceCardShadow}">
@@ -344,7 +343,7 @@
                                                                   VerticalAlignment="Stretch" />
                                 </Panel>
                             </Border>
-                        </ScrollViewer>
+                        </Canvas>
 
                         <!-- 翻译图按需生成遮罩 -->
                         <Border x:Name="ImgTranslatingOverlay" IsVisible="False"
