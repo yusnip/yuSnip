@@ -571,10 +571,13 @@ public partial class SettingsWindow : Window
         if (RadLocalMtLite != null) RadLocalMtLite.IsChecked = localTier == "Lite";
         if (RadLocalMtPro != null) RadLocalMtPro.IsChecked = localTier == "Pro";
         int idleMins = AppSettings.NormalizeTranslateLocalIdleMinutes(s.TranslateLocalIdleMinutes);
-        if (RadLocalMtIdle0 != null) RadLocalMtIdle0.IsChecked = idleMins == 0;
-        if (RadLocalMtIdle2 != null) RadLocalMtIdle2.IsChecked = idleMins == 2;
-        if (RadLocalMtIdle5 != null) RadLocalMtIdle5.IsChecked = idleMins == 5;
-        if (RadLocalMtIdleKeep != null) RadLocalMtIdleKeep.IsChecked = idleMins < 0;
+        if (RadModelIdleImmediate != null) RadModelIdleImmediate.IsChecked = idleMins == 0;
+        if (RadModelIdleAuto != null) RadModelIdleAuto.IsChecked = idleMins > 0;
+        if (RadModelIdleResident != null) RadModelIdleResident.IsChecked = idleMins < 0;
+        SelectComboTag(CmbModelIdleOcr, AppSettings.NormalizeModelIdleOverride(s.ModelIdleOcr));
+        SelectComboTag(CmbModelIdleMatting, AppSettings.NormalizeModelIdleOverride(s.ModelIdleMatting));
+        SelectComboTag(CmbModelIdleInpaint, AppSettings.NormalizeModelIdleOverride(s.ModelIdleInpaint));
+        SelectComboTag(CmbModelIdleLocalMt, AppSettings.NormalizeModelIdleOverride(s.ModelIdleLocalMt));
 
         string trMode = s.ToTranslationConfig().Mode == TranslationMode.ImageToImage ? "ImageToImage" : "ImageToText";
         RadTranslateImageToText.IsChecked = trMode == "ImageToText";
@@ -911,10 +914,9 @@ public partial class SettingsWindow : Window
             AutoSaveSettings();
             UpdateLocalMtCardUi();
         };
-        if (RadLocalMtIdle0 != null) RadLocalMtIdle0.IsCheckedChanged += (_, _) => AutoSaveSettings();
-        if (RadLocalMtIdle2 != null) RadLocalMtIdle2.IsCheckedChanged += (_, _) => AutoSaveSettings();
-        if (RadLocalMtIdle5 != null) RadLocalMtIdle5.IsCheckedChanged += (_, _) => AutoSaveSettings();
-        if (RadLocalMtIdleKeep != null) RadLocalMtIdleKeep.IsCheckedChanged += (_, _) => AutoSaveSettings();
+        if (RadModelIdleImmediate != null) RadModelIdleImmediate.IsCheckedChanged += (_, _) => OnModelIdlePolicyChanged();
+        if (RadModelIdleAuto != null) RadModelIdleAuto.IsCheckedChanged += (_, _) => OnModelIdlePolicyChanged();
+        if (RadModelIdleResident != null) RadModelIdleResident.IsCheckedChanged += (_, _) => OnModelIdlePolicyChanged();
 
         TxtBaiduAppId.LostFocus += (_, _) => AutoSaveSettings();
         TxtBaiduSecretKey.LostFocus += (_, _) => AutoSaveSettings();
@@ -1118,10 +1120,13 @@ public partial class SettingsWindow : Window
 
             if (RadLocalMtLite?.IsChecked == true) _settings.TranslateLocalTier = "Lite";
             else if (RadLocalMtPro?.IsChecked == true) _settings.TranslateLocalTier = "Pro";
-            if (RadLocalMtIdle0?.IsChecked == true) _settings.TranslateLocalIdleMinutes = 0;
-            else if (RadLocalMtIdle5?.IsChecked == true) _settings.TranslateLocalIdleMinutes = 5;
-            else if (RadLocalMtIdleKeep?.IsChecked == true) _settings.TranslateLocalIdleMinutes = -1;
-            else if (RadLocalMtIdle2?.IsChecked == true) _settings.TranslateLocalIdleMinutes = 2;
+            if (RadModelIdleImmediate?.IsChecked == true) _settings.TranslateLocalIdleMinutes = 0;
+            else if (RadModelIdleResident?.IsChecked == true) _settings.TranslateLocalIdleMinutes = -1;
+            else if (RadModelIdleAuto?.IsChecked == true) _settings.TranslateLocalIdleMinutes = 3;
+            _settings.ModelIdleOcr = ReadComboTag(CmbModelIdleOcr, "Follow");
+            _settings.ModelIdleMatting = ReadComboTag(CmbModelIdleMatting, "Follow");
+            _settings.ModelIdleInpaint = ReadComboTag(CmbModelIdleInpaint, "Follow");
+            _settings.ModelIdleLocalMt = ReadComboTag(CmbModelIdleLocalMt, "Follow");
 
             if (TxtBaiduAppId != null) _settings.BaiduAppId = (TxtBaiduAppId.Text ?? "").Trim();
             if (TxtBaiduSecretKey != null) _settings.BaiduSecretKey = (TxtBaiduSecretKey.Text ?? "").Trim();
@@ -2195,7 +2200,7 @@ public partial class SettingsWindow : Window
         {
             TxtTranslateProviderHint.Text = activeTag switch
             {
-                "Bing" => "免配置国内直连，支持百余语种；图片到图片模式复用本机 LaMa 无痕修复。",
+                "Bing" => "免配置国内直连，支持百余语种；图片到图片模式复用本机无痕背景修复。",
                 "Local" => "完全离线运行，按需下载 Mozilla Bergamot（中英互译）或腾讯混元 Hy-MT3（102 语种）。",
                 "Baidu" => "使用自有百度翻译开放平台密钥；图片翻译默认本机合成省图片额度，也可切换云端原厂。",
                 "Youdao" => "使用自有有道智云密钥；图片翻译默认本机合成省图片额度，也可切换云端原厂。",
@@ -2302,13 +2307,61 @@ public partial class SettingsWindow : Window
             if (TxtTranslateModeHint != null)
                 TxtTranslateModeHint.Text = useCloudApi
                     ? "图片到文本：OCR 识别后翻译为纯文本；图片到图片：由服务商原厂图片接口直接返回译文图。"
-                    : "图片到文本：OCR 识别后翻译为纯文本；图片到图片：本机 OCR + LaMa 无痕修复与重排，文本由所选引擎翻译。";
+                    : "图片到文本：OCR 识别后翻译为纯文本；图片到图片：本机 OCR + 无痕背景修复与重排，文本由所选引擎翻译。";
 
             if (RadTranslateImageToImage != null)
                 ToolTip.SetTip(RadTranslateImageToImage, useCloudApi
                     ? "直接调用百度/有道原厂图片翻译接口（按次计费，免本地修复组件）"
-                    : "复用本机 OCR + LaMa 修复 + 所选翻译引擎（省图片额度）");
+                    : "复用本机 OCR + 无痕背景修复 + 所选翻译引擎（省图片额度）");
         }
+    }
+
+    private void OnModelIdlePolicyChanged()
+    {
+        if (_isLoading) return;
+        AutoSaveSettings();
+        ApplyCurrentModelIdlePolicies();
+    }
+
+    private void OnModelIdleOverrideSelectionChanged(object? sender, SelectionChangedEventArgs e)
+    {
+        if (_isLoading) return;
+        AutoSaveSettings();
+        ApplyCurrentModelIdlePolicies();
+    }
+
+    private void ApplyCurrentModelIdlePolicies()
+    {
+        Services.CaptureSession.ApplyOcrIdlePolicyIfLoaded(_settings.EffectiveOcrIdleMinutes);
+        Core.Matting.MattingService.Instance.ApplyIdlePolicyIfIdle(_settings.EffectiveMattingIdleMinutes);
+        Core.Translation.NeuralInpaintingService.Instance.ApplyIdlePolicyIfIdle(_settings.EffectiveInpaintIdleMinutes);
+        int localMtIdle = _settings.EffectiveLocalMtIdleMinutes;
+        Core.Translation.LocalMtProWorker.Instance.ApplyIdlePolicyIfIdle(localMtIdle);
+        Core.Translation.BergamotService.Instance.ApplyIdlePolicyIfIdle(localMtIdle);
+    }
+
+    private static void SelectComboTag(ComboBox? combo, string tag)
+    {
+        if (combo == null) return;
+        foreach (var item in combo.Items)
+        {
+            if (item is ComboBoxItem cbi && string.Equals(cbi.Tag?.ToString(), tag, StringComparison.OrdinalIgnoreCase))
+            {
+                combo.SelectedItem = cbi;
+                return;
+            }
+        }
+        if (combo.Items.Count > 0) combo.SelectedIndex = 0;
+    }
+
+    private static string ReadComboTag(ComboBox? combo, string fallback)
+    {
+        if (combo?.SelectedItem is ComboBoxItem cbi)
+        {
+            string? tag = cbi.Tag?.ToString();
+            if (!string.IsNullOrWhiteSpace(tag)) return tag;
+        }
+        return fallback;
     }
 
     private void PopulateTranslateLanguages(string? currentCode)
@@ -3899,7 +3952,7 @@ public partial class SettingsWindow : Window
     {
         DepIds.Ocr => "OCR 识别引擎",
         DepIds.Matting => "抠图模型",
-        DepIds.Inpaint => "背景修复模型（LaMa）",
+        DepIds.Inpaint => "消除与背景修复模型",
         DepIds.MtLite => "本地翻译 · 轻量包",
         DepIds.MtPro => "本地翻译 · 高精包",
         _ => "FFmpeg 录屏引擎",
@@ -7778,7 +7831,7 @@ public partial class SettingsWindow : Window
         _searchIndex.Add(new SettingSearchItem
         {
             Id = "translate.inpaint", Page = SettingsPage.Translate, Category = "OCR与翻译",
-            Title = "背景修复精度", Description = "图片到图片模式下控制本机 LaMa 文字擦除后的背景修补精细度（极速 / 标准 / 精修）。",
+            Title = "背景修复精度", Description = "图片到图片模式下控制本机文字擦除后的背景修补精细度（极速 / 标准 / 精修）。",
             Keywords = "inpaint lama xiufu beijing 背景修复 修复精度 极速 标准 精修 图片到图片",
             GetTarget = () => RadTranslateInpaintStandard
         });
@@ -7964,6 +8017,16 @@ public partial class SettingsWindow : Window
             Keywords = "maikefeng yinliang volume ji 麦克风音量 占比 音量 大小",
             PrepareAction = () => SwitchTab(RadInteractTabRecord),
             GetTarget = () => NsdRecMicVol
+        });
+        _searchIndex.Add(new SettingSearchItem
+        {
+            Id = "deps.memory",
+            Page = SettingsPage.Deps,
+            Category = "依赖运行",
+            Title = "模型内存策略",
+            Description = "统一管理 OCR、抠图、消除与背景修复及本地翻译模型的空闲释放策略（用完即释 / 自动释放 / 常驻）。",
+            Keywords = "memory neicun idle 内存 空闲释放 常驻 用完即释 自动释放 ocr 抠图 消除 背景修复 本地翻译 lama",
+            GetTarget = () => CardModelMemory
         });
         _searchIndex.Add(new SettingSearchItem
         {

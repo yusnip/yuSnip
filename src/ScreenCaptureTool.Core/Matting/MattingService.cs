@@ -33,6 +33,9 @@ public sealed class MattingService : IDisposable
 
     private readonly object _syncLock = new();
     private readonly Dictionary<MattingModelType, InferenceSession> _sessions = new();
+    private int _activeCalls;
+    private int _lastIdleMinutes = 3;
+    private Timer? _idleTimer;
     private bool _isDisposed;
 
     private MattingService() { }
@@ -63,13 +66,24 @@ public sealed class MattingService : IDisposable
                 if (_isDisposed)
                     return MattingResult.Fail("抠图服务已释放");
 
-                session = GetOrCreateSession(type);
+                _activeCalls++;
+                _idleTimer?.Dispose();
+                _idleTimer = null;
+                try
+                {
+                    session = GetOrCreateSession(type);
+                }
+                catch
+                {
+                    if (_activeCalls > 0) _activeCalls--;
+                    throw;
+                }
             }
-
-            ct.ThrowIfCancellationRequested();
 
             try
             {
+                ct.ThrowIfCancellationRequested();
+
                 using var srcMat = BitmapToMat(sourceBitmap);
                 ct.ThrowIfCancellationRequested();
 
@@ -96,6 +110,10 @@ public sealed class MattingService : IDisposable
             {
                 AppLogger.Error($"智能抠图异常 [{type}]", ex);
                 return MattingResult.Fail($"抠图失败: {ex.Message}");
+            }
+            finally
+            {
+                ExitCall();
             }
         }, ct);
     }
@@ -446,12 +464,103 @@ public sealed class MattingService : IDisposable
         return dstBitmap;
     }
 
+    private void ExitCall()
+    {
+        TouchIdleUnload(AppSettings.Current.EffectiveMattingIdleMinutes, decrementActive: true);
+    }
+
+    /// <summary>按策略计划抠图模型释放（-1 常驻 / 0 用完即释 / &gt;0 空闲 N 分钟释放）。</summary>
+    public void TouchIdleUnload(int idleMinutes, bool decrementActive = false)
+    {
+        bool unloadNow = false;
+        lock (_syncLock)
+        {
+            if (decrementActive && _activeCalls > 0) _activeCalls--;
+            _lastIdleMinutes = idleMinutes < 0 ? -1 : Math.Clamp(idleMinutes, 0, 60);
+            if (_activeCalls > 0) return;
+            if (_lastIdleMinutes < 0)
+            {
+                _idleTimer?.Dispose();
+                _idleTimer = null;
+            }
+            else if (_lastIdleMinutes == 0)
+            {
+                _idleTimer?.Dispose();
+                _idleTimer = null;
+                unloadNow = _sessions.Count > 0;
+            }
+            else if (!_isDisposed && _sessions.Count > 0)
+            {
+                ArmIdleTimerLocked(_lastIdleMinutes);
+            }
+        }
+        if (unloadNow)
+        {
+            UnloadModels();
+            AppLogger.Info("[智能抠图] 用完即释，已释放抠图模型内存");
+        }
+    }
+
+    /// <summary>更新空闲释放策略；若当前空闲立即生效（0 放到后台线程释放避免卡顿 UI）。</summary>
+    public void ApplyIdlePolicyIfIdle(int idleMinutes)
+    {
+        bool unloadNow = false;
+        lock (_syncLock)
+        {
+            _lastIdleMinutes = idleMinutes < 0 ? -1 : Math.Clamp(idleMinutes, 0, 60);
+            if (_activeCalls > 0) return;
+            if (_lastIdleMinutes < 0)
+            {
+                _idleTimer?.Dispose();
+                _idleTimer = null;
+            }
+            else if (_lastIdleMinutes == 0)
+            {
+                _idleTimer?.Dispose();
+                _idleTimer = null;
+                unloadNow = _sessions.Count > 0;
+            }
+            else if (!_isDisposed && _sessions.Count > 0)
+            {
+                ArmIdleTimerLocked(_lastIdleMinutes);
+            }
+        }
+        if (unloadNow)
+        {
+            _ = Task.Run(() =>
+            {
+                bool shouldUnload;
+                lock (_syncLock) shouldUnload = _activeCalls == 0 && _lastIdleMinutes == 0 && _sessions.Count > 0;
+                if (shouldUnload)
+                {
+                    UnloadModels();
+                    AppLogger.Info("[智能抠图] 已按策略释放抠图模型内存");
+                }
+            });
+        }
+    }
+
+    private void ArmIdleTimerLocked(int idleMinutes)
+    {
+        _idleTimer?.Dispose();
+        _idleTimer = new Timer(_ =>
+        {
+            bool shouldUnload;
+            lock (_syncLock) shouldUnload = _activeCalls == 0 && _lastIdleMinutes > 0 && _sessions.Count > 0;
+            if (!shouldUnload) return;
+            UnloadModels();
+            AppLogger.Info("[智能抠图] 空闲超时已自动卸载释放内存");
+        }, null, TimeSpan.FromMinutes(idleMinutes), Timeout.InfiniteTimeSpan);
+    }
+
     public void Dispose()
     {
         lock (_syncLock)
         {
             if (_isDisposed) return;
             _isDisposed = true;
+            _idleTimer?.Dispose();
+            _idleTimer = null;
 
             foreach (var session in _sessions.Values)
             {
@@ -469,6 +578,8 @@ public sealed class MattingService : IDisposable
     {
         lock (_syncLock)
         {
+            _idleTimer?.Dispose();
+            _idleTimer = null;
             foreach (var session in _sessions.Values)
             {
                 try { session.Dispose(); } catch { }

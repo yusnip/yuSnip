@@ -7,6 +7,7 @@ using System.Linq;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.ML.OnnxRuntime;
 using Microsoft.ML.OnnxRuntime.Tensors;
@@ -23,6 +24,9 @@ public class PaddleOcrService : IDisposable
 {
     private readonly object _lock = new object();
     private bool _disposed;
+    private int _activeCalls;
+    private int _lastIdleMinutes = 3;
+    private Timer? _idleTimer;
 
     // ONNX 推理会话
     private InferenceSession? _detSession;
@@ -480,12 +484,94 @@ public class PaddleOcrService : IDisposable
         catch { }
     }
 
+    /// <summary>卸载 det/rec 推理会话但不销毁实例，下次调用时按需重建。</summary>
+    public void UnloadSessions()
+    {
+        lock (_lock)
+        {
+            _idleTimer?.Dispose();
+            _idleTimer = null;
+            _detSession?.Dispose();
+            _recSession?.Dispose();
+            _detSession = null;
+            _recSession = null;
+        }
+    }
+
+    /// <summary>按用户空闲策略计划 OCR 会话释放（-1 常驻 / 0 用完即释 / &gt;0 空闲 N 分钟释放）。</summary>
+    public void TouchIdleUnload(int idleMinutes, bool runInBackgroundIfImmediate = true)
+    {
+        bool unloadNow = false;
+        lock (_lock)
+        {
+            _lastIdleMinutes = idleMinutes < 0 ? -1 : Math.Clamp(idleMinutes, 0, 60);
+            if (_activeCalls > 0) return;
+            if (_lastIdleMinutes < 0)
+            {
+                _idleTimer?.Dispose();
+                _idleTimer = null;
+            }
+            else if (_lastIdleMinutes == 0)
+            {
+                _idleTimer?.Dispose();
+                _idleTimer = null;
+                unloadNow = _detSession != null || _recSession != null;
+            }
+            else if (!_disposed && (_detSession != null || _recSession != null))
+            {
+                ArmIdleTimerLocked(_lastIdleMinutes);
+            }
+        }
+        if (!unloadNow) return;
+        if (runInBackgroundIfImmediate)
+        {
+            _ = Task.Run(() =>
+            {
+                lock (_lock)
+                {
+                    if (_activeCalls > 0 || _lastIdleMinutes != 0) return;
+                    _detSession?.Dispose();
+                    _recSession?.Dispose();
+                    _detSession = null;
+                    _recSession = null;
+                }
+                AppLogger.Info("[OCR] 已按策略释放识别模型内存");
+            });
+        }
+        else
+        {
+            UnloadSessions();
+            AppLogger.Info("[OCR] 用完即释，已释放识别模型内存");
+        }
+    }
+
+    private void ArmIdleTimerLocked(int idleMinutes)
+    {
+        _idleTimer?.Dispose();
+        _idleTimer = new Timer(_ =>
+        {
+            bool unloaded = false;
+            lock (_lock)
+            {
+                if (_activeCalls > 0 || _lastIdleMinutes <= 0 || (_detSession == null && _recSession == null)) return;
+                _detSession?.Dispose();
+                _recSession?.Dispose();
+                _detSession = null;
+                _recSession = null;
+                unloaded = true;
+            }
+            if (unloaded) AppLogger.Info("[OCR] 空闲超时已自动卸载释放内存");
+        }, null, TimeSpan.FromMinutes(idleMinutes), Timeout.InfiniteTimeSpan);
+    }
+
     public void Dispose()
     {
         lock (_lock)
         {
             if (!_disposed)
             {
+                _idleTimer?.Dispose();
+                _idleTimer = null;
                 _detSession?.Dispose();
                 _recSession?.Dispose();
                 _detSession = null;
@@ -501,22 +587,33 @@ public class PaddleOcrService : IDisposable
 
     private OcrResultData RunOcrPipeline(Bitmap bitmap)
     {
-        // 透明背景贴图修复：位图存 BMP 再解码时 alpha 会被丢弃，透明像素变黑。
-        // ClearType 文字在透明底上 RGB 本身接近黑色 → 黑底黑字，det 完全检测不到。
-        // 含真实 alpha 的图先合成到白底；白底仍无结果（如白字透明底）再合成黑底重试。
-        if (HasPartialAlpha(bitmap))
+        _activeCalls++;
+        _idleTimer?.Dispose();
+        _idleTimer = null;
+        try
         {
-            using (var whiteBg = FlattenAlpha(bitmap, Color.White))
+            // 透明背景贴图修复：位图存 BMP 再解码时 alpha 会被丢弃，透明像素变黑。
+            // ClearType 文字在透明底上 RGB 本身接近黑色 → 黑底黑字，det 完全检测不到。
+            // 含真实 alpha 的图先合成到白底；白底仍无结果（如白字透明底）再合成黑底重试。
+            if (HasPartialAlpha(bitmap))
             {
-                var result = RunOcrPipelineCore(whiteBg);
-                if (result.Boxes.Count > 0) return result;
+                using (var whiteBg = FlattenAlpha(bitmap, Color.White))
+                {
+                    var result = RunOcrPipelineCore(whiteBg);
+                    if (result.Boxes.Count > 0) return result;
+                }
+                using (var blackBg = FlattenAlpha(bitmap, Color.Black))
+                {
+                    return RunOcrPipelineCore(blackBg);
+                }
             }
-            using (var blackBg = FlattenAlpha(bitmap, Color.Black))
-            {
-                return RunOcrPipelineCore(blackBg);
-            }
+            return RunOcrPipelineCore(bitmap);
         }
-        return RunOcrPipelineCore(bitmap);
+        finally
+        {
+            if (_activeCalls > 0) _activeCalls--;
+            TouchIdleUnload(AppSettings.Current.EffectiveOcrIdleMinutes, runInBackgroundIfImmediate: false);
+        }
     }
 
     /// <summary>检测位图是否含 alpha 通道且存在非完全不透明的像素（有任何透明/半透明区域）。</summary>

@@ -194,9 +194,17 @@ public sealed class CaptureSession
         Task.Run(() =>
         {
             try { victim.Dispose(); } catch { }
-            if (AppLogger.DetailedLoggingEnabled) AppLogger.Debug("OCR 引擎空闲超过 10 分钟，ONNX 会话已释放（下次使用时重建）");
+            if (AppLogger.DetailedLoggingEnabled) AppLogger.Debug($"OCR 引擎空闲超过 {idleTimeout.TotalMinutes:0.#} 分钟，ONNX 会话已释放（下次使用时重建）");
         });
         return true;
+    }
+
+    /// <summary>若共享 OCR 实例已创建，立即应用新的空闲释放策略（不触发懒加载）。</summary>
+    public static void ApplyOcrIdlePolicyIfLoaded(int idleMinutes)
+    {
+        ScreenCaptureTool.Core.Capture.PaddleOcrService? svc;
+        lock (_ocrServiceLock) svc = _ocrService;
+        svc?.TouchIdleUnload(idleMinutes);
     }
 
     private readonly AppSettings _settings;
@@ -2388,6 +2396,8 @@ public sealed class CaptureSession
             }
             finally
             {
+                ScreenCaptureTool.Core.Translation.NeuralInpaintingService.Instance.TouchIdleUnload(
+                    AppSettings.Current.EffectiveInpaintIdleMinutes);
                 if (ReferenceEquals(eraseInpaintCts, cts))
                 {
                     eraseInpaintCts = null;

@@ -268,8 +268,16 @@ namespace ScreenCaptureTool.Core
         public string TranslateLocalTier = "Pro";
         /// <summary>用户是否已显式选择过本地翻译模型档位（设置页切换或首次弹窗确认后置为 true）。</summary>
         public bool TranslateLocalTierChosen = false;
-        /// <summary>本地翻译模型空闲自动释放时长（分钟）：-1（常驻）/ 0（用完即释）/ 2（默认）/ 5。</summary>
-        public int TranslateLocalIdleMinutes = 2;
+        /// <summary>全局模型空闲自动释放策略（分钟）：-1（常驻）/ 0（用完即释）/ 3（自动释放，默认；旧值 2/5 自动迁移为 3）。</summary>
+        public int TranslateLocalIdleMinutes = 3;
+        /// <summary>OCR 识别引擎内存策略覆盖：Follow / Immediate / Auto / Resident。</summary>
+        public string ModelIdleOcr = "Follow";
+        /// <summary>抠图模型内存策略覆盖：Follow / Immediate / Auto / Resident。</summary>
+        public string ModelIdleMatting = "Follow";
+        /// <summary>消除与背景修复模型内存策略覆盖：Follow / Immediate / Auto / Resident。</summary>
+        public string ModelIdleInpaint = "Follow";
+        /// <summary>本地翻译模型内存策略覆盖（轻量包与高精包共用）：Follow / Immediate / Auto / Resident。</summary>
+        public string ModelIdleLocalMt = "Follow";
         /// <summary>图片到文本按段流式翻译，逐段展示原译文对照（默认关闭，旧配置缺键也关闭）。</summary>
         public bool TranslateStreamEnabled = false;
         /// <summary>极简翻译浮窗位置：FollowSelection（跟随鼠标，在光标右下角弹出，默认）/ CenterScreen（屏幕居中）。值名沿用旧配置不改。</summary>
@@ -1211,6 +1219,10 @@ namespace ScreenCaptureTool.Core
             lines.Add("TranslateLocalTier=" + NormalizeTranslateLocalTier(TranslateLocalTier));
             lines.Add("TranslateLocalTierChosen=" + TranslateLocalTierChosen.ToString());
             lines.Add("TranslateLocalIdleMinutes=" + NormalizeTranslateLocalIdleMinutes(TranslateLocalIdleMinutes).ToString(System.Globalization.CultureInfo.InvariantCulture));
+            lines.Add("ModelIdleOcr=" + NormalizeModelIdleOverride(ModelIdleOcr));
+            lines.Add("ModelIdleMatting=" + NormalizeModelIdleOverride(ModelIdleMatting));
+            lines.Add("ModelIdleInpaint=" + NormalizeModelIdleOverride(ModelIdleInpaint));
+            lines.Add("ModelIdleLocalMt=" + NormalizeModelIdleOverride(ModelIdleLocalMt));
             lines.Add("TranslateStreamEnabled=" + TranslateStreamEnabled.ToString());
             lines.Add("TranslateMiniWindowPosition=" + NormalizeTranslateMiniWindowPosition(TranslateMiniWindowPosition));
             lines.Add("TranslateMiniWindowAutoClose=" + TranslateMiniWindowAutoClose.ToString());
@@ -1506,6 +1518,10 @@ namespace ScreenCaptureTool.Core
             TranslateLocalTier = NormalizeTranslateLocalTier(other.TranslateLocalTier);
             TranslateLocalTierChosen = other.TranslateLocalTierChosen;
             TranslateLocalIdleMinutes = NormalizeTranslateLocalIdleMinutes(other.TranslateLocalIdleMinutes);
+            ModelIdleOcr = NormalizeModelIdleOverride(other.ModelIdleOcr);
+            ModelIdleMatting = NormalizeModelIdleOverride(other.ModelIdleMatting);
+            ModelIdleInpaint = NormalizeModelIdleOverride(other.ModelIdleInpaint);
+            ModelIdleLocalMt = NormalizeModelIdleOverride(other.ModelIdleLocalMt);
             TranslateStreamEnabled = other.TranslateStreamEnabled;
             TranslateMiniWindowPosition = NormalizeTranslateMiniWindowPosition(other.TranslateMiniWindowPosition);
             TranslateMiniWindowAutoClose = other.TranslateMiniWindowAutoClose;
@@ -1939,6 +1955,10 @@ namespace ScreenCaptureTool.Core
             {
                 if (int.TryParse(value, out int mins)) TranslateLocalIdleMinutes = NormalizeTranslateLocalIdleMinutes(mins);
             }
+            else if (string.Equals(key, "ModelIdleOcr", StringComparison.OrdinalIgnoreCase)) ModelIdleOcr = NormalizeModelIdleOverride(value);
+            else if (string.Equals(key, "ModelIdleMatting", StringComparison.OrdinalIgnoreCase)) ModelIdleMatting = NormalizeModelIdleOverride(value);
+            else if (string.Equals(key, "ModelIdleInpaint", StringComparison.OrdinalIgnoreCase)) ModelIdleInpaint = NormalizeModelIdleOverride(value);
+            else if (string.Equals(key, "ModelIdleLocalMt", StringComparison.OrdinalIgnoreCase)) ModelIdleLocalMt = NormalizeModelIdleOverride(value);
             else if (string.Equals(key, "TranslateStreamEnabled", StringComparison.OrdinalIgnoreCase))
             {
                 if (bool.TryParse(value, out bool enabled)) TranslateStreamEnabled = enabled;
@@ -2640,7 +2660,8 @@ namespace ScreenCaptureTool.Core
                 InpaintQuality = ParseTranslateInpaintQuality(TranslateInpaintQuality),
                 UseCloudImageTranslation = TranslateUseCloudImageApi,
                 LocalTier = ParseTranslateLocalTier(TranslateLocalTier),
-                LocalIdleUnloadMinutes = NormalizeTranslateLocalIdleMinutes(TranslateLocalIdleMinutes),
+                LocalIdleUnloadMinutes = EffectiveLocalMtIdleMinutes,
+                InpaintIdleUnloadMinutes = EffectiveInpaintIdleMinutes,
             };
 
             return cfg;
@@ -2772,14 +2793,42 @@ namespace ScreenCaptureTool.Core
         public static Translation.LocalMtTier ParseTranslateLocalTier(string value) =>
             NormalizeTranslateLocalTier(value) == "Lite" ? Translation.LocalMtTier.Lite : Translation.LocalMtTier.Pro;
 
-        /// <summary>规范化本地翻译模型空闲自动释放时长（分钟：-1 常驻 / 0 用完即释 / 2 / 5）。</summary>
+        /// <summary>规范化全局模型空闲自动释放策略（分钟：-1 常驻 / 0 用完即释 / 3 自动释放；旧值 2/5 迁移为 3）。</summary>
         public static int NormalizeTranslateLocalIdleMinutes(int value)
         {
             if (value < 0) return -1;
             if (value == 0) return 0;
-            if (value >= 5) return 5;
-            return 2;
+            return 3;
         }
+
+        /// <summary>规范化单模型内存策略覆盖值（Follow / Immediate / Auto / Resident）。</summary>
+        public static string NormalizeModelIdleOverride(string value)
+        {
+            if (string.IsNullOrWhiteSpace(value)) return "Follow";
+            string v = value.Trim();
+            if (string.Equals(v, "Immediate", StringComparison.OrdinalIgnoreCase) || v == "0" || v == "用完即释") return "Immediate";
+            if (string.Equals(v, "Auto", StringComparison.OrdinalIgnoreCase) || v == "3" || v == "自动释放") return "Auto";
+            if (string.Equals(v, "Resident", StringComparison.OrdinalIgnoreCase) || v == "-1" || v == "常驻") return "Resident";
+            return "Follow";
+        }
+
+        /// <summary>将单模型内存策略解析为实际分钟数（-1 常驻 / 0 用完即释 / 3 自动释放）。</summary>
+        public int ResolveModelIdleMinutes(string overrideValue) => NormalizeModelIdleOverride(overrideValue) switch
+        {
+            "Immediate" => 0,
+            "Auto" => 3,
+            "Resident" => -1,
+            _ => NormalizeTranslateLocalIdleMinutes(TranslateLocalIdleMinutes),
+        };
+
+        /// <summary>OCR 识别引擎生效的空闲释放分钟数。</summary>
+        public int EffectiveOcrIdleMinutes => ResolveModelIdleMinutes(ModelIdleOcr);
+        /// <summary>抠图模型生效的空闲释放分钟数。</summary>
+        public int EffectiveMattingIdleMinutes => ResolveModelIdleMinutes(ModelIdleMatting);
+        /// <summary>消除与背景修复模型生效的空闲释放分钟数。</summary>
+        public int EffectiveInpaintIdleMinutes => ResolveModelIdleMinutes(ModelIdleInpaint);
+        /// <summary>本地翻译模型（轻量包 / 高精包共用）生效的空闲释放分钟数。</summary>
+        public int EffectiveLocalMtIdleMinutes => ResolveModelIdleMinutes(ModelIdleLocalMt);
 
         /// <summary>规范化贴图双击动作字符串（Close 关闭 / Thumbnail 折叠为缩略图 / Copy 复制图像 / None 无操作）。</summary>
         public static string NormalizeStickerDoubleClickAction(string value)

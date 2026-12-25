@@ -2344,7 +2344,7 @@
                                         <Grid x:Name="RowTranslateEngine" Classes="fieldRow" ColumnDefinitions="*,Auto">
                                             <StackPanel Classes="fieldInfo" Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
                                                 <TextBlock Text="翻译引擎" Classes="fieldLabel" />
-                                                <TextBlock x:Name="TxtTranslateProviderHint" Text="免配置国内直连，支持百余语种；图片到图片模式复用本机 LaMa 无痕修复。" Classes="fieldHint" TextWrapping="Wrap" />
+                                                <TextBlock x:Name="TxtTranslateProviderHint" Text="免配置国内直连，支持百余语种；图片到图片模式复用本机无痕背景修复。" Classes="fieldHint" TextWrapping="Wrap" />
                                             </StackPanel>
                                             <ComboBox x:Name="CmbTranslateProvider" Grid.Column="1" MinWidth="220" VerticalAlignment="Center" SelectionChanged="OnTranslateProviderSelectionChanged">
                                                 <ComboBoxItem Tag="Bing" Content="微软翻译"
@@ -2378,27 +2378,6 @@
                                                     <RadioButton x:Name="RadLocalMtLite" GroupName="GrpLocalMtTier" Classes="segmented" Content="Mozilla Bergamot" />
                                                     <Rectangle Classes="segmentedDivider" />
                                                     <RadioButton x:Name="RadLocalMtPro" GroupName="GrpLocalMtTier" Classes="segmented" Content="混元 Hy-MT3" />
-                                                </StackPanel>
-                                            </controls:ContinuousBorder>
-                                        </Grid>
-
-                                        <controls:ContinuousBorder x:Name="DividerLocalMtIdle" Classes="softDivider" />
-
-                                        <Grid x:Name="RowLocalMtIdle" Classes="fieldRow" ColumnDefinitions="*,Auto">
-                                            <StackPanel Classes="fieldInfo" Grid.Column="0" VerticalAlignment="Center">
-                                                <TextBlock Text="空闲释放内存" Classes="fieldLabel" />
-                                                <TextBlock Text="翻译完成后按设定时长自动释放模型内存；选择「常驻」可免去重复冷启动加载。" Classes="fieldHint" TextWrapping="Wrap" />
-                                            </StackPanel>
-                                            <controls:ContinuousBorder Grid.Column="1" Classes="segmentedGroup">
-                                                <StackPanel Orientation="Horizontal">
-                                                    <RadioButton x:Name="RadLocalMtIdle0" GroupName="GrpLocalMtIdle" Classes="segmented" Content="用完即释" />
-                                                    <Rectangle Classes="segmentedDivider" />
-                                                    <RadioButton x:Name="RadLocalMtIdle2" GroupName="GrpLocalMtIdle" Classes="segmented" Content="2 分钟" />
-                                                    <Rectangle Classes="segmentedDivider" />
-                                                    <RadioButton x:Name="RadLocalMtIdle5" GroupName="GrpLocalMtIdle" Classes="segmented" Content="5 分钟" />
-                                                    <Rectangle Classes="segmentedDivider" />
-                                                    <RadioButton x:Name="RadLocalMtIdleKeep" GroupName="GrpLocalMtIdle" Classes="segmented" Content="常驻"
-                                                                 ToolTip.Tip="模型加载后常驻内存，持续保持热启动速度；软件退出时自动释放。" />
                                                 </StackPanel>
                                             </controls:ContinuousBorder>
                                         </Grid>
@@ -2576,7 +2555,7 @@
                                                 </controls:ContinuousBorder>
                                             </Grid>
                                         </StackPanel>
-                                        <!-- 仅「图片到图片」模式下显示：百度/有道可选「本机合成 / 云端原厂」；使用本机 LaMa 修复时显示「背景修复精度」 -->
+                                        <!-- 仅「图片到图片」模式下显示：百度/有道可选「本机合成 / 云端原厂」；使用本机背景修复时显示「背景修复精度」 -->
                                         <StackPanel x:Name="PnlTranslateImageOnly" Spacing="12" IsVisible="False">
                                             <StackPanel x:Name="PnlTranslateImageEngine" Spacing="12" IsVisible="False">
                                                 <controls:ContinuousBorder Classes="softDivider" />
@@ -2905,6 +2884,81 @@
                                     <TextBlock Text="识别、翻译、抠图与录屏所需的运行组件，首次使用时按需下载。" Classes="pageDescription" />
                                 </StackPanel>
 
+                                <controls:ContinuousBorder x:Name="CardModelMemory" Classes="card">
+                                    <StackPanel Spacing="12">
+                                        <Grid Classes="fieldRow" ColumnDefinitions="*,Auto">
+                                            <StackPanel Classes="fieldInfo" Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
+                                                <TextBlock Text="模型内存策略" Classes="fieldLabel" />
+                                                <TextBlock Text="控制本机模型空闲后的释放时机；选择「常驻」可免去重复冷启动加载。" Classes="fieldHint" TextWrapping="Wrap" />
+                                            </StackPanel>
+                                            <controls:ContinuousBorder Grid.Column="1" Classes="segmentedGroup" VerticalAlignment="Center">
+                                                <StackPanel Orientation="Horizontal">
+                                                    <RadioButton x:Name="RadModelIdleImmediate" GroupName="GrpModelIdleGlobal" Classes="segmented" Content="用完即释"
+                                                                 ToolTip.Tip="每次使用完成后立即释放模型内存；下次使用时需重新加载。" />
+                                                    <Rectangle Classes="segmentedDivider" />
+                                                    <RadioButton x:Name="RadModelIdleAuto" GroupName="GrpModelIdleGlobal" Classes="segmented" Content="自动释放"
+                                                                 ToolTip.Tip="空闲约 3 分钟后自动释放内存（默认推荐）。" />
+                                                    <Rectangle Classes="segmentedDivider" />
+                                                    <RadioButton x:Name="RadModelIdleResident" GroupName="GrpModelIdleGlobal" Classes="segmented" Content="常驻"
+                                                                 ToolTip.Tip="模型加载后常驻内存，持续保持热启动速度；软件退出时自动释放。" />
+                                                </StackPanel>
+                                            </controls:ContinuousBorder>
+                                        </Grid>
+
+                                        <controls:ContinuousBorder Classes="softDivider" />
+
+                                        <Grid ColumnDefinitions="*,24,*" RowDefinitions="Auto,12,Auto">
+                                            <Grid Grid.Row="0" Grid.Column="0" ColumnDefinitions="*,Auto">
+                                                <TextBlock Grid.Column="0" Text="OCR 识别引擎" VerticalAlignment="Center" Margin="0,0,10,0"
+                                                           FontSize="13" FontWeight="Medium" Foreground="{DynamicResource SctTextPrimaryBrush}" />
+                                                <ComboBox x:Name="CmbModelIdleOcr" Grid.Column="1" MinWidth="116" VerticalAlignment="Center"
+                                                          SelectionChanged="OnModelIdleOverrideSelectionChanged">
+                                                    <ComboBoxItem Tag="Follow" Content="跟随全局" />
+                                                    <ComboBoxItem Tag="Immediate" Content="用完即释" />
+                                                    <ComboBoxItem Tag="Auto" Content="自动释放" />
+                                                    <ComboBoxItem Tag="Resident" Content="常驻" />
+                                                </ComboBox>
+                                            </Grid>
+                                            <Grid Grid.Row="0" Grid.Column="2" ColumnDefinitions="*,Auto">
+                                                <TextBlock Grid.Column="0" Text="抠图模型" VerticalAlignment="Center" Margin="0,0,10,0"
+                                                           FontSize="13" FontWeight="Medium" Foreground="{DynamicResource SctTextPrimaryBrush}" />
+                                                <ComboBox x:Name="CmbModelIdleMatting" Grid.Column="1" MinWidth="116" VerticalAlignment="Center"
+                                                          SelectionChanged="OnModelIdleOverrideSelectionChanged">
+                                                    <ComboBoxItem Tag="Follow" Content="跟随全局" />
+                                                    <ComboBoxItem Tag="Immediate" Content="用完即释" />
+                                                    <ComboBoxItem Tag="Auto" Content="自动释放" />
+                                                    <ComboBoxItem Tag="Resident" Content="常驻" />
+                                                </ComboBox>
+                                            </Grid>
+                                            <Grid Grid.Row="2" Grid.Column="0" ColumnDefinitions="*,Auto">
+                                                <TextBlock Grid.Column="0" Text="消除与背景修复" VerticalAlignment="Center" Margin="0,0,10,0"
+                                                           FontSize="13" FontWeight="Medium" Foreground="{DynamicResource SctTextPrimaryBrush}" />
+                                                <ComboBox x:Name="CmbModelIdleInpaint" Grid.Column="1" MinWidth="116" VerticalAlignment="Center"
+                                                          SelectionChanged="OnModelIdleOverrideSelectionChanged">
+                                                    <ComboBoxItem Tag="Follow" Content="跟随全局" />
+                                                    <ComboBoxItem Tag="Immediate" Content="用完即释" />
+                                                    <ComboBoxItem Tag="Auto" Content="自动释放" />
+                                                    <ComboBoxItem Tag="Resident" Content="常驻" />
+                                                </ComboBox>
+                                            </Grid>
+                                            <Grid Grid.Row="2" Grid.Column="2" ColumnDefinitions="*,Auto">
+                                                <TextBlock Grid.Column="0" Text="本地翻译模型" VerticalAlignment="Center" Margin="0,0,10,0"
+                                                           FontSize="13" FontWeight="Medium" Foreground="{DynamicResource SctTextPrimaryBrush}" />
+                                                <ComboBox x:Name="CmbModelIdleLocalMt" Grid.Column="1" MinWidth="116" VerticalAlignment="Center"
+                                                          SelectionChanged="OnModelIdleOverrideSelectionChanged">
+                                                    <ComboBoxItem Tag="Follow" Content="跟随全局" />
+                                                    <ComboBoxItem Tag="Immediate" Content="用完即释" />
+                                                    <ComboBoxItem Tag="Auto" Content="自动释放" />
+                                                    <ComboBoxItem Tag="Resident" Content="常驻" />
+                                                </ComboBox>
+                                            </Grid>
+                                        </Grid>
+
+                                        <TextBlock Text="注：在线翻译不占本地模型内存；本地翻译模型（轻量包 / 高精包）共用同一项策略。"
+                                                   Classes="fieldHint" TextWrapping="Wrap" Margin="0,2,0,0" />
+                                    </StackPanel>
+                                </controls:ContinuousBorder>
+
                                 <controls:ContinuousBorder x:Name="CardDeps" Classes="card">
                                     <StackPanel Spacing="10">
                                         <!-- OCR -->
@@ -2963,11 +3017,11 @@
                                         <TextBlock x:Name="TxtDepMattingErr" Text="" Classes="fieldHint" IsVisible="False" />
                                         <controls:ContinuousBorder Classes="softDivider" />
 
-                                        <!-- 背景修复模型（LaMa，供消除工具与图片翻译本机合成共用） -->
+                                        <!-- 消除与背景修复模型（供消除工具与图片翻译本机合成共用） -->
                                         <Grid Classes="fieldRow" ColumnDefinitions="*,Auto">
                                             <StackPanel Classes="fieldInfo" Grid.Column="0" VerticalAlignment="Center">
                                                 <StackPanel Orientation="Horizontal" Spacing="8">
-                                                    <TextBlock Text="背景修复模型（LaMa）" Classes="fieldLabel" />
+                                                    <TextBlock Text="消除与背景修复模型" Classes="fieldLabel" />
                                                     <controls:ContinuousBorder x:Name="PillDepInpaint" Classes="statusPill">
                                                         <TextBlock x:Name="TxtDepInpaintPill" Text="未下载" />
                                                     </controls:ContinuousBorder>
@@ -2991,7 +3045,7 @@
                                         <TextBlock x:Name="TxtDepInpaintErr" Text="" Classes="fieldHint" IsVisible="False" />
                                         <controls:ContinuousBorder Classes="softDivider" />
 
-                                        <!-- 本地翻译 · 轻量包（Mozilla Bergamot + LaMa 背景修复，中英双向） -->
+                                        <!-- 本地翻译 · 轻量包（Mozilla Bergamot + 无痕背景修复，中英双向） -->
                                         <Grid Classes="fieldRow" ColumnDefinitions="*,Auto">
                                             <StackPanel Classes="fieldInfo" Grid.Column="0" VerticalAlignment="Center">
                                                 <StackPanel Orientation="Horizontal" Spacing="8">
@@ -3000,7 +3054,7 @@
                                                         <TextBlock x:Name="TxtDepMtLitePill" Text="未下载" />
                                                     </controls:ContinuousBorder>
                                                 </StackPanel>
-                                                <TextBlock Text="Firefox 离线翻译引擎，支持中英双向互译（Mozilla Bergamot + LaMa，下载约 151 MB）" Classes="fieldHint" TextWrapping="Wrap" />
+                                                <TextBlock Text="Firefox 离线翻译引擎，支持中英双向互译（含无痕背景修复，下载约 151 MB）" Classes="fieldHint" TextWrapping="Wrap" />
                                             </StackPanel>
                                             <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                                                 <Button x:Name="BtnDepUninstallMtLite" Content="卸载" MinWidth="76" Classes="danger ghost" IsVisible="False" Click="OnDepUninstallClick" />
@@ -3028,7 +3082,7 @@
                                                         <TextBlock x:Name="TxtDepMtProPill" Text="未下载" />
                                                     </controls:ContinuousBorder>
                                                 </StackPanel>
-                                                <TextBlock Text="支持中/英/日/韩等 102 语种互译，独立子进程用完自动释放（腾讯混元 Hy-MT3 + LaMa，下载约 574 MB）" Classes="fieldHint" TextWrapping="Wrap" />
+                                                <TextBlock Text="支持中/英/日/韩等 102 语种互译，独立子进程用完自动释放（腾讯混元 Hy-MT3，含无痕背景修复，下载约 574 MB）" Classes="fieldHint" TextWrapping="Wrap" />
                                             </StackPanel>
                                             <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                                                 <Button x:Name="BtnDepUninstallMtPro" Content="卸载" MinWidth="76" Classes="danger ghost" IsVisible="False" Click="OnDepUninstallClick" />

@@ -47,7 +47,7 @@ public sealed unsafe class BergamotService : IDisposable
     private IntPtr _zhEnHandle;
     private string? _loadedDir;
     private int _activeCalls;
-    private int _lastIdleMinutes = 2;
+    private int _lastIdleMinutes = 3;
     private Timer? _idleTimer;
     private bool _disposed;
 
@@ -336,6 +336,56 @@ public sealed unsafe class BergamotService : IDisposable
             _lastIdleMinutes = idleMinutes;
             _idleTimer?.Dispose();
             _idleTimer = null;
+        }
+    }
+
+    /// <summary>更新空闲释放策略；若当前空闲立即生效（0 在后台卸载释放内存，&gt;0 重置计时器，&lt;0 保持常驻）。</summary>
+    public void ApplyIdlePolicyIfIdle(int idleMinutes)
+    {
+        bool unloadNow = false;
+        lock (_lock)
+        {
+            _lastIdleMinutes = idleMinutes < 0 ? -1 : Math.Clamp(idleMinutes, 0, 60);
+            if (_activeCalls > 0) return;
+            bool loaded = _enZhHandle != IntPtr.Zero || _zhEnHandle != IntPtr.Zero;
+            if (_lastIdleMinutes < 0)
+            {
+                _idleTimer?.Dispose();
+                _idleTimer = null;
+            }
+            else if (_lastIdleMinutes == 0)
+            {
+                _idleTimer?.Dispose();
+                _idleTimer = null;
+                unloadNow = loaded;
+            }
+            else if (loaded)
+            {
+                _idleTimer?.Dispose();
+                _idleTimer = new Timer(_ =>
+                {
+                    bool shouldUnload;
+                    lock (_lock) shouldUnload = _activeCalls == 0 && _lastIdleMinutes > 0;
+                    if (shouldUnload)
+                    {
+                        UnloadModels();
+                        AppLogger.Info($"[本地翻译·Bergamot] 空闲 {_lastIdleMinutes} 分钟，已释放内存与原生库");
+                    }
+                }, null, TimeSpan.FromMinutes(_lastIdleMinutes), Timeout.InfiniteTimeSpan);
+            }
+        }
+        if (unloadNow)
+        {
+            _ = Task.Run(() =>
+            {
+                bool shouldUnload;
+                lock (_lock) shouldUnload = _activeCalls == 0 && _lastIdleMinutes == 0 && (_enZhHandle != IntPtr.Zero || _zhEnHandle != IntPtr.Zero);
+                if (shouldUnload)
+                {
+                    UnloadModels();
+                    AppLogger.Info("[本地翻译·Bergamot] 已按策略释放内存与原生库");
+                }
+            });
         }
     }
 

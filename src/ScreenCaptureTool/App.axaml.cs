@@ -457,7 +457,8 @@ public partial class App : Application
         // 每分钟检查一次，超过 10 分钟未使用则释放会话收回内存，下次使用时重建。
         _ = new DispatcherTimer(TimeSpan.FromMinutes(1), DispatcherPriority.Background, (s, e) =>
         {
-            if (Services.CaptureSession.TryEvictIdleOcr(TimeSpan.FromMinutes(10)))
+            int ocrIdle = Core.AppSettings.Current.EffectiveOcrIdleMinutes;
+            if (ocrIdle > 0 && Services.CaptureSession.TryEvictIdleOcr(TimeSpan.FromMinutes(ocrIdle)))
             {
                 RequestMemoryCleanup("OcrIdleEvict");
             }

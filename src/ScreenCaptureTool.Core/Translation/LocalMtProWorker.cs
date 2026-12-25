@@ -40,7 +40,7 @@ public sealed class LocalMtProWorker : IDisposable
     private int _port;
     private bool _ready;
     private int _activeRequests;
-    private int _lastIdleMinutes = 2;
+    private int _lastIdleMinutes = 3;
     private Timer? _idleTimer;
     private bool _disposed;
 
@@ -885,6 +885,41 @@ public sealed class LocalMtProWorker : IDisposable
                 int mins = Math.Max(1, _lastIdleMinutes); // 预拉起后至少保活 1 分钟等 OCR 完毕
                 ArmIdleTimerLocked(mins);
             }
+        }
+    }
+
+    /// <summary>更新空闲释放策略；若当前空闲立即生效（0 在后台退出子进程，&gt;0 重置计时器，&lt;0 保持常驻）。</summary>
+    public void ApplyIdlePolicyIfIdle(int idleMinutes)
+    {
+        bool stopNow = false;
+        lock (_stateLock)
+        {
+            _lastIdleMinutes = idleMinutes < 0 ? -1 : Math.Clamp(idleMinutes, 0, 60);
+            if (_activeRequests > 0) return;
+            if (_lastIdleMinutes < 0)
+            {
+                _idleTimer?.Dispose();
+                _idleTimer = null;
+            }
+            else if (_lastIdleMinutes == 0)
+            {
+                _idleTimer?.Dispose();
+                _idleTimer = null;
+                stopNow = _process != null && !_process.HasExited;
+            }
+            else if (_process != null && !_process.HasExited)
+            {
+                ArmIdleTimerLocked(_lastIdleMinutes);
+            }
+        }
+        if (stopNow)
+        {
+            _ = Task.Run(() =>
+            {
+                bool shouldStop;
+                lock (_stateLock) shouldStop = _activeRequests == 0 && _lastIdleMinutes == 0 && _process != null && !_process.HasExited;
+                if (shouldStop) Stop();
+            });
         }
     }
 

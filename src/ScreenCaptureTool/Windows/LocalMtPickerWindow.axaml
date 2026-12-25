@@ -92,7 +92,7 @@
                                    FontSize="15" FontWeight="SemiBold"
                                    Margin="0,0,28,0"
                                    Foreground="{DynamicResource SctTextPrimaryBrush}" />
-                        <TextBlock Text="离线运行，均含 LaMa 背景修复 · 可在设置中随时切换"
+                        <TextBlock Text="离线运行，均含无痕背景修复 · 可在设置中随时切换"
                                    FontSize="12"
                                    Foreground="{DynamicResource SctTextTertiaryBrush}" />
                     </StackPanel>

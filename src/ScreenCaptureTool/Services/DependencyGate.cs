@@ -23,7 +23,7 @@ public static class DependencyGate
     {
         DepIds.Ocr => "OCR 识别引擎",
         DepIds.Matting => "智能抠图模型",
-        DepIds.Inpaint => "图片修复模型",
+        DepIds.Inpaint => "消除与背景修复模型",
         DepIds.MtLite => "本地翻译 · 轻量包",
         DepIds.MtPro => "本地翻译 · 高精包",
         DepIds.Ffmpeg => "FFmpeg 录屏引擎",
@@ -47,7 +47,7 @@ public static class DependencyGate
 
     /// <summary>
     /// 本地翻译就绪检查：优先当前档位；若当前未装但另一档已就绪，自动切换使用已装档位；
-    /// 任一档就绪时都会隐式补齐 LaMa 背景修复模型（已存在则秒过）。
+    /// 任一档就绪时都会隐式补齐消除与背景修复模型（已存在则秒过）。
     /// 两档都未安装时：若用户已在设置页明确选过档位，则跳过选择窗直接下载对应组合包；否则弹出模型选择窗。
     /// </summary>
     public static async Task<LocalMtEnsureOutcome> EnsureLocalMtWithOutcomeAsync(AppSettings? settings = null)

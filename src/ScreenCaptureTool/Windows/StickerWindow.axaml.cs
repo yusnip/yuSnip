@@ -162,6 +162,8 @@ public partial class StickerWindow : Window, ScreenCaptureTool.Services.IAnnotat
         }
         finally
         {
+            Core.Translation.NeuralInpaintingService.Instance.TouchIdleUnload(
+                Core.AppSettings.Current.EffectiveInpaintIdleMinutes);
             if (ReferenceEquals(_stickerEraseInpaintCts, cts))
             {
                 _stickerEraseInpaintCts = null;

@@ -36,6 +36,8 @@ public sealed class NeuralInpaintingService : IDisposable
     private string _imageInputName = "image";
     private string _maskInputName = "mask";
     private bool _disposed;
+    private int _activeCalls;
+    private int _lastIdleMinutes = 3;
     private Timer? _idleTimer;
 
     private NeuralInpaintingService() { }
@@ -95,32 +97,126 @@ public sealed class NeuralInpaintingService : IDisposable
         });
     }
 
-    /// <summary>按用户空闲策略计划 LaMa 会话释放（-1 = 常驻内存不自动释放，0 = 立即释放，&gt;0 = N 分钟后无使用则释放）。</summary>
+    /// <summary>按用户空闲策略计划背景修复会话释放（-1 = 常驻内存不自动释放，0 = 立即释放，&gt;0 = N 分钟后无使用则释放）。</summary>
     public void TouchIdleUnload(int idleMinutes)
     {
-        if (idleMinutes < 0)
+        bool unloadNow = false;
+        lock (_syncLock)
         {
-            lock (_syncLock)
+            _lastIdleMinutes = idleMinutes < 0 ? -1 : Math.Clamp(idleMinutes, 0, 60);
+            if (_lastIdleMinutes < 0)
+            {
+                _idleTimer?.Dispose();
+                _idleTimer = null;
+                return;
+            }
+            if (_activeCalls > 0) return;
+            if (_lastIdleMinutes == 0)
+            {
+                _idleTimer?.Dispose();
+                _idleTimer = null;
+                unloadNow = _session != null;
+            }
+            else if (!_disposed && _session != null)
+            {
+                ArmIdleTimerLocked(_lastIdleMinutes);
+            }
+        }
+        if (unloadNow)
+        {
+            UnloadModels();
+            AppLogger.Info("[图片修复] 用完即释，已释放背景修复模型内存");
+        }
+    }
+
+    /// <summary>更新空闲释放策略；若当前无进行中的推理，立即生效（0 在后台线程释放避免卡顿 UI）。</summary>
+    public void ApplyIdlePolicyIfIdle(int idleMinutes)
+    {
+        bool unloadNow = false;
+        lock (_syncLock)
+        {
+            _lastIdleMinutes = idleMinutes < 0 ? -1 : Math.Clamp(idleMinutes, 0, 60);
+            if (_activeCalls > 0) return;
+            if (_lastIdleMinutes < 0)
             {
                 _idleTimer?.Dispose();
                 _idleTimer = null;
             }
-            return;
+            else if (_lastIdleMinutes == 0)
+            {
+                _idleTimer?.Dispose();
+                _idleTimer = null;
+                unloadNow = _session != null;
+            }
+            else if (!_disposed && _session != null)
+            {
+                ArmIdleTimerLocked(_lastIdleMinutes);
+            }
         }
-        if (idleMinutes == 0)
+        if (unloadNow)
         {
-            UnloadModels();
-            return;
+            _ = Task.Run(() =>
+            {
+                bool shouldUnload;
+                lock (_syncLock) shouldUnload = _activeCalls == 0 && _lastIdleMinutes == 0 && _session != null;
+                if (shouldUnload)
+                {
+                    UnloadModels();
+                    AppLogger.Info("[图片修复] 已按策略释放背景修复模型内存");
+                }
+            });
         }
+    }
+
+    private void ArmIdleTimerLocked(int idleMinutes)
+    {
+        _idleTimer?.Dispose();
+        _idleTimer = new Timer(_ =>
+        {
+            bool shouldUnload;
+            lock (_syncLock) shouldUnload = _activeCalls == 0 && _lastIdleMinutes > 0 && _session != null;
+            if (!shouldUnload) return;
+            UnloadModels();
+            AppLogger.Info("[图片修复] 空闲超时已自动卸载释放内存");
+        }, null, TimeSpan.FromMinutes(idleMinutes), Timeout.InfiniteTimeSpan);
+    }
+
+    private void EnterCall()
+    {
         lock (_syncLock)
         {
-            if (_disposed || _session == null) return;
+            _activeCalls++;
             _idleTimer?.Dispose();
-            _idleTimer = new Timer(_ =>
+            _idleTimer = null;
+        }
+    }
+
+    private void ExitCall()
+    {
+        bool unloadNow = false;
+        int armMinutes = 0;
+        lock (_syncLock)
+        {
+            if (_activeCalls > 0) _activeCalls--;
+            if (_activeCalls == 0 && _session != null && !_disposed)
             {
-                UnloadModels();
-                AppLogger.Info("[图片修复] LaMa 空闲超时已自动卸载释放内存");
-            }, null, TimeSpan.FromMinutes(idleMinutes), Timeout.InfiniteTimeSpan);
+                if (_lastIdleMinutes == 0)
+                {
+                    _idleTimer?.Dispose();
+                    _idleTimer = null;
+                    unloadNow = true;
+                }
+                else if (_lastIdleMinutes > 0)
+                {
+                    armMinutes = _lastIdleMinutes;
+                    ArmIdleTimerLocked(armMinutes);
+                }
+            }
+        }
+        if (unloadNow)
+        {
+            UnloadModels();
+            AppLogger.Info("[图片修复] 用完即释，已释放背景修复模型内存");
         }
     }
 
@@ -130,6 +226,8 @@ public sealed class NeuralInpaintingService : IDisposable
         {
             if (_disposed) return;
             _disposed = true;
+            _idleTimer?.Dispose();
+            _idleTimer = null;
             try { _session?.Dispose(); } catch { }
             _session = null;
             _loadedModelPath = null;
@@ -245,6 +343,7 @@ public sealed class NeuralInpaintingService : IDisposable
         if (maskBoxes == null || maskBoxes.Count == 0)
             return result;
 
+        EnterCall();
         var sw = Stopwatch.StartNew();
         try
         {
@@ -436,6 +535,10 @@ public sealed class NeuralInpaintingService : IDisposable
             result.Dispose();
             throw;
         }
+        finally
+        {
+            ExitCall();
+        }
     }
 
     /// <summary>局部背景消除补丁结果（坐标为源图坐标系，像素为直通 BGRA32）。</summary>
@@ -469,6 +572,9 @@ public sealed class NeuralInpaintingService : IDisposable
         if (clippedMaskBox.Width <= 0 || clippedMaskBox.Height <= 0)
             throw new ArgumentException("ROI 掩膜区域为空。", nameof(maskRectInRoi));
 
+        EnterCall();
+        try
+        {
         float s = Math.Clamp(edgeSoftness, 0, 100) / 100f;
         int expandR = (int)MathF.Round(s * 12f);
 
@@ -571,6 +677,11 @@ public sealed class NeuralInpaintingService : IDisposable
 
         var patchInSource = new Rectangle(roiInSource.X + patchInRoi.X, roiInSource.Y + patchInRoi.Y, pw, ph);
         return new InpaintPatchResult(patchInSource, pw, ph, patchBgra);
+        }
+        finally
+        {
+            ExitCall();
+        }
     }
 
     private sealed record AtlasPlacement(Rectangle SrcRect, int AtlasX, int AtlasY, List<Rectangle> Members);

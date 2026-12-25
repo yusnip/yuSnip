@@ -290,9 +290,9 @@ public static class TranslationFlow
             }
             ct.ThrowIfCancellationRequested();
         }
-        // 背景修复模型（LaMa）必须就绪，不静默退化为纯色块回填
+        // 消除与背景修复模型必须就绪，不静默退化为纯色块回填
         if (!NeuralInpaintingService.Instance.IsModelAvailable)
-            return ImageTranslationResult.Fail(ImageTranslationFailure.Unknown, "背景修复组件（LaMa）未就绪，请重试下载");
+            return ImageTranslationResult.Fail(ImageTranslationFailure.Unknown, "背景修复模型未就绪，请重试下载");
         ct.ThrowIfCancellationRequested();
         return await Task.Run(() => LocalImageTranslation.TranslateAsync(png, activeTranslator,
             bitmap => CaptureSession.GetSharedOcrService().ExtractLinesWithBoxesAsync(bitmap), ct, precomputedOcrLines, precomputedTranslations, precomputedParagraphs), ct).ConfigureAwait(false);

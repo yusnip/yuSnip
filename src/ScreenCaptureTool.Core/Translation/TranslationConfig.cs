@@ -65,8 +65,11 @@ public sealed class TranslationConfig
     /// <summary>本地翻译模型档位（轻量包 / 高精包）。</summary>
     public LocalMtTier LocalTier { get; set; } = LocalMtTier.Pro;
 
-    /// <summary>本地模型空闲自动释放时长（分钟）；-1 表示常驻内存不自动释放，0 表示翻译完立即退出释放内存。</summary>
-    public int LocalIdleUnloadMinutes { get; set; } = 2;
+    /// <summary>本地模型空闲自动释放时长（分钟）；-1 表示常驻内存不自动释放，0 表示翻译完立即退出释放内存，默认 3。</summary>
+    public int LocalIdleUnloadMinutes { get; set; } = 3;
+
+    /// <summary>消除与背景修复模型空闲自动释放时长（分钟）；-1 表示常驻内存，0 表示用完即释，默认 3。</summary>
+    public int InpaintIdleUnloadMinutes { get; set; } = 3;
 
     /// <summary>HTTP 请求超时（毫秒），默认 30 秒。</summary>
     public int TimeoutMs { get; set; } = 30_000;

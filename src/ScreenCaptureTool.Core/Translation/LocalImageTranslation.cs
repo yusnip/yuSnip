@@ -49,9 +49,7 @@ public static class LocalImageTranslation
             if (NeuralInpaintingService.Instance.IsModelAvailable
                 && LikelyNeedsNeuralInpaint(pixels, image.Width, image.Height))
             {
-                int lamaIdle = translator.Config.LocalIdleUnloadMinutes < 0
-                    ? -1
-                    : (translator.Config.LocalIdleUnloadMinutes == 0 ? 0 : Math.Max(3, translator.Config.LocalIdleUnloadMinutes));
+                int lamaIdle = translator.Config.InpaintIdleUnloadMinutes;
                 NeuralInpaintingService.Instance.PrewarmAsync(lamaIdle);
             }
             var lines = precomputedLines is { Count: > 0 }
@@ -154,9 +152,7 @@ public static class LocalImageTranslation
                     {
                         var sk = NeuralInpaintingService.Instance.InpaintToSkBitmap(
                             image, grouping.FullMask, grouping.MaskBoxes, translator.Config.InpaintQuality, ct);
-                        int lamaIdle = translator.Config.LocalIdleUnloadMinutes < 0
-                            ? -1
-                            : (translator.Config.LocalIdleUnloadMinutes == 0 ? 0 : Math.Max(3, translator.Config.LocalIdleUnloadMinutes));
+                        int lamaIdle = translator.Config.InpaintIdleUnloadMinutes;
                         NeuralInpaintingService.Instance.TouchIdleUnload(lamaIdle);
                         inpaintDoneMs = timer.ElapsedMilliseconds - parallelStart;
                         return sk;
