@@ -104,13 +104,6 @@ try {
     $nativeOut = Join-Path $stagingApp 'native'
     Copy-Item -LiteralPath $nativeSrc -Destination $nativeOut -Recurse -Force
 
-    $modelsSrc = Join-Path $pubDir 'models'
-    $modelsOut = Join-Path $stagingApp 'models'
-    if (-not (Test-Path -LiteralPath (Join-Path $modelsSrc 'inpainting_migan.onnx'))) {
-        throw '缺少内置背景修复模型：models\inpainting_migan.onnx'
-    }
-    Copy-Item -LiteralPath $modelsSrc -Destination $modelsOut -Recurse -Force
-
     # 校验版本号与 11 个必需原生库
     $launcherExe = Get-Item -LiteralPath $launcherOut
     $coreExe = Get-Item -LiteralPath $coreOut

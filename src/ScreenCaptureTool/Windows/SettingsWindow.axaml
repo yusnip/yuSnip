@@ -3072,16 +3072,16 @@
                                         <TextBlock x:Name="TxtDepMattingErr" Text="" Classes="fieldHint" IsVisible="False" />
                                         <controls:ContinuousBorder Classes="softDivider" />
 
-                                        <!-- 高精背景修复增强包（可选；已内置极速修复模型开箱即用） -->
+                                        <!-- 消除与背景修复模型（供消除工具与图片翻译本机合成共用） -->
                                         <Grid Classes="fieldRow" ColumnDefinitions="*,Auto">
                                             <StackPanel Classes="fieldInfo" Grid.Column="0" VerticalAlignment="Center">
                                                 <StackPanel Orientation="Horizontal" Spacing="8">
-                                                    <TextBlock Text="高精背景修复增强包" Classes="fieldLabel" />
+                                                    <TextBlock Text="消除与背景修复模型" Classes="fieldLabel" />
                                                     <controls:ContinuousBorder x:Name="PillDepInpaint" Classes="statusPill">
-                                                        <TextBlock x:Name="TxtDepInpaintPill" Text="内置极速版" />
+                                                        <TextBlock x:Name="TxtDepInpaintPill" Text="未下载" />
                                                     </controls:ContinuousBorder>
                                                 </StackPanel>
-                                                <TextBlock Text="已内置轻量极速修复模型开箱即用；安装高精增强包后自动切换，复杂纹理与照片消除更细腻（约 88 MB）。" Classes="fieldHint" TextWrapping="Wrap" />
+                                                <TextBlock Text="用于「消除」工具与图片到图片翻译（本机合成）的无痕背景擦除" Classes="fieldHint" TextWrapping="Wrap" />
                                             </StackPanel>
                                             <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                                                 <Button x:Name="BtnDepUninstallInpaint" Content="卸载" MinWidth="76" Classes="danger ghost" IsVisible="False" Click="OnDepUninstallClick" />
@@ -3109,7 +3109,7 @@
                                                         <TextBlock x:Name="TxtDepMtLitePill" Text="未下载" />
                                                     </controls:ContinuousBorder>
                                                 </StackPanel>
-                                                <TextBlock Text="Firefox 离线翻译引擎，支持中英双向互译（Mozilla Bergamot）" Classes="fieldHint" TextWrapping="Wrap" />
+                                                <TextBlock Text="Firefox 离线翻译引擎，支持中英双向互译（含无痕背景修复，下载约 151 MB）" Classes="fieldHint" TextWrapping="Wrap" />
                                             </StackPanel>
                                             <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                                                 <Button x:Name="BtnDepUninstallMtLite" Content="卸载" MinWidth="76" Classes="danger ghost" IsVisible="False" Click="OnDepUninstallClick" />
@@ -3137,7 +3137,7 @@
                                                         <TextBlock x:Name="TxtDepMtProPill" Text="未下载" />
                                                     </controls:ContinuousBorder>
                                                 </StackPanel>
-                                                <TextBlock Text="支持中/英/日/韩等 102 语种互译，独立子进程按策略释放内存（腾讯混元 Hy-MT3）" Classes="fieldHint" TextWrapping="Wrap" />
+                                                <TextBlock Text="支持中/英/日/韩等 102 语种互译，独立子进程按策略释放内存（腾讯混元 Hy-MT3，含无痕背景修复，下载约 574 MB）" Classes="fieldHint" TextWrapping="Wrap" />
                                             </StackPanel>
                                             <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                                                 <Button x:Name="BtnDepUninstallMtPro" Content="卸载" MinWidth="76" Classes="danger ghost" IsVisible="False" Click="OnDepUninstallClick" />

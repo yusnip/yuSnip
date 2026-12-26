@@ -823,7 +823,7 @@ public partial class StickerWindow : Window, ScreenCaptureTool.Services.IAnnotat
             _annotationPalette.ToolbarControl.CounterSerialKindChanged += ApplyCounterSerialKindToAll;
             _annotationPalette.ToolbarControl.BeforeEnterEraseModeAsync += async () =>
             {
-                if (Core.Translation.NeuralInpaintingService.Instance.IsModelAvailable) return true;
+                if (Core.Deps.DependencyManager.IsReady(Core.Deps.DepIds.Inpaint)) return true;
                 return await DependencyGate.EnsureAsync(Core.Deps.DepIds.Inpaint);
             };
             // 参数条出现/消失会改变浮窗宽高，浮窗要重新以贴图居中

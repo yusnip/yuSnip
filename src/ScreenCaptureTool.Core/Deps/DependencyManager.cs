@@ -348,7 +348,7 @@ namespace ScreenCaptureTool.Core.Deps
             (_manifest ?? throw new InvalidOperationException("清单未就绪")).Find(id)
             ?? throw new InvalidOperationException("清单里没有该依赖");
 
-        /// <summary>背景修复模型是否已可用（内置极速模型或已下载高精增强包均算就绪）。</summary>
+        /// <summary>背景修复模型（LaMa）是否已可用（包含老位置与托管目录）。</summary>
         public static bool IsInpaintAvailable() =>
             Translation.NeuralInpaintingService.Instance.IsModelAvailable || IsReady(DepIds.Inpaint);
 
@@ -363,20 +363,129 @@ namespace ScreenCaptureTool.Core.Deps
         public static bool IsLocalMtBundleReady(string mtId) =>
             IsMtOnlyAvailable(mtId) && IsInpaintAvailable();
 
-        /// <summary>当前需要下载的本地翻译包字节（已内置极速背景修复模型，不再捆绑计算可选高精增强包）。</summary>
+        /// <summary>当前需要下载的组合包总字节（仅计算未就绪的部件，已就绪则报组合包总量）。</summary>
         public static long BundleDownloadBytes(string id)
         {
             var m = CurrentManifest();
             if (m == null) return 0;
             if (id is not (DepIds.MtLite or DepIds.MtPro))
                 return m.Find(id)?.Size ?? 0;
-            return m.Find(id)?.Size ?? 0;
+
+            long mtSize = m.Find(id)?.Size ?? 0;
+            long inpSize = m.Find(DepIds.Inpaint)?.Size ?? 0;
+            bool needMt = !IsMtOnlyAvailable(id);
+            bool needInp = !IsInpaintAvailable();
+            if (!needMt && !needInp) return mtSize + inpSize;
+            return (needMt ? mtSize : 0) + (needInp ? inpSize : 0);
         }
 
         /// <summary>
-        /// 获取本地翻译状态快照（内置极速背景修复模型开箱即用，不再把可选高精增强包捆绑进进度或体积）。
+        /// 获取组合读数：对本地翻译（Lite / Pro）自动合并隐式依赖的 LaMa 修复模型，
+        /// 统一呈现单条 0–100% 进度、总体积与就绪状态。
         /// </summary>
-        public static DepSnapshot GetBundleSnapshot(string id) => Get(id);
+        public static DepSnapshot GetBundleSnapshot(string id)
+        {
+            if (id is not (DepIds.MtLite or DepIds.MtPro))
+                return Get(id);
+
+            var mt = Get(id);
+            var inp = Get(DepIds.Inpaint);
+            var m = CurrentManifest();
+            var mtPkg = m?.Find(id);
+            var inpPkg = m?.Find(DepIds.Inpaint);
+
+            bool mtReady = mt.State == DepState.Ready || IsMtOnlyAvailable(id);
+            bool inpReady = inp.State == DepState.Ready || IsInpaintAvailable();
+
+            bool mtBusy = mt.State is DepState.Queued or DepState.Downloading or DepState.Verifying;
+            bool inpBusy = inp.State is DepState.Queued or DepState.Downloading or DepState.Verifying;
+
+            BundlePlan? plan;
+            bool inpOwnedByOther;
+            lock (Sync)
+            {
+                _bundles.TryGetValue(id, out plan);
+                string otherId = id == DepIds.MtLite ? DepIds.MtPro : DepIds.MtLite;
+                inpOwnedByOther = plan == null && !mtBusy && inpBusy && _bundles.ContainsKey(otherId);
+            }
+
+            if (plan != null || mtBusy || (inpBusy && !inpOwnedByOther))
+            {
+                long mtEst = mtPkg?.Size ?? 0;
+                long inpEst = inpPkg?.Size ?? 0;
+
+                bool incMt = plan != null ? plan.IncludeMt : mtBusy;
+                bool incInp = plan != null ? plan.IncludeInpaint : (inpBusy && !inpOwnedByOther);
+
+                long mtTarget = incMt ? (mt.Total > 0 ? mt.Total : (plan?.MtSize > 0 ? plan.MtSize : mtEst)) : 0;
+                long inpTarget = incInp ? (inp.Total > 0 ? inp.Total : (plan?.InpSize > 0 ? plan.InpSize : inpEst)) : 0;
+
+                long mtDone = !incMt ? 0
+                    : mtBusy ? (mt.State == DepState.Verifying ? mtTarget : Math.Clamp(mt.Done, 0, mtTarget))
+                    : (mtReady ? mtTarget : 0);
+                long inpDone = !incInp ? 0
+                    : inpBusy ? (inp.State == DepState.Verifying ? inpTarget : Math.Clamp(inp.Done, 0, inpTarget))
+                    : (inpReady ? inpTarget : 0);
+
+                DepState activeState =
+                    (mtBusy && mt.State == DepState.Downloading) || (inpBusy && !inpOwnedByOther && inp.State == DepState.Downloading)
+                        ? DepState.Downloading
+                    : (mtBusy && mt.State == DepState.Verifying) || (inpBusy && !inpOwnedByOther && inp.State == DepState.Verifying)
+                        ? DepState.Verifying
+                    : DepState.Queued;
+
+                double speed = (mtBusy && mt.State == DepState.Downloading) ? mt.SpeedBps
+                    : (inpBusy && !inpOwnedByOther && inp.State == DepState.Downloading) ? inp.SpeedBps
+                    : 0;
+
+                long total = mtTarget + inpTarget;
+                long done = Math.Clamp(mtDone + inpDone, 0, total > 0 ? total : long.MaxValue);
+
+                return new DepSnapshot
+                {
+                    Id = id,
+                    State = activeState,
+                    Version = mt.Version,
+                    Done = done,
+                    Total = total,
+                    SpeedBps = speed,
+                    OnDiskBytes = mt.OnDiskBytes + inp.OnDiskBytes,
+                };
+            }
+
+            if (mt.State == DepState.Failed || (!inpReady && inp.State == DepState.Failed && !inpOwnedByOther))
+            {
+                return new DepSnapshot
+                {
+                    Id = id,
+                    State = DepState.Failed,
+                    Version = mt.Version,
+                    Error = mt.State == DepState.Failed ? mt.Error : inp.Error,
+                    OnDiskBytes = mt.OnDiskBytes + inp.OnDiskBytes,
+                };
+            }
+
+            if (mtReady && inpReady)
+            {
+                long mtDisk = mt.OnDiskBytes > 0 ? mt.OnDiskBytes : (mtPkg?.Files.Sum(f => f.Size) ?? 0);
+                long inpDisk = inp.OnDiskBytes > 0 ? inp.OnDiskBytes : (inpPkg?.Files.Sum(f => f.Size) ?? 0);
+                return new DepSnapshot
+                {
+                    Id = id,
+                    State = DepState.Ready,
+                    Version = mt.Version,
+                    OnDiskBytes = mtDisk + inpDisk,
+                };
+            }
+
+            return new DepSnapshot
+            {
+                Id = id,
+                State = DepState.Absent,
+                Version = mt.Version,
+                OnDiskBytes = mt.OnDiskBytes,
+            };
+        }
 
         /// <summary>
         /// 拉取并就绪本地翻译组合包（自动绑定 LaMa 背景修复模型，切换档位时不重复下载已有 LaMa）。
@@ -393,7 +502,7 @@ namespace ScreenCaptureTool.Core.Deps
                     return WaitAsync(running, ct);
 
                 bool needMt = forceRedownload || !IsMtOnlyAvailable(mtId);
-                bool needInp = !IsInpaintAvailable();
+                bool needInp = forceRedownload || !IsInpaintAvailable();
                 if (!needMt && !needInp)
                     return Task.FromResult(true);
 
@@ -604,7 +713,7 @@ namespace ScreenCaptureTool.Core.Deps
         private static void PostReady(string id)
         {
             if (id == DepIds.Ffmpeg) RefreshFfmpegProbe();
-            // 安装完高精背景修复增强包后释放旧会话，下次调用自动热切换为高精模型
+            // 安装或更新完背景修复模型后释放旧会话，下次调用自动重新加载
             if (id == DepIds.Inpaint) Translation.NeuralInpaintingService.Instance.UnloadModels();
         }
 
