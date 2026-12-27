@@ -301,6 +301,7 @@ public sealed class LegacyLongScrollSession
             _controlWindow.ManualOffsetStarted += (_, _) => OnManualOffsetStarted();
             _controlWindow.ManualOffsetChanged += (_, totalDelta) => OnManualOffset(totalDelta);
             _controlWindow.ManualOffsetReleased += (_, _) => OnManualOffsetReleased();
+            IntPtr controlHwnd = IntPtr.Zero;
             _controlWindow.Opened += (_, _) =>
             {
                 try
@@ -308,15 +309,17 @@ public sealed class LegacyLongScrollSession
                     PlaceControlWindow();
                     Dispatcher.UIThread.Post(PlaceControlWindow, DispatcherPriority.Loaded);
                     Dispatcher.UIThread.Post(PlaceControlWindow, DispatcherPriority.Render);
-                    WindowHelper.MakeToolWindowNoActivate(GetWindowHwnd(_controlWindow), transparent: false);
-                    WindowHelper.EnforceTopmost(GetWindowHwnd(_controlWindow));
+                    controlHwnd = GetWindowHwnd(_controlWindow);
+                    WindowHelper.MakeToolWindowNoActivate(controlHwnd, transparent: false);
+                    WindowHelper.EnforceTopmost(controlHwnd);
                 }
                 catch { }
             };
             _controlWindow.LayoutUpdated += (_, _) => PlaceControlWindow();
             _controlWindow.Closed += async (_, _) =>
             {
-                try { WindowHelper.StopEnforceTopmost(GetWindowHwnd(_controlWindow)); } catch { }
+                IntPtr hwnd = controlHwnd != IntPtr.Zero ? controlHwnd : GetWindowHwnd(_controlWindow);
+                try { WindowHelper.StopEnforceTopmost(hwnd); } catch { }
 
                 if (Volatile.Read(ref _finishStarted) == 0)
                 {

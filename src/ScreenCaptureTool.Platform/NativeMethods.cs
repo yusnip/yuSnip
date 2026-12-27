@@ -484,6 +484,10 @@ namespace ScreenCaptureTool.Platform
         [return: MarshalAs(UnmanagedType.Bool)]
         public static extern bool IsWindowVisible(IntPtr hWnd);
 
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool IsWindow(IntPtr hWnd);
+
         /// <summary>窗口是否启用。**被禁用的窗口仍然会参与命中测试**：点在它上面的点击既不会被它处理、
         /// 也不会转给下层（2026-09-07「取色器被压在遮罩下」那类假卡死正是这一位才认得出），
         /// 故诊断时必须与可见性分开看。</summary>
@@ -565,6 +569,7 @@ namespace ScreenCaptureTool.Platform
 
         public const int GWL_WNDPROC = -4;
         public const int GWL_EXSTYLE = -20;
+        public const uint WM_NCDESTROY = 0x0082;
         public const int WM_NCHITTEST = 0x0084;
 
         /// <summary>WM_WINDOWPOSCHANGING：窗口位置/尺寸/Z序即将变化时发送。</summary>

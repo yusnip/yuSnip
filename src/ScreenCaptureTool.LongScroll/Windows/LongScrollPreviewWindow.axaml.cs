@@ -169,6 +169,7 @@ public partial class LongScrollPreviewWindow : Window
     private int _renderLogCount;
     private int _hRenderLogCount;
     private int _presentLogCount;
+    private IntPtr _openedHwnd = IntPtr.Zero;
 
     public LongScrollPreviewWindow()
         : this(DrawingRectangle.Empty)
@@ -198,6 +199,7 @@ public partial class LongScrollPreviewWindow : Window
             {
                 PositionNearCaptureRegion();
                 IntPtr hwnd = GetWindowHwnd();
+                _openedHwnd = hwnd;
                 // 命中测试穿透 + 透明，让预览窗不拦截鼠标与滚轮，用户可正常操作下方目标窗口。
                 WindowHelper.MakeToolWindowNoActivate(hwnd, transparent: true);
                 WindowHelper.MakeHitTestTransparent(hwnd);
@@ -211,7 +213,8 @@ public partial class LongScrollPreviewWindow : Window
         Closed += (_, _) =>
         {
             // 先停止持久置顶，还原 WndProc
-            try { WindowHelper.StopEnforceTopmost(GetWindowHwnd()); } catch { }
+            IntPtr hwnd = _openedHwnd != IntPtr.Zero ? _openedHwnd : GetWindowHwnd();
+            try { WindowHelper.StopEnforceTopmost(hwnd); } catch { }
             ShutdownRendering();
         };
     }

@@ -513,11 +513,15 @@ public partial class App : Application
                     _capturePipelineWarmup = Task.Run(() => WarmCapturePipeline(cancellation.Token));
                     prepared = new CaptureWindow();
                     _preparedCaptureWindow = prepared;
+                    await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
+                    if (!ReferenceEquals(_preparedCaptureWindow, prepared) || _captureRunning || IsShuttingDown)
+                        return;
                     prepared.InitTextToolControls();
                     prepared.FlushConstructionDiagnostics("Startup");
                     warmupBitmap = await _capturePipelineWarmup;
                     warmupConsumed = true;
-                    // 等后台工作时窗口可能已被首用接手或退出关闭，旧预热不能再 Show 或 Close 它。
+                    await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
+                    // 等后台工作或让出消息循环时窗口可能已被首用接手或退出关闭，旧预热不能再 Show 或 Close 它。
                     if (ReferenceEquals(_preparedCaptureWindow, prepared) && !_captureRunning && !IsShuttingDown)
                     {
                         var bitmapForWindow = warmupBitmap;

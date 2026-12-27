@@ -3453,6 +3453,7 @@ public partial class CaptureWindow : Window
     /// <summary>Opened 时缓存的原生句柄：OnClosed 阶段窗口多已销毁，届时再取会拿到 0，
     /// 持久置顶守卫就再也停不掉（1 秒定时器与 WndProc 子类化泄漏，并继续对已被系统复用的句柄强制置顶）。</summary>
     private IntPtr _openedHwnd = IntPtr.Zero;
+    private bool _topmostGuardArmed;
     private bool _captureDiagnostics;
     private string _captureDiagnosticEntry = "";
     private string? _openedDiagnostics;
@@ -3693,6 +3694,7 @@ public partial class CaptureWindow : Window
             _ = ForceTopmostAgainAsync();
             // 启用持久置顶：防止被其他前台窗口挤到后面。
             try { WindowHelper.EnforceTopmost(hwnd); } catch { }
+            if (hwnd != IntPtr.Zero) _topmostGuardArmed = true;
             topmostTicks = System.Diagnostics.Stopwatch.GetTimestamp() - stageStarted;
 
             // 解除 IME 关联：中文输入法激活时字母键不再被组字拦截，
@@ -3938,6 +3940,17 @@ public partial class CaptureWindow : Window
         IconOcr.ClearValue(Avalonia.Controls.Shapes.Shape.StrokeProperty);
     }
 
+    protected override void OnClosing(WindowClosingEventArgs e)
+    {
+        IntPtr closingHwnd = _openedHwnd != IntPtr.Zero ? _openedHwnd : GetWindowHwnd();
+        if (_topmostGuardArmed && closingHwnd != IntPtr.Zero)
+        {
+            try { WindowHelper.StopEnforceTopmost(closingHwnd); } catch { }
+            _topmostGuardArmed = false;
+        }
+        base.OnClosing(e);
+    }
+
     protected override void OnClosed(EventArgs e)
     {
         if (_activeOverlay != null && _activeOverlay.TryGetTarget(out var active) && ReferenceEquals(active, this))
@@ -3951,11 +3964,15 @@ public partial class CaptureWindow : Window
         // 先停止持久置顶，还原 WndProc。用 Opened 时缓存的句柄：此刻实时句柄多半已随窗口销毁变成 0，
         // 拿 0 去停会直接早退，守卫表里那条记录连同 1 秒定时器和子类化委托就永久留着了。
         IntPtr guardHwnd = _openedHwnd != IntPtr.Zero ? _openedHwnd : GetWindowHwnd();
-        if (guardHwnd == IntPtr.Zero)
+        if (_topmostGuardArmed && guardHwnd == IntPtr.Zero)
         {
             AppLogger.Warn("CaptureWindow.OnClosed: 无可用句柄，持久置顶守卫可能未被停止（TopmostGuards 泄漏）");
         }
-        try { WindowHelper.StopEnforceTopmost(guardHwnd); } catch { }
+        if (guardHwnd != IntPtr.Zero)
+        {
+            try { WindowHelper.StopEnforceTopmost(guardHwnd); } catch { }
+            _topmostGuardArmed = false;
+        }
 
         base.OnClosed(e);
         try

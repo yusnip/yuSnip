@@ -353,6 +353,18 @@ namespace ScreenCaptureTool.Platform
                 NativeMethods.WndProcDelegate? proc = null;
                 proc = (hWnd, msg, wParam, lParam) =>
                 {
+                    if (msg == NativeMethods.WM_NCDESTROY)
+                    {
+                        if (TopmostGuards.TryRemove(hWnd, out var closingGuard))
+                        {
+                            try { closingGuard.RefreshTimer.Dispose(); } catch { }
+                            try { NativeMethods.SetWindowLongPtr(hWnd, NativeMethods.GWL_WNDPROC, closingGuard.PreviousWndProc); } catch { }
+                            return NativeMethods.CallWindowProc(closingGuard.PreviousWndProc, hWnd, msg, wParam, lParam);
+                        }
+
+                        return NativeMethods.DefWindowProcW(hWnd, msg, wParam, lParam);
+                    }
+
                     // 拦截 WM_WINDOWPOSCHANGING：如果 Z 序正在被改变（非 SWP_NOZORDER），
                     // 强制把 hwndInsertAfter 改为 HWND_TOPMOST
                     if (msg == NativeMethods.WM_WINDOWPOSCHANGING && lParam != IntPtr.Zero)
@@ -388,6 +400,11 @@ namespace ScreenCaptureTool.Platform
                 {
                     try
                     {
+                        if (!NativeMethods.IsWindow(hwnd))
+                        {
+                            StopEnforceTopmost(hwnd);
+                            return;
+                        }
                         IntPtr exStyle = NativeMethods.GetWindowLongPtr(hwnd, NativeMethods.GWL_EXSTYLE);
                         if ((exStyle.ToInt64() & NativeMethods.WS_EX_TOPMOST) != 0) return;
                         ForceTopmost(hwnd);
@@ -462,6 +479,17 @@ namespace ScreenCaptureTool.Platform
                 NativeMethods.WndProcDelegate? proc = null;
                 proc = (hWnd, msg, wParam, lParam) =>
                 {
+                    if (msg == NativeMethods.WM_NCDESTROY)
+                    {
+                        if (HitTestTransparentSubclasses.TryRemove(hWnd, out HitTestTransparentSubclass? closingState))
+                        {
+                            try { NativeMethods.SetWindowLongPtr(hWnd, NativeMethods.GWL_WNDPROC, closingState.PreviousWndProc); } catch { }
+                            return NativeMethods.CallWindowProc(closingState.PreviousWndProc, hWnd, msg, wParam, lParam);
+                        }
+
+                        return NativeMethods.DefWindowProcW(hWnd, msg, wParam, lParam);
+                    }
+
                     if (msg == NativeMethods.WM_NCHITTEST)
                     {
                         return NativeMethods.HTTRANSPARENT;
@@ -535,6 +563,17 @@ namespace ScreenCaptureTool.Platform
                 NativeMethods.WndProcDelegate? proc = null;
                 proc = (hWnd, msg, wParam, lParam) =>
                 {
+                    if (msg == NativeMethods.WM_NCDESTROY)
+                    {
+                        if (SelectiveHitTestSubclasses.TryRemove(hWnd, out SelectiveHitTestSubclass? closingState))
+                        {
+                            try { NativeMethods.SetWindowLongPtr(hWnd, NativeMethods.GWL_WNDPROC, closingState.PreviousWndProc); } catch { }
+                            return NativeMethods.CallWindowProc(closingState.PreviousWndProc, hWnd, msg, wParam, lParam);
+                        }
+
+                        return NativeMethods.DefWindowProcW(hWnd, msg, wParam, lParam);
+                    }
+
                     if (msg == NativeMethods.WM_NCHITTEST)
                     {
                         // lParam：低 16 位 = 屏幕 X、高 16 位 = 屏幕 Y（物理像素，有符号短）
