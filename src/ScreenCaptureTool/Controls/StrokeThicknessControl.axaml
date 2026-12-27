@@ -11,7 +11,7 @@
                 <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4" Margin="3,0"
                             VerticalAlignment="Center" ToolTip.Tip="滚动滚轮调整标注粗细">
                     <TextBlock Text="粗细" FontSize="12" VerticalAlignment="Center" />
-                    <TextBlock x:Name="SizeText" Text="15" Width="20" FontSize="12" FontWeight="SemiBold"
+                    <TextBlock x:Name="SizeText" Text="15" MinWidth="22" FontSize="12" FontWeight="SemiBold"
                                TextAlignment="Center" VerticalAlignment="Center" />
                 </StackPanel>
                 <Button x:Name="IncreaseButton" Grid.Column="2" Classes="tool" Content="+" FontSize="15"

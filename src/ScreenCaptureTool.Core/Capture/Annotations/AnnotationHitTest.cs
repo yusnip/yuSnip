@@ -460,8 +460,68 @@ public static class AnnotationHitTest
         return MathF.Sqrt((pt.X - px) * (pt.X - px) + (pt.Y - py) * (pt.Y - py));
     }
 
+    /// <summary>文字高亮：任意一条高亮条带的多边形或外接框命中即算（含容差），取最上层。</summary>
+    public static TextHighlightShape? FindTextHighlightShapeAt(AnnotationDocument doc, PointF pt, float tol = 1.0f)
+    {
+        const float PadPx = 4.0f;
+        float pad = PadPx * tol;
+        for (int i = doc.Shapes.Count - 1; i >= 0; i--)
+        {
+            if (doc.Shapes[i] is not TextHighlightShape hl) continue;
+            if (IsErasedAt(doc, hl.Id, pt)) continue;
+
+            RectangleF bounds = hl.Bounds;
+            if (bounds.IsEmpty) continue;
+            if (pt.X < bounds.Left - pad || pt.X > bounds.Right + pad ||
+                pt.Y < bounds.Top - pad || pt.Y > bounds.Bottom + pad)
+                continue;
+
+            for (int ri = 0; ri < hl.Runs.Count; ri++)
+            {
+                TextHighlightRun run = hl.Runs[ri];
+                PointF[] poly = TextHighlightRenderer.GetRunPolygon(run, hl.TipShape, out bool isRound);
+                if (isRound)
+                {
+                    RectangleF r = run.GetBaseBounds();
+                    float radius = r.Height * 0.5f + pad;
+                    float cy = r.Top + r.Height * 0.5f;
+                    float cx = Math.Clamp(pt.X, r.Left, r.Right);
+                    float dx = pt.X - cx;
+                    float dy = pt.Y - cy;
+                    if (dx * dx + dy * dy <= radius * radius)
+                        return hl;
+                }
+                else
+                {
+                    if (PointInPolygonOrNear(poly, pt, pad))
+                        return hl;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static bool PointInPolygonOrNear(PointF[] poly, PointF pt, float pad)
+    {
+        if (poly.Length < 3) return false;
+        bool inside = false;
+        for (int i = 0, j = poly.Length - 1; i < poly.Length; j = i++)
+        {
+            PointF a = poly[j];
+            PointF b = poly[i];
+            if ((a.Y > pt.Y) != (b.Y > pt.Y))
+            {
+                float xIntersect = (b.X - a.X) * (pt.Y - a.Y) / (b.Y - a.Y) + a.X;
+                if (pt.X < xIntersect) inside = !inside;
+            }
+            if (pad > 0.0f && DistanceToSegment(a, b, pt) <= pad)
+                return true;
+        }
+        return inside;
+    }
+
     /// <summary>
-    /// z 序与截图侧同一份：聚光灯 &gt; 模糊 &gt; 序号 &gt; 箭头 &gt; 矩形 &gt; 画笔。
+    /// z 序与截图侧同一份：聚光灯 &gt; 模糊 &gt; 序号 &gt; 箭头 &gt; 矩形 &gt; 文字高亮 &gt; 画笔。
     /// 这里只做"图元本体"的命中；手柄命中是同文件的 <see cref="HitTestBlurHandle"/> /
     /// <see cref="HitTestArrowHandle"/>，两侧共用。
     /// "先问手柄还是先问图元"这段**派发顺序**仍由宿主决定（截图＝选中后免 Ctrl 直接抓手柄，见红线「标注画布鼠标手势优先级」）。
@@ -484,6 +544,9 @@ public static class AnnotationHitTest
 
         RectangleShape? rectangle = FindRectangleShapeAt(doc, pt, tol);
         if (rectangle != null) return rectangle;
+
+        TextHighlightShape? textHighlight = FindTextHighlightShapeAt(doc, pt, tol);
+        if (textHighlight != null) return textHighlight;
 
         return FindStrokeShapeAt(doc, pt, selectedId, tol);
     }

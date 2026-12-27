@@ -50,6 +50,15 @@ public static class BrushRasterizer
     /// <summary>收笔笔锋的弧长相对基准笔宽的倍数（强度 1 时收尖长度 = 本倍数 × 笔宽）。</summary>
     private const float TaperTailFactor = 3.0f;
 
+    /// <summary>斜头矩形荧光笔的倾斜角（度）：右手自然握笔的 \ 方向（顶左底右）微倾 8°。</summary>
+    public const float ChiselAngleDeg = 8.0f;
+
+    /// <summary>tan(8°)，用于右手 \ 方向斜头矩形笔尖与 OCR 高亮条带斜切。</summary>
+    public const float ChiselTan = 0.14054083f;
+
+    /// <summary>斜头/直角矩形笔尖半宽相对笔宽的比例（保证垂直划线不退化成细丝）。</summary>
+    private const float ChiselHalfWidthRatio = 0.14f;
+
     /// <summary>
     /// 笔尖支撑半径（墨水能到达的最远处，相对路径中心线）：半笔宽外扩半像素抗锯齿带。
     /// 包围盒、命中框与光栅化遍历范围都必须只由此处推出，不得各自换算。
@@ -58,6 +67,21 @@ public static class BrushRasterizer
     {
         float radius = Math.Max(1.0f, width) * 0.5f;
         return radius + AntialiasPadPx;
+    }
+
+    /// <summary>
+    /// 按荧光笔笔尖形态计算支撑半径（Chisel / Rect 按半对角线 + 抗锯齿带，Round 按圆半径）。
+    /// </summary>
+    public static float GetSupportRadiusPx(float width, HighlighterTipShape tip)
+    {
+        if (tip == HighlighterTipShape.Round) return GetSupportRadiusPx(width, 1.0f);
+
+        float thickness = Math.Max(1.0f, width);
+        float hHalf = thickness * 0.5f;
+        float wHalf = Math.Max(1.0f, thickness * ChiselHalfWidthRatio);
+        float skew = tip == HighlighterTipShape.Chisel ? hHalf * ChiselTan : 0.0f;
+        float dx = wHalf + skew;
+        return MathF.Sqrt(dx * dx + hHalf * hHalf) + AntialiasPadPx;
     }
 
     /// <summary>栅格化一条笔迹。采样坐标为屏幕物理像素，返回的缓冲原点同样是物理像素。</summary>
@@ -70,6 +94,8 @@ public static class BrushRasterizer
         }
 
         float baseThickness = Math.Max(1.0f, stroke.Thickness);
+        bool isPolyTip = stroke.IsHighlighter && stroke.TipShape != HighlighterTipShape.Round;
+        HighlighterTipShape effectiveTip = stroke.IsHighlighter ? stroke.TipShape : HighlighterTipShape.Round;
 
         // 先按笔刷画像算出每个采样的出墨宽度，再随路径一起加密插值
         float fieldStep = Math.Max(1.0f, baseThickness * FieldStepRatio);
@@ -84,7 +110,7 @@ public static class BrushRasterizer
         for (int i = 0; i < path.Count; i++)
         {
             PathPoint p = path[i];
-            float reach = GetSupportRadiusPx(p.Width);
+            float reach = GetSupportRadiusPx(p.Width, effectiveTip);
             if (p.X - reach < minX) minX = p.X - reach;
             if (p.Y - reach < minY) minY = p.Y - reach;
             if (p.X + reach > maxX) maxX = p.X + reach;
@@ -101,7 +127,7 @@ public static class BrushRasterizer
         // 落墨只走归并后的骨架：加密路径是"算准形状"用的，逐点落墨会让同一批像素被相邻几段重复求值
         List<PathPoint> spine = BuildRenderSpine(path, fieldStep);
 
-        bool dashed = stroke.LineStyle == AnnotationLineStyle.DashLarge;
+        bool dashed = !stroke.IsHighlighter && stroke.LineStyle == AnnotationLineStyle.DashLarge;
         float dashOn = dashed
             ? Math.Max((float)AnnotationRenderOptions.DashLargeMinOnPx, baseThickness * (float)AnnotationRenderOptions.DashLargeOn)
             : 0.0f;
@@ -120,7 +146,8 @@ public static class BrushRasterizer
 
             if (segment > 0.0f)
             {
-                if (dashed) PaintDashedSegment(data, width, height, originX, originY, from, to, segment,
+                if (isPolyTip) PaintSegmentTip(data, width, height, originX, originY, from.X, from.Y, to.X, to.Y, from.Width, effectiveTip);
+                else if (dashed) PaintDashedSegment(data, width, height, originX, originY, from, to, segment,
                     travel, dashOn, dashOff);
                 else PaintSegmentField(data, width, height, originX, originY, from, to);
 
@@ -128,11 +155,12 @@ public static class BrushRasterizer
             }
         }
 
-        // 只有一个采样（或两点重合）时没有任何段可扫，补一个退化段：单击落笔要留下一个实心圆斑
+        // 只有一个采样（或两点重合）时没有任何段可扫，补一个退化段：单击落笔要留下笔尖形状
         if (travel <= 0.0f)
         {
             PathPoint dot = spine[spine.Count - 1];
-            PaintSegmentField(data, width, height, originX, originY, dot, dot);
+            if (isPolyTip) PaintSegmentTip(data, width, height, originX, originY, dot.X, dot.Y, dot.X, dot.Y, dot.Width, effectiveTip);
+            else PaintSegmentField(data, width, height, originX, originY, dot, dot);
         }
 
         return new BrushCoverage(data, width, height, originX, originY, ComputeKey(stroke));
@@ -372,6 +400,169 @@ public static class BrushRasterizer
     }
 
     /// <summary>
+    /// 把覆盖率缓冲以正片叠底（Multiply）语义合成到目标 BGRA 位图缓冲上（Windows 小端 [B, G, R, A]）。
+    /// 整条笔迹的覆盖率已通过 max 连续距离场去重，此处透明度只乘一次，因此单笔自交不会叠深或掏空。
+    /// </summary>
+    /// <param name="dstScan0">目标位图首字节指针。</param>
+    /// <param name="dstStride">目标位图行跨度（字节，支持负值或对齐填充）。</param>
+    /// <param name="dstWidth">目标位图宽度（像素）。</param>
+    /// <param name="dstHeight">目标位图高度（像素）。</param>
+    /// <param name="dstOriginX">目标位图左上角对应的物理像素横坐标。</param>
+    /// <param name="dstOriginY">目标位图左上角对应的物理像素纵坐标。</param>
+    /// <param name="coverage">单通道覆盖率缓冲。</param>
+    /// <param name="color">荧光笔颜色（仅读取 R/G/B，Alpha 已通过 <paramref name="opacity"/> 传入）。</param>
+    /// <param name="opacity">最终不透明度 0-1，参见 <see cref="GetInkOpacity"/>。</param>
+    /// <param name="dstIsPremul">目标缓冲是否为预乘 Alpha（Format32bppPArgb 为 true，Format32bppArgb 为 false）。</param>
+    public static unsafe void CompositeMultiply(
+        byte* dstScan0,
+        int dstStride,
+        int dstWidth,
+        int dstHeight,
+        int dstOriginX,
+        int dstOriginY,
+        BrushCoverage coverage,
+        Color color,
+        float opacity,
+        bool dstIsPremul = false)
+    {
+        if (dstScan0 == null || dstWidth <= 0 || dstHeight <= 0 || coverage == null) return;
+        if (coverage.Width <= 0 || coverage.Height <= 0 || coverage.Data.Length == 0) return;
+
+        int alphaScale = (int)(Math.Clamp(opacity, 0.0f, 1.0f) * 255.0f + 0.5f);
+        if (alphaScale <= 0) return;
+
+        int offsetX = coverage.OriginX - dstOriginX;
+        int offsetY = coverage.OriginY - dstOriginY;
+
+        int srcX0 = Math.Max(0, -offsetX);
+        int srcY0 = Math.Max(0, -offsetY);
+        int srcX1 = Math.Min(coverage.Width, dstWidth - offsetX);
+        int srcY1 = Math.Min(coverage.Height, dstHeight - offsetY);
+        if (srcX0 >= srcX1 || srcY0 >= srcY1) return;
+
+        int srcB = color.B;
+        int srcG = color.G;
+        int srcR = color.R;
+
+        float csB = srcB * (1.0f / 255.0f);
+        float csG = srcG * (1.0f / 255.0f);
+        float csR = srcR * (1.0f / 255.0f);
+
+        fixed (byte* pCov = coverage.Data)
+        {
+            for (int sy = srcY0; sy < srcY1; sy++)
+            {
+                int dy = sy + offsetY;
+                byte* dstRow = dstScan0 + (long)dy * dstStride + (long)(srcX0 + offsetX) * 4;
+                byte* covRow = pCov + (long)sy * coverage.Width + srcX0;
+
+                for (int sx = srcX0; sx < srcX1; sx++)
+                {
+                    byte cov = *covRow++;
+                    if (cov == 0)
+                    {
+                        dstRow += 4;
+                        continue;
+                    }
+
+                    int a = (cov * alphaScale + 127) / 255;
+                    if (a == 0)
+                    {
+                        dstRow += 4;
+                        continue;
+                    }
+
+                    int dstB = dstRow[0];
+                    int dstG = dstRow[1];
+                    int dstR = dstRow[2];
+                    int dstA = dstRow[3];
+
+                    if (dstA == 255)
+                    {
+                        // 不透明底图快速路径（整数近似，与 W3C Multiply 完全等价）
+                        int invA = 255 - a;
+                        int mulB = (dstB * srcB + 127) / 255;
+                        int mulG = (dstG * srcG + 127) / 255;
+                        int mulR = (dstR * srcR + 127) / 255;
+
+                        dstRow[0] = (byte)((mulB * a + dstB * invA + 127) / 255);
+                        dstRow[1] = (byte)((mulG * a + dstG * invA + 127) / 255);
+                        dstRow[2] = (byte)((mulR * a + dstR * invA + 127) / 255);
+                        dstRow[3] = 255;
+                    }
+                    else if (dstA == 0)
+                    {
+                        // 全透明像素：直接写入亮荧光色，避免正片叠底变黑
+                        if (dstIsPremul)
+                        {
+                            dstRow[0] = (byte)((srcB * a + 127) / 255);
+                            dstRow[1] = (byte)((srcG * a + 127) / 255);
+                            dstRow[2] = (byte)((srcR * a + 127) / 255);
+                        }
+                        else
+                        {
+                            dstRow[0] = (byte)srcB;
+                            dstRow[1] = (byte)srcG;
+                            dstRow[2] = (byte)srcR;
+                        }
+                        dstRow[3] = (byte)a;
+                    }
+                    else
+                    {
+                        // 半透明底图：W3C Porter-Duff Multiply（预乘空间，与 Skia SKBlendMode.Multiply 一致）
+                        float as_ = a * (1.0f / 255.0f);
+                        float ad = dstA * (1.0f / 255.0f);
+                        float invAs = 1.0f - as_;
+                        float invAd = 1.0f - ad;
+                        float ao = as_ + ad - as_ * ad;
+
+                        float srB = csB * as_;
+                        float srG = csG * as_;
+                        float srR = csR * as_;
+
+                        float drB, drG, drR;
+                        if (dstIsPremul)
+                        {
+                            drB = dstB * (1.0f / 255.0f);
+                            drG = dstG * (1.0f / 255.0f);
+                            drR = dstR * (1.0f / 255.0f);
+                        }
+                        else
+                        {
+                            float dScale = ad * (1.0f / 255.0f);
+                            drB = dstB * dScale;
+                            drG = dstG * dScale;
+                            drR = dstR * dScale;
+                        }
+
+                        float outBp = srB * invAd + drB * invAs + srB * drB;
+                        float outGp = srG * invAd + drG * invAs + srG * drG;
+                        float outRp = srR * invAd + drR * invAs + srR * drR;
+
+                        byte outA = (byte)Math.Clamp((int)(ao * 255.0f + 0.5f), 0, 255);
+                        if (dstIsPremul)
+                        {
+                            dstRow[0] = (byte)Math.Clamp((int)(outBp * 255.0f + 0.5f), 0, outA);
+                            dstRow[1] = (byte)Math.Clamp((int)(outGp * 255.0f + 0.5f), 0, outA);
+                            dstRow[2] = (byte)Math.Clamp((int)(outRp * 255.0f + 0.5f), 0, outA);
+                        }
+                        else
+                        {
+                            float invAo = ao > 0.0f ? (255.0f / ao) : 0.0f;
+                            dstRow[0] = (byte)Math.Clamp((int)(outBp * invAo + 0.5f), 0, 255);
+                            dstRow[1] = (byte)Math.Clamp((int)(outGp * invAo + 0.5f), 0, 255);
+                            dstRow[2] = (byte)Math.Clamp((int)(outRp * invAo + 0.5f), 0, 255);
+                        }
+                        dstRow[3] = outA;
+                    }
+
+                    dstRow += 4;
+                }
+            }
+        }
+    }
+
+    /// <summary>
     /// 缓存键：覆盖笔迹几何与全部笔刷参数，但刻意不含 <see cref="StrokeShape.Color"/>——
     /// 颜色只参与贴图那一乘，改颜色不必重新栅格化。
     /// </summary>
@@ -383,6 +574,9 @@ public static class BrushRasterizer
         hash = Mix(hash, (ulong)(uint)stroke.Samples.Count);
         hash = Mix(hash, Bits(stroke.Thickness));
         hash = Mix(hash, (ulong)(uint)stroke.LineStyle);
+        hash = Mix(hash, (ulong)(uint)stroke.BrushKind);
+        if (stroke.IsHighlighter)
+            hash = Mix(hash, (ulong)(uint)stroke.TipShape);
 
         foreach (StrokePoint s in stroke.Samples)
         {
@@ -401,6 +595,226 @@ public static class BrushRasterizer
         hash = Mix(hash, Bits(p.MinWidthRatio));
 
         return (long)hash;
+    }
+
+    /// <summary>
+    /// 右手 \ 方向斜头矩形（Chisel, 8°）与直角矩形（Rect, 0°）扫掠落墨（解析 4~6 顶点 Minkowski 和 + 外法向半平面快筛）。
+    /// 彻底替代旧版 8 点凸包插入排序与逐像素射线法；95% 以上纯内/纯外像素零 Sqrt。
+    /// 供 <see cref="Build"/> 调用。
+    /// </summary>
+    internal static unsafe Rectangle PaintSegmentTip(
+        byte[] data, int width, int height, int originX, int originY,
+        float x0f, float y0f, float x1f, float y1f, float thickness, HighlighterTipShape tip)
+    {
+        if (tip == HighlighterTipShape.Round)
+        {
+            var a = new PathPoint(x0f, y0f, thickness);
+            var b = new PathPoint(x1f, y1f, thickness);
+            PaintSegmentField(data, width, height, originX, originY, a, b);
+
+            float reach = GetSupportRadiusPx(thickness, HighlighterTipShape.Round);
+            int rx0 = Math.Max(0, (int)MathF.Floor(Math.Min(x0f, x1f) - originX - reach));
+            int ry0 = Math.Max(0, (int)MathF.Floor(Math.Min(y0f, y1f) - originY - reach));
+            int rx1 = Math.Min(width - 1, (int)MathF.Ceiling(Math.Max(x0f, x1f) - originX + reach));
+            int ry1 = Math.Min(height - 1, (int)MathF.Ceiling(Math.Max(y0f, y1f) - originY + reach));
+            return rx0 <= rx1 && ry0 <= ry1
+                ? Rectangle.FromLTRB(originX + rx0, originY + ry0, originX + rx1 + 1, originY + ry1 + 1)
+                : Rectangle.Empty;
+        }
+
+        float ax = x0f - originX;
+        float ay = y0f - originY;
+        float bx = x1f - originX;
+        float by = y1f - originY;
+
+        float h = Math.Max(1.0f, thickness) * 0.5f;
+        float w = Math.Max(1.0f, thickness * ChiselHalfWidthRatio);
+        // 右手 \ 方向：顶边偏左 (-s)，底边偏右 (+s)，屏幕 Y 轴向下
+        float s = tip == HighlighterTipShape.Chisel ? h * ChiselTan : 0.0f;
+
+        // 顺时针笔尖 4 顶点：0 顶左, 1 顶右, 2 底右, 3 底左
+        Span<float> nibX = stackalloc float[4] { -w - s, w - s, w + s, -w + s };
+        Span<float> nibY = stackalloc float[4] { -h, -h, h, h };
+
+        // 4 条顺时针边的外法向 (ey, -ex)（无须归一化，仅判正负符号）
+        // e0 = (2w, 0) -> (0, -2w)
+        // e1 = (2s, 2h) -> (2h, -2s)
+        // e2 = (-2w, 0) -> (0, 2w)
+        // e3 = (-2s, -2h) -> (-2h, 2s)
+        float dx = bx - ax;
+        float dy = by - ay;
+
+        Span<float> rawX = stackalloc float[8];
+        Span<float> rawY = stackalloc float[8];
+        int rawCount = 0;
+
+        if (dx * dx + dy * dy <= 1e-6f)
+        {
+            for (int i = 0; i < 4; i++)
+            {
+                rawX[rawCount] = ax + nibX[i];
+                rawY[rawCount] = ay + nibY[i];
+                rawCount++;
+            }
+        }
+        else
+        {
+            Span<bool> front = stackalloc bool[4];
+            front[0] = -dy > 0.0f;
+            front[1] = (h * dx - s * dy) > 0.0f;
+            front[2] = dy > 0.0f;
+            front[3] = (-h * dx + s * dy) > 0.0f;
+
+            for (int i = 0; i < 4; i++)
+            {
+                bool prevF = front[(i + 3) & 3];
+                bool curF = front[i];
+                if (!prevF && curF)
+                {
+                    rawX[rawCount] = ax + nibX[i]; rawY[rawCount++] = ay + nibY[i];
+                    rawX[rawCount] = bx + nibX[i]; rawY[rawCount++] = by + nibY[i];
+                }
+                else if (prevF && !curF)
+                {
+                    rawX[rawCount] = bx + nibX[i]; rawY[rawCount++] = by + nibY[i];
+                    rawX[rawCount] = ax + nibX[i]; rawY[rawCount++] = ay + nibY[i];
+                }
+                else if (curF)
+                {
+                    rawX[rawCount] = bx + nibX[i]; rawY[rawCount++] = by + nibY[i];
+                }
+                else
+                {
+                    rawX[rawCount] = ax + nibX[i]; rawY[rawCount++] = ay + nibY[i];
+                }
+            }
+        }
+
+        // 剔除重合顶点并计算每条有效边的单位外法向与长度倒数
+        Span<float> hx = stackalloc float[8];
+        Span<float> hy = stackalloc float[8];
+        int hullCount = 0;
+        for (int i = 0; i < rawCount; i++)
+        {
+            if (hullCount > 0)
+            {
+                float ddx = rawX[i] - hx[hullCount - 1];
+                float ddy = rawY[i] - hy[hullCount - 1];
+                if (ddx * ddx + ddy * ddy <= 1e-6f) continue;
+            }
+            hx[hullCount] = rawX[i];
+            hy[hullCount] = rawY[i];
+            hullCount++;
+        }
+        if (hullCount > 1)
+        {
+            float ddx = hx[0] - hx[hullCount - 1];
+            float ddy = hy[0] - hy[hullCount - 1];
+            if (ddx * ddx + ddy * ddy <= 1e-6f) hullCount--;
+        }
+        if (hullCount < 3) return Rectangle.Empty;
+
+        float minX = hx[0], maxX = hx[0], minY = hy[0], maxY = hy[0];
+        Span<float> ex = stackalloc float[8];
+        Span<float> ey = stackalloc float[8];
+        Span<float> nx = stackalloc float[8];
+        Span<float> ny = stackalloc float[8];
+        Span<float> invLen2 = stackalloc float[8];
+
+        for (int i = 0; i < hullCount; i++)
+        {
+            float px_ = hx[i];
+            float py_ = hy[i];
+            if (px_ < minX) minX = px_;
+            if (px_ > maxX) maxX = px_;
+            if (py_ < minY) minY = py_;
+            if (py_ > maxY) maxY = py_;
+
+            int j = i + 1 == hullCount ? 0 : i + 1;
+            float edx = hx[j] - px_;
+            float edy = hy[j] - py_;
+            float len2 = edx * edx + edy * edy;
+            float len = MathF.Sqrt(len2);
+            ex[i] = edx;
+            ey[i] = edy;
+            invLen2[i] = len2 > 1e-8f ? 1.0f / len2 : 0.0f;
+            float invLen = len > 1e-4f ? 1.0f / len : 0.0f;
+            // 顺时针（Y 向下）的外法向 = (edy, -edx) / len
+            nx[i] = edy * invLen;
+            ny[i] = -edx * invLen;
+        }
+
+        int y0 = Math.Max(0, (int)MathF.Floor(minY - AntialiasPadPx - 0.5f));
+        int y1 = Math.Min(height - 1, (int)MathF.Ceiling(maxY + AntialiasPadPx + 0.5f));
+        int x0 = Math.Max(0, (int)MathF.Floor(minX - AntialiasPadPx - 0.5f));
+        int x1 = Math.Min(width - 1, (int)MathF.Ceiling(maxX + AntialiasPadPx + 0.5f));
+        if (y0 > y1 || x0 > x1) return Rectangle.Empty;
+
+        fixed (byte* p = data)
+        {
+            for (int py = y0; py <= y1; py++)
+            {
+                float fy = py + 0.5f;
+                byte* row = p + (long)py * width;
+
+                for (int px = x0; px <= x1; px++)
+                {
+                    float fx = px + 0.5f;
+                    bool outside = false;
+                    bool hasNearOutside = false;
+                    float maxSigned = float.MinValue;
+
+                    for (int i = 0; i < hullCount; i++)
+                    {
+                        float sd = (fx - hx[i]) * nx[i] + (fy - hy[i]) * ny[i];
+                        if (sd >= AntialiasPadPx)
+                        {
+                            outside = true;
+                            break;
+                        }
+                        if (sd > 0.0f) hasNearOutside = true;
+                        if (sd > maxSigned) maxSigned = sd;
+                    }
+
+                    if (outside) continue;
+
+                    // 完全位于所有半平面内 >= 0.5px：直接满覆盖（零 Sqrt！）
+                    if (maxSigned <= -AntialiasPadPx)
+                    {
+                        row[px] = 255;
+                        continue;
+                    }
+
+                    float sdf;
+                    if (!hasNearOutside)
+                    {
+                        sdf = maxSigned;
+                    }
+                    else
+                    {
+                        float d2 = float.MaxValue;
+                        for (int i = 0; i < hullCount; i++)
+                        {
+                            float wx = fx - hx[i];
+                            float wy = fy - hy[i];
+                            float t = Math.Clamp((wx * ex[i] + wy * ey[i]) * invLen2[i], 0.0f, 1.0f);
+                            float bx_ = wx - ex[i] * t;
+                            float by_ = wy - ey[i] * t;
+                            float dist2 = bx_ * bx_ + by_ * by_;
+                            if (dist2 < d2) d2 = dist2;
+                        }
+                        sdf = MathF.Sqrt(d2);
+                    }
+
+                    float alpha = AntialiasPadPx - sdf;
+                    if (alpha <= 0.0f) continue;
+                    byte value = alpha >= 1.0f ? (byte)255 : (byte)(alpha * 255.0f + 0.5f);
+                    if (value > row[px]) row[px] = value;
+                }
+            }
+        }
+
+        return Rectangle.FromLTRB(originX + x0, originY + y0, originX + x1 + 1, originY + y1 + 1);
     }
 
     /// <summary>

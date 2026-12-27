@@ -35,7 +35,11 @@ internal sealed record AnnotationGestureSettings(
     float VelocityScale,
     EraserGestureMode EraserMode = EraserGestureMode.Rectangle,
     BlurGestureMode BlurGestureMode = BlurGestureMode.Rectangle,
-    float BlurBrushSize = 28f)
+    float BlurBrushSize = 28f,
+    BrushKind BrushKind = BrushKind.Pen,
+    HighlighterTipShape TipShape = HighlighterTipShape.Chisel,
+    bool HighlighterFillEnabled = true,
+    Color? HighlighterTextColor = null)
 {
     /// <summary>参数条已经不在时起笔的兜底档（画板与参数条同生共死，正常路径走不到这里）。
     /// 三个宿主共用这一份，免得各自内联一遍 18 个实参、日后改一档就漏两处。</summary>
@@ -216,6 +220,15 @@ internal sealed class AnnotationInteractionController
         UpdatePreview();
     }
 
+    /// <summary>在按键按下/松开 Shift 但指针未移动时即时刷新预览（如贴图侧直线荧光笔锁定/解除）。</summary>
+    public void SetShiftLock(bool shiftLock)
+    {
+        if (_shiftLock == shiftLock) return;
+        _shiftLock = shiftLock;
+        if (IsDrawing && _tool is ToolMode.Brush or ToolMode.Arrow or ToolMode.Rect or ToolMode.Blur or ToolMode.Spotlight or ToolMode.Counter)
+            UpdatePreview();
+    }
+
     /// <summary>落一个画笔采样：输入平滑 → 最小点距去重 → 合帧刷新预览。</summary>
     private void AppendBrushSample(PointF raw)
     {
@@ -246,7 +259,7 @@ internal sealed class AnnotationInteractionController
         if (_host.TryGetAnnotationPoint(windowPoint, out var point))
         {
             var endPt = new PointF((float)point.X, (float)point.Y);
-            if (BrushInputSmoother.ShouldAddPoint(_samples, endPt))
+            if (!_shiftLock && BrushInputSmoother.ShouldAddPoint(_samples, endPt))
                 _samples.Add(new StrokePoint(endPt.X, endPt.Y, StrokeTimeMs()));
             _end = endPt;
         }
@@ -358,15 +371,23 @@ internal sealed class AnnotationInteractionController
         // bounds 传 null＝不夹：贴图侧起笔与移动都被 TryGetAnnotationPoint 夹在内容矩形内，
         // 两点都在框内则其包壳必在框内，再夹一次是空转。
         bool square = _shiftLock && _tool is ToolMode.Rect or ToolMode.Blur or ToolMode.Spotlight;
-        bool straight = _shiftLock && _tool is ToolMode.Arrow or ToolMode.Counter;
+        bool straight = _shiftLock && _tool is ToolMode.Arrow or ToolMode.Counter or ToolMode.Brush;
         var end = straight ? AnnotationGeometry.SnapStraightLine(_start, _end) : _end;
         var rect = square ? AnnotationGeometry.SquareFromDrag(_start, _end, null)
             : RectangleF.FromLTRB(Math.Min(_start.X, _end.X), Math.Min(_start.Y, _end.Y),
                 Math.Max(_start.X, _end.X), Math.Max(_start.Y, _end.Y));
+        IReadOnlyList<StrokePoint> brushPoints = _samples;
+        if (_tool == ToolMode.Brush && straight && _samples.Count > 0)
+        {
+            float dx = end.X - _start.X, dy = end.Y - _start.Y;
+            brushPoints = MathF.Sqrt(dx * dx + dy * dy) >= 1.0f
+                ? new[] { _samples[0], new StrokePoint(end.X, end.Y, StrokeTimeMs()) }
+                : new[] { _samples[0] };
+        }
         Preview = _tool switch
         {
-            ToolMode.Brush => CreateStroke(_samples, settings.Color, settings.Thickness,
-                settings.Brush, settings.BrushLineStyle),
+            ToolMode.Brush => CreateStroke(brushPoints, settings.Color, settings.Thickness,
+                settings.Brush, settings.BrushLineStyle, settings.BrushKind, settings.TipShape),
             ToolMode.Arrow => CreateArrow(_start, end, settings.Color, settings.Thickness,
                 settings.ArrowStyle, settings.ArrowScale),
             ToolMode.Rect => CreateShape(rect, settings.Color, settings.Thickness,
@@ -389,10 +410,12 @@ internal sealed class AnnotationInteractionController
         Color color,
         float thickness,
         BrushProfile? profile = null,
-        AnnotationLineStyle lineStyle = AnnotationLineStyle.Solid)
+        AnnotationLineStyle lineStyle = AnnotationLineStyle.Solid,
+        BrushKind brushKind = BrushKind.Pen,
+        HighlighterTipShape tipShape = HighlighterTipShape.Chisel)
     {
         if (points == null) throw new ArgumentNullException(nameof(points));
-        return new StrokeShape(points, color, thickness, profile ?? BrushProfile.Default, lineStyle);
+        return new StrokeShape(points, color, thickness, profile ?? BrushProfile.Default, lineStyle, brushKind: brushKind, tipShape: tipShape);
     }
 
     public static ArrowShape CreateArrow(PointF start, PointF end, Color color, float thickness,

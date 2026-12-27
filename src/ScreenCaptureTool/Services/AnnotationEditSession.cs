@@ -342,7 +342,8 @@ internal sealed partial class AnnotationEditSession : ITextAnnotationHost
                 case ArrowShape arrow: tb.SyncArrowToolState(arrow); break;
                 case RectangleShape rect: tb.SyncShapeToolState(rect); break;
                 case CounterShape counter: tb.SyncCounterToolState(counter); break;
-                case StrokeShape stroke: tb.SyncStrokeToolColor(stroke.Color); break;
+                case StrokeShape stroke: tb.SyncStrokeToolColor(stroke.Color, stroke.BrushKind); break;
+                case TextHighlightShape th: tb.SyncTextHighlightToolState(th); break;
                 // 聚光灯与马赛克各自整包回显：滚轮那一路改完图元会把滑杆摆到新值，摆杆经"面板整包"报点回流到
                 // 分派表；条上若还留着上一颗的取值，那一次回流就会顺手盖掉这一颗（截图侧同一套路）。
                 case SpotlightShape spot: tb.SyncSpotlightToolState(spot); break;
@@ -415,6 +416,18 @@ internal sealed partial class AnnotationEditSession : ITextAnnotationHost
         if (selected == null) return;
         // null ＝ 这一档在该图元上没有对应字段、或比过字段确实没变（滚轮回灌滑杆时会自己撞回来），
         // 据此挡掉一次空提交——否则撤销栈里多出一条"按了撤销画面却不动"的假记录。
+        if (SelectedShape() is TextHighlightShape th && (parts.HasFlag(AnnotationStylePart.Color)
+            || parts.HasFlag(AnnotationStylePart.TextHighlightFill)
+            || parts.HasFlag(AnnotationStylePart.TextHighlightTextColor)
+            || parts.HasFlag(AnnotationStylePart.TextHighlightTipShape)))
+        {
+            if (parts == AnnotationStylePart.Color && _host.EditToolbar is { } editTb)
+            {
+                parts = editTb.HighlighterColorTarget == 1
+                    ? AnnotationStylePart.TextHighlightTextColor
+                    : AnnotationStylePart.TextHighlightFill;
+            }
+        }
         AnnotationShape? next = AnnotationStyleApplier.Apply(selected, _host.CreateGestureSettings(ArrowScale), parts);
         if (next == null) return;
 

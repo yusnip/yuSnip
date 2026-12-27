@@ -37,6 +37,12 @@ public enum AnnotationStylePart
     BlurSettings = 1 << 9,
     /// <summary>聚光灯面板整包（暗幕 + 形状档 + 描边色 + 描边粗细）。圆角不在包里，理由见 <see cref="ApplySpotlight"/>。</summary>
     SpotlightSettings = 1 << 10,
+    /// <summary>文字高亮：底色开关 / 颜色 / 透明度。</summary>
+    TextHighlightFill = 1 << 11,
+    /// <summary>文字高亮：独立文字改色（或重置原字色）。</summary>
+    TextHighlightTextColor = 1 << 12,
+    /// <summary>文字高亮：笔尖形态（斜头矩形 / 圆形）。</summary>
+    TextHighlightTipShape = 1 << 13,
 }
 
 /// <summary>
@@ -57,6 +63,7 @@ internal static class AnnotationStyleApplier
             RectangleShape rect => ApplyRect(rect, s, parts),
             CounterShape counter => ApplyCounter(counter, s, parts),
             StrokeShape stroke => ApplyStroke(stroke, s, parts),
+            TextHighlightShape th => ApplyTextHighlight(th, s, parts),
             BlurShape blur => ApplyBlur(blur, s, parts),
             SpotlightShape spot => ApplySpotlight(spot, s, parts),
             // 文本层是活可视树、不在图元名单里，那一档由两侧各自的文本通路负责
@@ -110,6 +117,34 @@ internal static class AnnotationStyleApplier
         // （protection.md「标注画布鼠标手势优先级」④）。
         if (parts.HasFlag(AnnotationStylePart.Color) && stroke.Color != s.Color) return stroke.WithColor(s.Color);
         return null;
+    }
+
+    static AnnotationShape? ApplyTextHighlight(TextHighlightShape th, AnnotationGestureSettings s, AnnotationStylePart parts)
+    {
+        TextHighlightShape next = th;
+        if (parts.HasFlag(AnnotationStylePart.TextHighlightFill)
+            && (next.HasHighlightFill != s.HighlighterFillEnabled
+                || next.HighlightColor != s.Color
+                || Math.Abs(next.HighlightOpacity - s.Brush.Opacity) > 0.001f))
+        {
+            next = next.WithHighlight(s.HighlighterFillEnabled, s.Color, s.Brush.Opacity);
+        }
+        if (parts.HasFlag(AnnotationStylePart.TextHighlightTextColor)
+            && next.TextColor != s.HighlighterTextColor)
+        {
+            next = next.WithTextColor(s.HighlighterTextColor);
+        }
+        if (parts.HasFlag(AnnotationStylePart.TextHighlightTipShape)
+            && next.TipShape != s.TipShape)
+        {
+            next = next.WithTipShape(s.TipShape);
+        }
+        if (parts.HasFlag(AnnotationStylePart.Color))
+        {
+            // 单独 Color 事件按当前是否处于荧光底色目标：仅当底色已开且不是只改字色时才联动底色，
+            // 具体目标分流由宿主直接带 TextHighlightFill / TextHighlightTextColor 档位发起。
+        }
+        return ReferenceEquals(next, th) ? null : next;
     }
 
     static AnnotationShape? ApplyBlur(BlurShape blur, AnnotationGestureSettings s, AnnotationStylePart parts)

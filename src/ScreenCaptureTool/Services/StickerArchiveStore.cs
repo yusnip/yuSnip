@@ -441,6 +441,11 @@ public static class StickerArchiveStore
                 WriteGdiColor(w, "color", st.Color);
                 w.WriteNumber("thickness", st.Thickness);
                 w.WriteString("lineStyle", st.LineStyle.ToString());
+                if (st.IsHighlighter)
+                {
+                    w.WriteString("brushKind", st.BrushKind.ToString());
+                    w.WriteString("tipShape", st.TipShape.ToString());
+                }
                 w.WriteStartObject("profile");
                 w.WriteNumber("opacity", st.Profile.Opacity);
                 w.WriteNumber("taperStrength", st.Profile.TaperStrength);
@@ -456,6 +461,42 @@ public static class StickerArchiveStore
                     w.WriteNumberValue(p.Y);
                     w.WriteNumberValue(p.TimestampMs);
                     w.WriteEndArray();
+                }
+                w.WriteEndArray();
+                w.WriteEndObject();
+                break;
+
+            case Annotations.TextHighlightShape th:
+                w.WriteStartObject();
+                w.WriteString("kind", "textHighlight");
+                WriteGuid(w, th.Id);
+                w.WriteString("text", th.Text);
+                w.WriteBoolean("hasFill", th.HasHighlightFill);
+                WriteGdiColor(w, "highlightColor", th.HighlightColor);
+                w.WriteNumber("highlightOpacity", th.HighlightOpacity);
+                if (th.TextColor.HasValue)
+                    WriteGdiColor(w, "textColor", th.TextColor.Value);
+                w.WriteString("tipShape", th.TipShape.ToString());
+                w.WriteStartArray("runs");
+                foreach (var run in th.Runs)
+                {
+                    w.WriteStartObject();
+                    WriteRect(w, "bounds", run.Bounds);
+                    if (MathF.Abs(run.SkewAngleDeg) > 0.001f)
+                        w.WriteNumber("skew", run.SkewAngleDeg);
+                    if (run.Polygon is { Length: >= 3 } poly)
+                    {
+                        w.WriteStartArray("poly");
+                        foreach (var pt in poly)
+                        {
+                            w.WriteStartArray();
+                            w.WriteNumberValue(pt.X);
+                            w.WriteNumberValue(pt.Y);
+                            w.WriteEndArray();
+                        }
+                        w.WriteEndArray();
+                    }
+                    w.WriteEndObject();
                 }
                 w.WriteEndArray();
                 w.WriteEndObject();
@@ -736,10 +777,54 @@ public static class StickerArchiveStore
                         (float)GetDouble(pr, "smoothing", 0.0),
                         (float)GetDouble(pr, "minWidthRatio", 1.0));
                 }
+                var brushKind = EnumOr(e, "brushKind", Annotations.BrushKind.Pen);
+                // 旧版荧光笔存档缺少 tipShape 时回落 Round，保证历史贴图外观零变化
+                var tipShape = brushKind == Annotations.BrushKind.Highlighter
+                    ? EnumOr(e, "tipShape", Annotations.HighlighterTipShape.Round)
+                    : Annotations.HighlighterTipShape.Round;
                 return new Annotations.StrokeShape(
                     samples, ReadGdiColor(e, "color", GdiColor.Red),
                     (float)GetDouble(e, "thickness", 3), profile,
-                    EnumOr(e, "lineStyle", Annotations.AnnotationLineStyle.Solid), id);
+                    EnumOr(e, "lineStyle", Annotations.AnnotationLineStyle.Solid), id,
+                    brushKind, tipShape);
+            }
+
+            case "textHighlight":
+            {
+                var runs = new List<Annotations.TextHighlightRun>();
+                if (e.TryGetProperty("runs", out JsonElement runsEl) && runsEl.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (JsonElement re in runsEl.EnumerateArray())
+                    {
+                        if (re.ValueKind != JsonValueKind.Object) continue;
+                        var bounds = ReadRect(re, "bounds");
+                        float skew = (float)GetDouble(re, "skew", 0.0);
+                        System.Drawing.PointF[]? poly = null;
+                        if (re.TryGetProperty("poly", out JsonElement polyEl) && polyEl.ValueKind == JsonValueKind.Array)
+                        {
+                            var pts = new List<System.Drawing.PointF>(polyEl.GetArrayLength());
+                            foreach (JsonElement pe in polyEl.EnumerateArray())
+                            {
+                                if (pe.ValueKind == JsonValueKind.Array && pe.GetArrayLength() >= 2)
+                                    pts.Add(new System.Drawing.PointF((float)pe[0].GetDouble(), (float)pe[1].GetDouble()));
+                            }
+                            if (pts.Count >= 3) poly = pts.ToArray();
+                        }
+                        runs.Add(new Annotations.TextHighlightRun(bounds, poly, skew));
+                    }
+                }
+                GdiColor? textColor = e.TryGetProperty("textColor", out JsonElement tcEl) && tcEl.ValueKind == JsonValueKind.String
+                    ? ReadGdiColor(e, "textColor", GdiColor.Black)
+                    : null;
+                return new Annotations.TextHighlightShape(
+                    runs,
+                    GetString(e, "text", ""),
+                    GetBool(e, "hasFill", true),
+                    ReadGdiColor(e, "highlightColor", GdiColor.FromArgb(AppSettings.DefaultHighlighterColorArgb)),
+                    (float)GetDouble(e, "highlightOpacity", AppSettings.DefaultHighlighterOpacity / 100.0),
+                    textColor,
+                    EnumOr(e, "tipShape", Annotations.HighlighterTipShape.Chisel),
+                    id);
             }
 
             case "counter":

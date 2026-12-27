@@ -528,8 +528,17 @@ public partial class StickerWindow
     {
         if (!_isCanvasMode || _canvasView == null)
         {
+            int contentVer = _wordContentVersion;
             using var source = _bitmap == null ? null : new GdiBitmap(_bitmap);
-            return source == null ? new() : await CaptureSession.GetSharedOcrService().ExtractTextRegionsAsync(source);
+            if (source == null) return new();
+            var ocrLines = await CaptureSession.GetSharedOcrService().ExtractLinesWithBoxesAsync(source);
+            if (!_isClosed && contentVer == _wordContentVersion)
+            {
+                _ocrLines = ocrLines;
+                _ocrLayout = OcrTextBandLayout.Build(ocrLines);
+                _ocrLayoutVersion = contentVer;
+            }
+            return PaddleOcrService.BuildWordRegionsFromLines(ocrLines);
         }
         int version = _wordContentVersion;
         var pictures = _canvasView.Pictures.OrderBy(p => p.TextOrder).ToArray();

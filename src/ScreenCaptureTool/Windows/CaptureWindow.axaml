@@ -619,15 +619,63 @@
                         MinHeight="42">
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Spacing="0">
                         <StackPanel x:Name="BrushOptionsPanel" Orientation="Horizontal" IsVisible="False" VerticalAlignment="Center">
+                            <Button x:Name="BtnBrushPen" Classes="toolIcon active" ToolTip.Tip="画笔" Click="OnBrushPenClick">
+                                <Path Fill="Transparent" Stroke="{DynamicResource SctIconBrush}" StrokeThickness="1.8"
+                                      StrokeLineCap="Round" StrokeJoin="Round" Width="16" Height="16" Stretch="Uniform"
+                                      Data="M 4 20 L 4 16 L 16 4 A 2.8 2.8 0 0 1 20 8 L 8 20 Z M 14.5 5.5 L 18.5 9.5 M 4 16 L 8 20" />
+                            </Button>
+                            <Button x:Name="BtnBrushHighlighter" Classes="toolIcon" ToolTip.Tip="荧光笔（正片叠底高亮，支持 Shift 拉直线 / 滚轮调粗细）" Click="OnBrushHighlighterClick">
+                                <Path Fill="Transparent" Stroke="{DynamicResource SctIconBrush}" StrokeThickness="1.8"
+                                      StrokeLineCap="Round" StrokeJoin="Round" Width="16" Height="16" Stretch="Uniform"
+                                      Data="M 14.5 3.5 L 19.5 8.5 L 10.5 17.5 L 5.5 12.5 Z M 5.5 12.5 L 3.5 17.5 H 10.5 M 3.5 20.5 H 19.5" />
+                            </Button>
+                            <Border Width="1" Height="16" Background="{DynamicResource SctSeparatorBrush}" Margin="4,0" />
                             <Button x:Name="BtnBrushLineStyle" Classes="tool" Width="62" ToolTip.Tip="画笔线型" Click="OnBrushLineStyleClick">
                                 <Grid Width="46" Height="20" VerticalAlignment="Center">
                                     <Line x:Name="BrushLineStylePreview" StartPoint="2,10" EndPoint="32,10" Stroke="{DynamicResource SctIconBrush}" StrokeThickness="2.5" StrokeLineCap="Round" />
                                     <Path Classes="icon" Data="M0,2 L4,6 L8,2" Width="8" Height="8" Stretch="None" HorizontalAlignment="Right" />
                                 </Grid>
                             </Button>
-                            <Border Width="1" Height="16" Background="{DynamicResource SctSeparatorBrush}" Margin="4,0" />
+                            <Border x:Name="SepBrushAfterLineStyle" Width="1" Height="16" Background="{DynamicResource SctSeparatorBrush}" Margin="4,0" />
+                            <StackPanel x:Name="HighlighterOptionsPanel" Orientation="Horizontal" IsVisible="False" VerticalAlignment="Center" Spacing="2">
+                                <Button x:Name="BtnHighlighterTipShape" Classes="toolIcon" ToolTip.Tip="笔形：倾斜矩形（点击切换：倾斜矩形 / 矩形 / 圆形）" Click="OnHighlighterTipShapeClick">
+                                    <Path x:Name="HighlighterTipShapeIcon" Fill="{DynamicResource SctIconBrush}" Stretch="Uniform" Width="15" Height="15"
+                                          Data="M 4.5 6 H 17 L 19.5 18 H 7 Z" />
+                                </Button>
+                                <Button x:Name="BtnHighlighterSmartText" Classes="toolIcon active" ToolTip.Tip="智能选字（划选 / 单击选词 / 双击选行）" Click="OnHighlighterSmartTextClick">
+                                    <Path Fill="Transparent" Stroke="{DynamicResource SctIconBrush}" StrokeThickness="1.7"
+                                          StrokeLineCap="Round" StrokeJoin="Round" Width="15" Height="15" Stretch="Uniform"
+                                          Data="M 4 7.5 V 4.5 H 7 M 17 4.5 H 20 V 7.5 M 20 16.5 V 19.5 H 17 M 7 19.5 H 4 V 16.5 M 9 16 L 12 8 L 15 16 M 10 13.5 H 14" />
+                                </Button>
+                                <Border Width="1" Height="16" Background="{DynamicResource SctSeparatorBrush}" Margin="3,0" />
+                                <Button x:Name="BtnHlFillToggle" Classes="tool active" Height="26" MinWidth="54" Padding="7,0" Click="OnHlFillToggleClick"
+                                        ToolTip.Tip="荧光底色（至少保留底色或文字之一）">
+                                    <Grid>
+                                        <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center" HorizontalAlignment="Center">
+                                            <Border x:Name="HlFillSwatch" Width="10" Height="10" CornerRadius="2.5"
+                                                    Background="#FFE600" BorderBrush="{DynamicResource SctBorderBrush}" BorderThickness="0.8" />
+                                            <TextBlock Text="底色" FontSize="12" VerticalAlignment="Center" />
+                                        </StackPanel>
+                                        <Border x:Name="HlFillTargetBar" Height="2" CornerRadius="1" VerticalAlignment="Bottom" Margin="2,0,2,0"
+                                                Background="{DynamicResource SctAccentBrush}" IsHitTestVisible="False" />
+                                    </Grid>
+                                </Button>
+                                <Button x:Name="BtnHlTextToggle" Classes="tool" Height="26" MinWidth="54" Padding="7,0" Click="OnHlTextToggleClick"
+                                        ToolTip.Tip="文字改色（至少保留底色或文字之一）">
+                                    <Grid>
+                                        <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center" HorizontalAlignment="Center">
+                                            <Border x:Name="HlTextSwatch" Width="10" Height="10" CornerRadius="2.5"
+                                                    Background="#E53935" BorderBrush="{DynamicResource SctBorderBrush}" BorderThickness="0.8" />
+                                            <TextBlock Text="文字" FontSize="12" VerticalAlignment="Center" />
+                                        </StackPanel>
+                                        <Border x:Name="HlTextTargetBar" Height="2" CornerRadius="1" VerticalAlignment="Bottom" Margin="2,0,2,0"
+                                                Background="{DynamicResource SctAccentBrush}" IsVisible="False" IsHitTestVisible="False" />
+                                    </Grid>
+                                </Button>
+                                <Border Width="1" Height="16" Background="{DynamicResource SctSeparatorBrush}" Margin="3,0" />
+                            </StackPanel>
                             <controls:BrushOpacityControl x:Name="BrushOpacityOptions" />
-                            <Border Width="1" Height="16" Background="{DynamicResource SctSeparatorBrush}" Margin="4,0" />
+                            <Border x:Name="SepBrushBeforeAdvanced" Width="1" Height="16" Background="{DynamicResource SctSeparatorBrush}" Margin="4,0" />
                             <Button x:Name="BtnBrushAdvanced" Classes="toolIcon" ToolTip.Tip="笔迹（笔锋与平滑）" Click="OnBrushAdvancedClick">
                                 <Path Fill="{DynamicResource SctIconBrush}" Stretch="Uniform" Width="16" Height="16" Data="M20.5,3.5a2.1,2.1 0 0,0 -3,0l-3.2,3.2 4.5,4.5 3.2,-3.2a2.1,2.1 0 0,0 0,-3l-1.5,-1.5z M13.2,7.8L9.5,11.5l4.5,4.5 3.7,-3.7 -4.5,-4.5z M8.2,12.8l-1.8,5a0.8,0.8 0 0,0 1,1l5,-1.8 -4.2,-4.2z M4,19c2.5,-1.5 5,-1.2 7,-0.2l0.8,-1.8C9.3,15.8 6,15.5 3,17.5a1,1 0 0,0 1,1.5z" />
                             </Button>

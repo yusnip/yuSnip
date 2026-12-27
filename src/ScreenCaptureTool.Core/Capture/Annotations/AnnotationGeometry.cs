@@ -230,8 +230,18 @@ public static class AnnotationGeometry
                 return cc.Translated(dx, dy);
             }
             case StrokeShape ss when currentShape is StrokeShape cs:
-                return new StrokeShape(ss.Samples, cs.Color, cs.Thickness, cs.Profile, cs.LineStyle, cs.Id)
+                return new StrokeShape(ss.Samples, cs.Color, cs.Thickness, cs.Profile, cs.LineStyle, cs.Id, cs.BrushKind, cs.TipShape)
                     .Translate(dx, dy);
+            case TextHighlightShape st when currentShape is TextHighlightShape ct:
+                return new TextHighlightShape(
+                    st.Runs,
+                    st.Text,
+                    ct.HasHighlightFill,
+                    ct.HighlightColor,
+                    ct.HighlightOpacity,
+                    ct.TextColor,
+                    ct.TipShape,
+                    ct.Id).Translate(dx, dy);
             case SpotlightShape sp when currentShape is SpotlightShape csp:
             {
                 // 聚光灯没有 CornerRadius 档（2026-09-18 摘除四角圆角手柄后，命中侧已不再产出该 target）：

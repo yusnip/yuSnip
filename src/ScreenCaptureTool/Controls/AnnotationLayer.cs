@@ -5,6 +5,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Threading;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Media;
@@ -36,6 +37,9 @@ public sealed class AnnotationLayer : Control
     private AnnotationShape? _previewShape;
     private Point? _pointerFootprint;
     private double _pointerFootprintDiameter;
+    private HighlighterTipShape? _pointerFootprintTip;
+    private DrawingRectangleF? _ocrHoverRect;
+    private float _ocrHoverSkewDeg;
     private readonly PointerFootprintVisual _pointerVisual;
     private DrawingRectangleF? _eraserRectanglePreview;
 
@@ -67,9 +71,11 @@ public sealed class AnnotationLayer : Control
     {
         if (_pointerFootprint is Point center && _pointerFootprintDiameter > 0)
         {
-            double radius = _pointerFootprintDiameter / 2.0;
-            // 白色外圈半宽 1.5 DIP，再留抗锯齿边缘，防止小节点的损伤区域截断圆圈。
-            double extent = radius + 2;
+            double radius = _pointerFootprintTip is HighlighterTipShape.Chisel or HighlighterTipShape.Rect
+                ? _pointerFootprintDiameter * 0.56
+                : _pointerFootprintDiameter / 2.0;
+            // 白色外圈半宽 1.5 DIP，再留抗锯齿边缘，防止小节点的损伤区域截断轮廓。
+            double extent = radius + 3;
             _pointerVisual.Arrange(new Rect(center.X - extent, center.Y - extent, extent * 2, extent * 2));
         }
     }
@@ -148,6 +154,83 @@ public sealed class AnnotationLayer : Control
     private readonly Dictionary<int, Bitmap> _mosaicDownscaledCache = new Dictionary<int, Bitmap>();
     private readonly Dictionary<int, Bitmap> _blurDownscaledCache = new Dictionary<int, Bitmap>();
     private readonly Dictionary<Guid, WriteableBitmap> _inpaintBitmapCache = new Dictionary<Guid, WriteableBitmap>();
+    private readonly Dictionary<TextHighlightCacheKey, TextHighlightPatchView> _textHighlightCache = new();
+    private readonly Queue<TextHighlightCacheKey> _textHighlightOrder = new();
+    private TextHighlightCacheKey? _liveTextHighlightKey;
+    private TextHighlightPatchView? _liveTextHighlightView;
+    private long _sourceBitmapRevision;
+
+    private readonly record struct TextHighlightCacheKey(
+        Guid Id,
+        long SourceRevision,
+        int RunsCount,
+        float Left,
+        float Top,
+        float Right,
+        float Bottom,
+        bool HasFill,
+        int HighlightColorArgb,
+        int OpacityQuantized,
+        bool HasTextColor,
+        int TextColorArgb,
+        HighlighterTipShape TipShape);
+
+    private sealed class TextHighlightPatchView
+    {
+        public TextHighlightPatchView(RefCountedSkImage imageRef, int originX, int originY, int width, int height)
+        {
+            ImageRef = imageRef;
+            OriginX = originX;
+            OriginY = originY;
+            Width = width;
+            Height = height;
+        }
+        public RefCountedSkImage ImageRef { get; }
+        public int OriginX { get; }
+        public int OriginY { get; }
+        public int Width { get; }
+        public int Height { get; }
+
+        public void Release() => ImageRef.Release();
+    }
+
+    /// <summary>
+    /// 线程安全的原子引用计数 SKImage 包装：确保 Avalonia 独立后台合成线程在 DrawImage 完成并调用
+    /// ICustomDrawOperation.Dispose() 之前，UI 线程的缓存淘汰绝不会提前释放底层原生 SKImage。
+    /// </summary>
+    internal sealed class RefCountedSkImage
+    {
+        private readonly SKImage _image;
+        private int _refCount = 1;
+
+        public RefCountedSkImage(SKImage image)
+        {
+            _image = image ?? throw new ArgumentNullException(nameof(image));
+        }
+
+        public SKImage Image => _image;
+
+        /// <summary>仅在当前引用计数 &gt; 0 时原子递增并返回 true。</summary>
+        public bool TryAddRef()
+        {
+            while (true)
+            {
+                int current = Volatile.Read(ref _refCount);
+                if (current <= 0) return false;
+                if (Interlocked.CompareExchange(ref _refCount, current + 1, current) == current)
+                    return true;
+            }
+        }
+
+        /// <summary>原子递减引用计数；仅当归零时释放原生 SKImage。</summary>
+        public void Release()
+        {
+            if (Interlocked.Decrement(ref _refCount) == 0)
+            {
+                try { _image.Dispose(); } catch { }
+            }
+        }
+    }
 
     // 「消除」实时涂抹 / 闭环填充 / 后台计算脉冲遮罩状态
     private IReadOnlyList<DrawingPointF>? _eraseBrushPoints;
@@ -174,6 +257,15 @@ public sealed class AnnotationLayer : Control
     private StrokeView? _liveView;
     private long _liveBake;
 
+    // 荧光笔实时手绘纯托管矢量预览数据（零 SKBitmap / 零 SKImage / 零跨线程原生对象销毁风险）
+    private SKPoint[]? _liveHlPointsDip;
+    private float _liveHlThicknessDip;
+    private float _liveHlDipScale = 1f;
+    private System.Drawing.Color _liveHlColor;
+    private float _liveHlOpacity;
+    private HighlighterTipShape _liveHlTip = HighlighterTipShape.Chisel;
+    private Rect _liveHlBoundsDip;
+
     /// <summary>判定"整条只差一个位移"的容差：只用来吃掉浮点平移的舍入噪声，任何真实形变都远大于它。</summary>
     private const float TranslationEpsPx = 0.01f;
 
@@ -186,6 +278,7 @@ public sealed class AnnotationLayer : Control
         {
             if (ReferenceEquals(_sourceBitmap, value)) return;
             _sourceBitmap = value;
+            _sourceBitmapRevision++;
             ClearEffectCaches();
             InvalidateVisual();
         }
@@ -309,7 +402,11 @@ public sealed class AnnotationLayer : Control
             // 不克隆：图元全部不可变，写入方（共享编辑器的 EditShape 结果、控制器每帧新建的 shape）
             // 交来的本就是当帧新实例，图层也只在本帧 Render 内读它。这里再 Clone 一次＝每帧白拷一条笔迹。
             _previewShape = value;
-            if (value == null) ReleaseLiveStroke();   // 这段手势结束了，复用的那张位图没有下一个读者
+            if (value == null)
+            {
+                ReleaseLiveStroke();   // 这段手势结束了，复用的那张位图没有下一个读者
+                ReleaseLiveTextHighlight();
+            }
             InvalidateVisual();
         }
     }
@@ -369,15 +466,80 @@ public sealed class AnnotationLayer : Control
     }
 
     /// <summary>画笔与橡皮擦的鼠标笔触，位置和直径均为本图层 DIP；仅供屏幕预览。</summary>
-    public void SetPointerFootprint(Point? position, double diameter)
+    public void SetPointerFootprint(Point? position, double diameter, HighlighterTipShape? highlighterTip = null)
     {
-        if (_pointerFootprint == position && _pointerFootprintDiameter == diameter) return;
+        if (_pointerFootprint == position
+            && _pointerFootprintDiameter == diameter
+            && _pointerFootprintTip == highlighterTip) return;
         _pointerFootprint = position;
         _pointerFootprintDiameter = diameter;
+        _pointerFootprintTip = highlighterTip;
         _pointerVisual.IsVisible = position.HasValue && diameter > 0;
         // 不使父图层进入 Arrange：Avalonia 的父级布局失效也会触发父级绘制记录更新。
         ArrangePointerFootprint();
         _pointerVisual.InvalidateVisual();
+    }
+
+    /// <summary>
+    /// 更新实时手绘荧光笔纯托管矢量预览（仅保存 DIP 点列与标量参数，后台合成线程以
+    /// SaveLayer + SKBlendMode.Multiply 绘制，彻底消除跨线程 SKImage UAF 与全图拷贝开销）。
+    /// </summary>
+    public void SetLiveHighlighterStroke(
+        IReadOnlyList<StrokePoint>? points,
+        float thickness,
+        System.Drawing.Color color,
+        float opacity,
+        HighlighterTipShape tip)
+    {
+        if (points == null || points.Count == 0 || opacity <= 0f || color.A == 0)
+        {
+            ClearLiveHighlighter();
+            return;
+        }
+
+        double scale = ScreenToDipScale > 0 ? ScreenToDipScale : 1.0;
+        var dipPts = new SKPoint[points.Count];
+        float minX = float.PositiveInfinity, minY = float.PositiveInfinity;
+        float maxX = float.NegativeInfinity, maxY = float.NegativeInfinity;
+        for (int i = 0; i < points.Count; i++)
+        {
+            Point p = ToDip(new DrawingPointF(points[i].X, points[i].Y));
+            float x = (float)p.X;
+            float y = (float)p.Y;
+            dipPts[i] = new SKPoint(x, y);
+            if (x < minX) minX = x;
+            if (y < minY) minY = y;
+            if (x > maxX) maxX = x;
+            if (y > maxY) maxY = y;
+        }
+
+        float dipThick = (float)(Math.Max(1.0f, thickness) * scale);
+        float pad = BrushRasterizer.GetSupportRadiusPx(Math.Max(1.0f, thickness), tip) * (float)scale + 4.0f;
+        _liveHlPointsDip = dipPts;
+        _liveHlThicknessDip = dipThick;
+        _liveHlDipScale = (float)scale;
+        _liveHlColor = color;
+        _liveHlOpacity = Math.Clamp(opacity, 0f, 1f);
+        _liveHlTip = tip;
+        _liveHlBoundsDip = new Rect(minX - pad, minY - pad, Math.Max(1.0, (maxX - minX) + pad * 2.0), Math.Max(1.0, (maxY - minY) + pad * 2.0));
+        InvalidateVisual();
+    }
+
+    public void ClearLiveHighlighter()
+    {
+        if (_liveHlPointsDip == null) return;
+        _liveHlPointsDip = null;
+        _liveHlBoundsDip = default;
+        InvalidateVisual();
+    }
+
+    /// <summary>智能选字悬停时的淡预瞄提示框（屏幕/内容物理像素）。</summary>
+    public void SetOcrHoverRect(DrawingRectangleF? rect, float skewAngleDeg = 0f)
+    {
+        if (_ocrHoverRect == rect && MathF.Abs(_ocrHoverSkewDeg - skewAngleDeg) < 0.01f) return;
+        _ocrHoverRect = rect;
+        _ocrHoverSkewDeg = skewAngleDeg;
+        InvalidateVisual();
     }
 
     public void SetEraseBrushPreview(IReadOnlyList<DrawingPointF>? points, float diameter, DrawingPointF[]? closedLoopPolygon, int edgeSoftness = 0)
@@ -479,11 +641,29 @@ public sealed class AnnotationLayer : Control
 
         foreach (StrokeView view in _strokeViewCache.Values)
         {
-            try { view.Bitmap.Dispose(); } catch { }
+            view.Dispose(deferSkImage: true);
         }
         _strokeViewCache.Clear();
         _strokeViewOrder.Clear();
         _strokeViewBytes = 0;
+
+        foreach (TextHighlightPatchView pv in _textHighlightCache.Values)
+        {
+            pv.Release();
+        }
+        _textHighlightCache.Clear();
+        _textHighlightOrder.Clear();
+        ReleaseLiveTextHighlight();
+    }
+
+    private void ReleaseLiveTextHighlight()
+    {
+        if (_liveTextHighlightView != null)
+        {
+            _liveTextHighlightView.Release();
+            _liveTextHighlightView = null;
+        }
+        _liveTextHighlightKey = null;
     }
 
     public override void Render(DrawingContext context)
@@ -557,7 +737,19 @@ public sealed class AnnotationLayer : Control
         {
             using (PushErasureClip(context, shape)) DrawShape(context, shape);
         }
+        if (_liveHlPointsDip is { Length: > 0 } hlPts)
+        {
+            byte layerAlpha = (byte)Math.Clamp((int)MathF.Round(_liveHlOpacity * (_liveHlColor.A / 255f) * 255f), 0, 255);
+            if (layerAlpha > 0)
+            {
+                context.Custom(new LiveHighlighterPathDrawOp(
+                    _liveHlBoundsDip, hlPts, _liveHlThicknessDip, _liveHlDipScale,
+                    new SKColor(_liveHlColor.R, _liveHlColor.G, _liveHlColor.B, 255),
+                    layerAlpha, _liveHlTip));
+            }
+        }
         DrawAutoMosaicHighlights(context);
+        DrawOcrHoverHighlight(context);
         DrawEraseOverlay(context);
         DrawSelectedShapeHandles(context);
         DrawEraserRectanglePreview(context);
@@ -847,12 +1039,65 @@ public sealed class AnnotationLayer : Control
     private void DrawPointerFootprint(DrawingContext context)
     {
         if (_pointerFootprint is not Point center || _pointerFootprintDiameter <= 0) return;
+        IBrush? accent = this.TryFindResource("SctAccentBrush", ActualThemeVariant, out object? resource)
+            ? resource as IBrush : null;
+        if (_pointerFootprintTip == HighlighterTipShape.Chisel)
+        {
+            double rad = BrushRasterizer.ChiselAngleDeg * Math.PI / 180.0;
+            double sin = Math.Sin(rad);
+            double cos = Math.Cos(rad);
+            double halfLen = (_pointerFootprintDiameter * 0.5) / cos;
+            double halfW = Math.Max(1.0, _pointerFootprintDiameter * 0.14);
+            // 右手 \ 方向（顶左底右，Y 轴向下）：主轴指向左上，法向指向右上
+            double ux = -sin, uy = -cos;
+            double vx = cos, vy = -sin;
+            var geo = new StreamGeometry();
+            using (var gc = geo.Open())
+            {
+                gc.BeginFigure(new Point(center.X + ux * halfLen - vx * halfW, center.Y + uy * halfLen - vy * halfW), false);
+                gc.LineTo(new Point(center.X + ux * halfLen + vx * halfW, center.Y + uy * halfLen + vy * halfW));
+                gc.LineTo(new Point(center.X - ux * halfLen + vx * halfW, center.Y - uy * halfLen + vy * halfW));
+                gc.LineTo(new Point(center.X - ux * halfLen - vx * halfW, center.Y - uy * halfLen - vy * halfW));
+                gc.EndFigure(true);
+            }
+            context.DrawGeometry(null, new Pen(Brushes.White, 3) { LineJoin = PenLineJoin.Round }, geo);
+            if (accent != null)
+                context.DrawGeometry(null, new Pen(accent, 1.5) { LineJoin = PenLineJoin.Round }, geo);
+            return;
+        }
+        if (_pointerFootprintTip == HighlighterTipShape.Rect)
+        {
+            double halfLen = _pointerFootprintDiameter * 0.5;
+            double halfW = Math.Max(1.0, _pointerFootprintDiameter * 0.14);
+            var rect = new Rect(center.X - halfW, center.Y - halfLen, halfW * 2, halfLen * 2);
+            context.DrawRectangle(null, new Pen(Brushes.White, 3), rect);
+            if (accent != null)
+                context.DrawRectangle(null, new Pen(accent, 1.5), rect);
+            return;
+        }
         double radius = _pointerFootprintDiameter / 2.0;
         // 外圈与主题强调色叠绘，明暗底图上都能辨认实际笔触边界。
         context.DrawEllipse(null, new Pen(Brushes.White, 3), center, radius, radius);
-        if (this.TryFindResource("SctAccentBrush", ActualThemeVariant, out object? resource)
-            && resource is IBrush accent)
+        if (accent != null)
             context.DrawEllipse(null, new Pen(accent, 1.5), center, radius, radius);
+    }
+
+    private void DrawOcrHoverHighlight(DrawingContext context)
+    {
+        if (_ocrHoverRect is not DrawingRectangleF r || r.Width <= 0 || r.Height <= 0) return;
+        Rect dip = ToDip(r).Inflate(1.5);
+        var fill = new SolidColorBrush(Color.FromArgb(26, 121, 126, 254));
+        var pen = new Pen(new SolidColorBrush(Color.FromArgb(115, 121, 126, 254)), 1.0);
+        if (MathF.Abs(_ocrHoverSkewDeg) > 0.5f)
+        {
+            double cx = dip.Center.X, cy = dip.Center.Y;
+            double rad = _ocrHoverSkewDeg * Math.PI / 180.0;
+            var xf = Matrix.CreateTranslation(-cx, -cy) * Matrix.CreateRotation(rad) * Matrix.CreateTranslation(cx, cy);
+            using (context.PushTransform(xf))
+                context.DrawRectangle(fill, pen, dip, 3, 3);
+            return;
+        }
+        context.DrawRectangle(fill, pen, dip, 3, 3);
     }
 
     /// <summary>
@@ -916,6 +1161,10 @@ public sealed class AnnotationLayer : Control
         {
             DrawStroke(context, stroke);
         }
+        else if (shape is TextHighlightShape textHighlight)
+        {
+            DrawTextHighlight(context, textHighlight);
+        }
         else if (shape is ArrowShape arrow)
         {
             DrawArrow(context, arrow);
@@ -930,6 +1179,107 @@ public sealed class AnnotationLayer : Control
         }
     }
 
+    private static unsafe TextHighlightPatchView? BuildTextHighlightPatchView(
+        DrawingBitmap source, DrawingRectangle sourceScreenRect, TextHighlightShape shape)
+    {
+        if (!TextHighlightRenderer.ComputePatchBounds(sourceScreenRect, shape, out DrawingRectangle patchRect))
+            return null;
+
+        var info = new SKImageInfo(patchRect.Width, patchRect.Height, SKColorType.Bgra8888, SKAlphaType.Premul);
+        using var tmpBmp = new SKBitmap(info);
+        try
+        {
+            var lockFormat = source.PixelFormat == System.Drawing.Imaging.PixelFormat.Format32bppPArgb
+                ? System.Drawing.Imaging.PixelFormat.Format32bppPArgb
+                : System.Drawing.Imaging.PixelFormat.Format32bppArgb;
+            bool srcIsPremul = lockFormat == System.Drawing.Imaging.PixelFormat.Format32bppPArgb;
+            var srcData = source.LockBits(
+                new DrawingRectangle(0, 0, source.Width, source.Height),
+                System.Drawing.Imaging.ImageLockMode.ReadOnly,
+                lockFormat);
+            bool rendered;
+            try
+            {
+                rendered = TextHighlightRenderer.RenderPatchPixels(
+                    (byte*)srcData.Scan0, srcData.Stride, source.Width, source.Height,
+                    sourceScreenRect, srcIsPremul, shape,
+                    (byte*)tmpBmp.GetPixels(), tmpBmp.RowBytes, patchRect.Width, patchRect.Height,
+                    patchRect.X, patchRect.Y, dstIsPremul: true);
+            }
+            finally
+            {
+                source.UnlockBits(srcData);
+            }
+            if (!rendered) return null;
+
+            SKImage? skImg = SKImage.FromPixelCopy(info, tmpBmp.GetPixels(), tmpBmp.RowBytes);
+            if (skImg == null) return null;
+            return new TextHighlightPatchView(new RefCountedSkImage(skImg), patchRect.X, patchRect.Y, patchRect.Width, patchRect.Height);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private void DrawTextHighlight(DrawingContext context, TextHighlightShape shape)
+    {
+        if (shape.Runs.Count == 0) return;
+        DrawingBitmap? source = SourceBitmap;
+        if (source == null || source.Width <= 0 || source.Height <= 0) return;
+
+        DrawingRectangleF b = shape.Bounds;
+        var key = new TextHighlightCacheKey(
+            shape.Id,
+            _sourceBitmapRevision,
+            shape.Runs.Count,
+            b.Left, b.Top, b.Right, b.Bottom,
+            shape.HasHighlightFill,
+            shape.HighlightColor.ToArgb(),
+            (int)Math.Round(shape.HighlightOpacity * 1000f),
+            shape.TextColor.HasValue,
+            shape.TextColor?.ToArgb() ?? 0,
+            shape.TipShape);
+
+        TextHighlightPatchView? view;
+        if (_previewShape != null && _previewShape.Id == shape.Id)
+        {
+            // 预览态（划选拖动/拖动已有图元）走单槽位，避免每次生成新 Guid 冲爆正式缓存
+            if (_liveTextHighlightView != null && _liveTextHighlightKey == key)
+            {
+                view = _liveTextHighlightView;
+            }
+            else
+            {
+                view = BuildTextHighlightPatchView(source, SourceScreenRect, shape);
+                if (view == null) return;
+                ReleaseLiveTextHighlight();
+                _liveTextHighlightKey = key;
+                _liveTextHighlightView = view;
+            }
+        }
+        else if (!_textHighlightCache.TryGetValue(key, out view))
+        {
+            view = BuildTextHighlightPatchView(source, SourceScreenRect, shape);
+            if (view == null) return;
+            _textHighlightCache[key] = view;
+            _textHighlightOrder.Enqueue(key);
+            while (_textHighlightOrder.Count > 48)
+            {
+                var oldKey = _textHighlightOrder.Dequeue();
+                if (_textHighlightCache.Remove(oldKey, out TextHighlightPatchView? evicted))
+                {
+                    evicted.Release();
+                }
+            }
+        }
+
+        Point destTopLeft = ToDip(new DrawingPointF(view.OriginX, view.OriginY));
+        var dest = new Rect(destTopLeft.X, destTopLeft.Y, view.Width * ScreenToDipScale, view.Height * ScreenToDipScale);
+        SKFilterQuality fq = IsInkPixelPerfect ? SKFilterQuality.None : SKFilterQuality.High;
+        context.Custom(new RefCountedSkImageDrawOp(dest, view.ImageRef, SKBlendMode.SrcOver, fq));
+    }
+
     private void DrawStroke(DrawingContext context, StrokeShape stroke)
     {
         if (stroke.Samples.Count == 0) return;
@@ -938,18 +1288,38 @@ public sealed class AnnotationLayer : Control
         if (opacity <= 0.0f) return;
 
         long bake = BrushRasterizer.BakeKey(stroke.Color, opacity);
-        StrokeView? view;
+        StrokeView? view = null;
         float shiftX = 0f, shiftY = 0f;
         if (_previewShape != null && _previewShape.Id == stroke.Id)
         {
-            // 本帧被预览就地顶替＝正在拖、或正在落笔的那一条。栅格化对整体平移是等变的（出墨宽度看速度、
-            // 笔锋看弧长、虚线看行进距离，全都不看绝对坐标），所以一条笔迹被整体挪动时不必重画：复用上次
-            // 栅格化的位图、整条挪同样的差值即可（实测 600 点笔迹拖动一帧 1.62ms→0.32ms，与静止同一档；
-            // 每帧 221KB 托管分配降到 33KB）。代价是拖动期间落点吸附到整像素＝最多偏半个像素，
-            // 逐像素对照已证明吸附量本身为 0 时与新鲜栅格化完全一致（探针表 6）。
-            // 复用与否由 IsPureTranslation 逐点实证，不靠哈希；松手写进文档后走下面文档图元那条绝对指纹路径，
-            // 按真实绝对几何重建一次，成品逐像素精确的口径没有动过。
-            if (!TryTakeLiveStroke(stroke, bake, out view, out shiftX, out shiftY))
+            // 荧光笔实时落笔/拖动预览走纯托管矢量 LiveHighlighterPathDrawOp（无 SKImage 分配、无跨线程 UAF）
+            if (stroke.IsHighlighter && !TryTakeLiveStroke(stroke, bake, out view, out shiftX, out shiftY))
+            {
+                byte layerAlpha = (byte)Math.Clamp((int)MathF.Round(opacity * (stroke.Color.A / 255f) * 255f), 0, 255);
+                if (layerAlpha <= 0) return;
+                double scale = ScreenToDipScale > 0 ? ScreenToDipScale : 1.0;
+                var pts = new SKPoint[stroke.Samples.Count];
+                float minX = float.PositiveInfinity, minY = float.PositiveInfinity;
+                float maxX = float.NegativeInfinity, maxY = float.NegativeInfinity;
+                for (int i = 0; i < stroke.Samples.Count; i++)
+                {
+                    Point p = ToDip(new DrawingPointF(stroke.Samples[i].X, stroke.Samples[i].Y));
+                    float x = (float)p.X, y = (float)p.Y;
+                    pts[i] = new SKPoint(x, y);
+                    if (x < minX) minX = x;
+                    if (y < minY) minY = y;
+                    if (x > maxX) maxX = x;
+                    if (y > maxY) maxY = y;
+                }
+                float pad = BrushRasterizer.GetSupportRadiusPx(Math.Max(1.0f, stroke.Thickness), stroke.TipShape) * (float)scale + 4.0f;
+                var boundsDip = new Rect(minX - pad, minY - pad, Math.Max(1.0, (maxX - minX) + pad * 2.0), Math.Max(1.0, (maxY - minY) + pad * 2.0));
+                context.Custom(new LiveHighlighterPathDrawOp(
+                    boundsDip, pts, (float)(Math.Max(1.0f, stroke.Thickness) * scale), (float)scale,
+                    new SKColor(stroke.Color.R, stroke.Color.G, stroke.Color.B, 255),
+                    layerAlpha, stroke.TipShape));
+                return;
+            }
+            if (!stroke.IsHighlighter && !TryTakeLiveStroke(stroke, bake, out view, out shiftX, out shiftY))
             {
                 view = BuildStrokeView(stroke);
                 SetLiveStroke(stroke, view, bake);
@@ -968,6 +1338,13 @@ public sealed class AnnotationLayer : Control
         double destW = view.Width * ScreenToDipScale;
         double destH = view.Height * ScreenToDipScale;
         var dest = new Rect(origin.X, origin.Y, destW, destH);
+        if (stroke.IsHighlighter && view.SkImageRef != null)
+        {
+            SKFilterQuality fq = IsInkPixelPerfect ? SKFilterQuality.None : SKFilterQuality.High;
+            context.Custom(new RefCountedSkImageDrawOp(dest, view.SkImageRef, SKBlendMode.Multiply, fq));
+            return;
+        }
+        if (view.Bitmap == null) return;
         if (IsInkPixelPerfect)
         {
             // 截图侧口径：位图与目标逐像素相等，None 即精确 1:1 贴图，不加任何滤波
@@ -1021,10 +1398,253 @@ public sealed class AnnotationLayer : Control
             coverage, stroke.Color, BrushRasterizer.GetInkOpacity(stroke));
         if (baked == null) return null;
 
+        if (stroke.IsHighlighter)
+        {
+            // 荧光笔只走 Skia Multiply DrawOp，彻底跳过从不绘制的 ToAvaloniaBitmap 拷贝与分配
+            SKImage? skImage = CreateSkImageFromPremulBitmap(baked);
+            if (skImage == null) return null;
+            return new StrokeView(null, new RefCountedSkImage(skImage), coverage.OriginX, coverage.OriginY, coverage.Width, coverage.Height);
+        }
         Bitmap? bitmap = Utils.BitmapConversion.ToAvaloniaBitmap(baked);
         if (bitmap == null) return null;
 
-        return new StrokeView(bitmap, coverage.OriginX, coverage.OriginY, coverage.Width, coverage.Height);
+        return new StrokeView(bitmap, null, coverage.OriginX, coverage.OriginY, coverage.Width, coverage.Height);
+    }
+
+    private static SKImage? CreateSkImageFromPremulBitmap(DrawingBitmap baked)
+    {
+        var data = baked.LockBits(
+            new DrawingRectangle(0, 0, baked.Width, baked.Height),
+            System.Drawing.Imaging.ImageLockMode.ReadOnly,
+            System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+        try
+        {
+            var info = new SKImageInfo(baked.Width, baked.Height, SKColorType.Bgra8888, SKAlphaType.Premul);
+            return SKImage.FromPixelCopy(info, data.Scan0, data.Stride);
+        }
+        finally
+        {
+            baked.UnlockBits(data);
+        }
+    }
+
+    /// <summary>
+    /// 线程安全的引用计数 SKImage 绘制操作：构造时 TryAddRef()，后台合成线程绘制完成并调用
+    /// Dispose() 后幂等 Release()，彻底消除 UI 线程淘汰与后台渲染线程并发 DrawImage 的 UAF 崩溃。
+    /// </summary>
+    private sealed class RefCountedSkImageDrawOp : ICustomDrawOperation
+    {
+        private RefCountedSkImage? _imageRef;
+        private readonly SKBlendMode _blendMode;
+        private readonly SKFilterQuality _filterQuality;
+
+        public RefCountedSkImageDrawOp(Rect bounds, RefCountedSkImage imageRef, SKBlendMode blendMode, SKFilterQuality filterQuality)
+        {
+            Bounds = bounds;
+            _blendMode = blendMode;
+            _filterQuality = filterQuality;
+            if (imageRef.TryAddRef())
+                _imageRef = imageRef;
+        }
+
+        public Rect Bounds { get; }
+
+        public void Dispose()
+        {
+            RefCountedSkImage? img = Interlocked.Exchange(ref _imageRef, null);
+            img?.Release();
+        }
+
+        public bool HitTest(Point p) => false;
+        public bool Equals(ICustomDrawOperation? other) => false;
+
+        public void Render(ImmediateDrawingContext context)
+        {
+            RefCountedSkImage? img = Volatile.Read(ref _imageRef);
+            if (img == null) return;
+            var lease = context.TryGetFeature<ISkiaSharpApiLeaseFeature>();
+            if (lease == null) return;
+            using var api = lease.Lease();
+            using var paint = new SKPaint
+            {
+                BlendMode = _blendMode,
+                FilterQuality = _filterQuality,
+                IsAntialias = true,
+            };
+            var dest = new SKRect((float)Bounds.Left, (float)Bounds.Top, (float)Bounds.Right, (float)Bounds.Bottom);
+            api.SkCanvas.DrawImage(img.Image, dest, paint);
+        }
+    }
+
+    /// <summary>
+    /// 荧光笔实时手绘纯托管矢量绘制操作：SaveLayer + SKBlendMode.Multiply 内以 100% 不透明色
+    /// 扫掠绘制整笔（单笔自交绝不叠深、不掏空），零 SKBitmap / 零 SKImage / 零跨线程原生 UAF 风险。
+    /// </summary>
+    private sealed class LiveHighlighterPathDrawOp : ICustomDrawOperation
+    {
+        private readonly SKPoint[] _points;
+        private readonly float _dipThickness;
+        private readonly float _dipScale;
+        private readonly SKColor _opaqueColor;
+        private readonly byte _layerAlpha;
+        private readonly HighlighterTipShape _tipShape;
+
+        public LiveHighlighterPathDrawOp(
+            Rect bounds,
+            SKPoint[] points,
+            float dipThickness,
+            float dipScale,
+            SKColor opaqueColor,
+            byte layerAlpha,
+            HighlighterTipShape tipShape)
+        {
+            Bounds = bounds;
+            _points = points;
+            _dipThickness = dipThickness;
+            _dipScale = dipScale;
+            _opaqueColor = opaqueColor;
+            _layerAlpha = layerAlpha;
+            _tipShape = tipShape;
+        }
+
+        public Rect Bounds { get; }
+        public void Dispose() { }
+        public bool HitTest(Point p) => false;
+        public bool Equals(ICustomDrawOperation? other) => false;
+
+        public void Render(ImmediateDrawingContext context)
+        {
+            if (_points.Length == 0 || _layerAlpha == 0) return;
+            var lease = context.TryGetFeature<ISkiaSharpApiLeaseFeature>();
+            if (lease == null) return;
+            using var api = lease.Lease();
+            SKCanvas c = api.SkCanvas;
+
+            var layerBounds = new SKRect(
+                (float)Bounds.Left, (float)Bounds.Top,
+                (float)Bounds.Right, (float)Bounds.Bottom);
+            using var layerPaint = new SKPaint
+            {
+                BlendMode = SKBlendMode.Multiply,
+                Color = new SKColor(255, 255, 255, _layerAlpha),
+            };
+            c.SaveLayer(layerBounds, layerPaint);
+            try
+            {
+                if (_tipShape == HighlighterTipShape.Round)
+                {
+                    if (_points.Length == 1)
+                    {
+                        using var fillPaint = new SKPaint { Color = _opaqueColor, Style = SKPaintStyle.Fill, IsAntialias = true };
+                        c.DrawCircle(_points[0].X, _points[0].Y, _dipThickness * 0.5f, fillPaint);
+                    }
+                    else
+                    {
+                        using var strokePaint = new SKPaint
+                        {
+                            Color = _opaqueColor,
+                            Style = SKPaintStyle.Stroke,
+                            StrokeWidth = _dipThickness,
+                            StrokeCap = SKStrokeCap.Round,
+                            StrokeJoin = SKStrokeJoin.Round,
+                            IsAntialias = true,
+                        };
+                        using var path = new SKPath();
+                        path.MoveTo(_points[0].X, _points[0].Y);
+                        for (int i = 1; i < _points.Length; i++)
+                            path.LineTo(_points[i].X, _points[i].Y);
+                        c.DrawPath(path, strokePaint);
+                    }
+                    return;
+                }
+
+                // Chisel（右手 \ 方向 8°）与 Rect（0°）解析 4~6 顶点凸包扫掠，与 BrushRasterizer 100% 同源
+                float h = _dipThickness * 0.5f;
+                float w = MathF.Max(1.0f * _dipScale, _dipThickness * 0.14f);
+                float s = _tipShape == HighlighterTipShape.Chisel ? h * BrushRasterizer.ChiselTan : 0f;
+                using var tipFill = new SKPaint { Color = _opaqueColor, Style = SKPaintStyle.Fill, IsAntialias = true };
+                using var segPath = new SKPath();
+
+                if (_points.Length == 1)
+                {
+                    EmitTipQuad(segPath, _points[0], w, h, s);
+                    c.DrawPath(segPath, tipFill);
+                    return;
+                }
+
+                Span<SKPoint> pts8 = stackalloc SKPoint[8];
+                Span<SKPoint> hull = stackalloc SKPoint[10];
+                for (int i = 1; i < _points.Length; i++)
+                {
+                    SKPoint a = _points[i - 1];
+                    SKPoint b = _points[i];
+                    pts8[0] = new SKPoint(a.X - w - s, a.Y - h);
+                    pts8[1] = new SKPoint(a.X + w - s, a.Y - h);
+                    pts8[2] = new SKPoint(a.X + w + s, a.Y + h);
+                    pts8[3] = new SKPoint(a.X - w + s, a.Y + h);
+                    pts8[4] = new SKPoint(b.X - w - s, b.Y - h);
+                    pts8[5] = new SKPoint(b.X + w - s, b.Y - h);
+                    pts8[6] = new SKPoint(b.X + w + s, b.Y + h);
+                    pts8[7] = new SKPoint(b.X - w + s, b.Y + h);
+
+                    int hullCount = ComputeConvexHull8(pts8, hull);
+                    if (hullCount < 3) continue;
+                    segPath.Rewind();
+                    segPath.MoveTo(hull[0]);
+                    for (int k = 1; k < hullCount; k++)
+                        segPath.LineTo(hull[k]);
+                    segPath.Close();
+                    c.DrawPath(segPath, tipFill);
+                }
+            }
+            finally
+            {
+                c.Restore();
+            }
+        }
+
+        private static void EmitTipQuad(SKPath path, SKPoint p, float w, float h, float s)
+        {
+            path.Rewind();
+            path.MoveTo(p.X - w - s, p.Y - h);
+            path.LineTo(p.X + w - s, p.Y - h);
+            path.LineTo(p.X + w + s, p.Y + h);
+            path.LineTo(p.X - w + s, p.Y + h);
+            path.Close();
+        }
+
+        private static int ComputeConvexHull8(Span<SKPoint> pts, Span<SKPoint> hull)
+        {
+            // 栈上插入排序（仅 8 点，零分配）
+            for (int i = 1; i < 8; i++)
+            {
+                SKPoint key = pts[i];
+                int j = i - 1;
+                while (j >= 0 && (pts[j].X > key.X || (pts[j].X == key.X && pts[j].Y > key.Y)))
+                {
+                    pts[j + 1] = pts[j];
+                    j--;
+                }
+                pts[j + 1] = key;
+            }
+
+            int k = 0;
+            for (int i = 0; i < 8; i++)
+            {
+                while (k >= 2 && Cross(hull[k - 2], hull[k - 1], pts[i]) <= 0f) k--;
+                hull[k++] = pts[i];
+            }
+            int t = k + 1;
+            for (int i = 6; i >= 0; i--)
+            {
+                while (k >= t && Cross(hull[k - 2], hull[k - 1], pts[i]) <= 0f) k--;
+                hull[k++] = pts[i];
+            }
+            return k - 1;
+        }
+
+        private static float Cross(SKPoint o, SKPoint a, SKPoint b)
+            => (a.X - o.X) * (b.Y - o.Y) - (a.Y - o.Y) * (b.X - o.X);
     }
 
     /// <summary>
@@ -1036,6 +1656,8 @@ public sealed class AnnotationLayer : Control
     {
         dx = 0f;
         dy = 0f;
+        if (source.BrushKind != target.BrushKind) return false;
+        if (source.IsHighlighter && source.TipShape != target.TipShape) return false;
         if (source.Thickness != target.Thickness || source.LineStyle != target.LineStyle) return false;
         if (!source.Profile.Equals(target.Profile)) return false;
 
@@ -1080,7 +1702,7 @@ public sealed class AnnotationLayer : Control
     {
         if (_liveView != null)
         {
-            try { _liveView.Bitmap.Dispose(); } catch { }
+            _liveView.Dispose(deferSkImage: true);
             _liveView = null;
         }
         _liveSource = null;
@@ -1102,7 +1724,7 @@ public sealed class AnnotationLayer : Control
             if (_strokeViewCache.Remove(oldest, out StrokeView? evicted))
             {
                 _strokeViewBytes -= evicted.Bytes;
-                try { evicted.Bitmap.Dispose(); } catch { }
+                evicted.Dispose(deferSkImage: true);
             }
         }
     }
@@ -1129,17 +1751,20 @@ public sealed class AnnotationLayer : Control
     /// <summary>一条笔迹烘好的预览位图及其在屏幕物理像素下的落点。</summary>
     private sealed class StrokeView
     {
-        public StrokeView(Bitmap bitmap, int originX, int originY, int width, int height)
+        public StrokeView(Bitmap? bitmap, RefCountedSkImage? skImageRef, int originX, int originY, int width, int height)
         {
             Bitmap = bitmap;
+            SkImageRef = skImageRef;
             OriginX = originX;
             OriginY = originY;
             Width = width;
             Height = height;
-            Bytes = width * height * 4;
+            Bytes = width * height * ((bitmap != null ? 4 : 0) + (skImageRef != null ? 4 : 0));
         }
 
-        public Bitmap Bitmap { get; }
+        public Bitmap? Bitmap { get; }
+
+        public RefCountedSkImage? SkImageRef { get; }
 
         public int OriginX { get; }
 
@@ -1151,6 +1776,15 @@ public sealed class AnnotationLayer : Control
 
         /// <summary>位图占用的字节数（Bgra8888），用于缓存预算。</summary>
         public int Bytes { get; }
+
+        public void Dispose(bool deferSkImage)
+        {
+            if (Bitmap != null)
+            {
+                try { Bitmap.Dispose(); } catch { }
+            }
+            SkImageRef?.Release();
+        }
     }
 
     private void DrawArrow(DrawingContext context, ArrowShape arrow)
@@ -1878,6 +2512,9 @@ public sealed class AnnotationLayer : Control
                 DrawCounterSelectedHandles(context, counter);
                 break;
             case StrokeShape:
+                DrawShapeSelectionOutline(context, selected);
+                break;
+            case TextHighlightShape:
                 DrawShapeSelectionOutline(context, selected);
                 break;
         }

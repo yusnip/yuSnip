@@ -53,6 +53,20 @@ public partial class AnnotationToolbar : UserControl
     public Color SelectedColor { get; private set; } = Color.FromRgb(51, 136, 255);
 
     private AnnotationLineStyle _brushLineStyle = AnnotationLineStyle.Solid;
+    private BrushKind _brushKind = BrushKind.Pen;
+    private bool _brushControlsShowingHighlighter;
+    private double _penThickness = 15.0;
+    private double _penOpacity = 100.0;
+    private Color _highlighterColor = Color.FromArgb(0xFF, 0xFF, 0xE6, 0x00);
+    private double _highlighterThickness = ScreenCaptureTool.Core.AppSettings.DefaultHighlighterThickness;
+    private double _highlighterOpacity = ScreenCaptureTool.Core.AppSettings.DefaultHighlighterOpacity;
+    private HighlighterTipShape _highlighterTipShape = HighlighterTipShape.Chisel;
+    private bool _highlighterSmartText = true;
+    private bool _highlighterFillEnabled = true;
+    private bool _highlighterTextColorEnabled;
+    private Color _highlighterTextColor = Color.FromArgb(0xFF, 0xE5, 0x39, 0x35);
+    private int _highlighterColorTarget;
+    private string _highlighterOcrStatusTip = string.Empty;
     private AnnotationLineStyle _shapeLineStyle = AnnotationLineStyle.Solid;
     private ArrowAnnotationStyle _arrowStyle = ArrowAnnotationStyle.Designed;
     /// <summary>箭头样式下拉：条目表与截图遮罩、序号引线共用 <see cref="ArrowHeadStyleMenu"/> 那一份。</summary>
@@ -81,10 +95,31 @@ public partial class AnnotationToolbar : UserControl
         AttachedToVisualTree += (_, _) => { if (_customLayout?.HasGroups == true) ReflowBars(); };
         ColorOptions.ColorSelected += c => ApplyColorToCurrentTarget(c);
         ColorOptions.CustomColorRequested += anchor => CustomColorRequested?.Invoke(anchor);
-        BrushOptions.Slider.ValueChanged += (_, _) => { ParametersChanged?.Invoke(); UpdateStyleOptionVisuals(); };
+        BrushOptions.Slider.ValueChanged += (_, _) =>
+        {
+            if (!_suppressStyleEvents)
+            {
+                if (_brushControlsShowingHighlighter)
+                {
+                    _highlighterOpacity = BrushOptions.Slider.Value;
+                    RaiseStylePart(AnnotationStylePart.TextHighlightFill);
+                }
+                else
+                {
+                    _penOpacity = BrushOptions.Slider.Value;
+                }
+            }
+            ParametersChanged?.Invoke();
+            UpdateStyleOptionVisuals();
+        };
         // 按钮与滚轮共用 ValueChanged，每次数值变化只发一次样式事件。
         ThicknessOptions.Slider.ValueChanged += (_, _) =>
         {
+            if (!_suppressStyleEvents)
+            {
+                if (_brushControlsShowingHighlighter) _highlighterThickness = ThicknessOptions.Slider.Value;
+                else _penThickness = ThicknessOptions.Slider.Value;
+            }
             ParametersChanged?.Invoke();
             RaiseStylePart(AnnotationStylePart.Thickness);
         };
@@ -150,6 +185,21 @@ public partial class AnnotationToolbar : UserControl
 
     public double BrushOpacity => BrushOptions.Slider.Value;
     public double StrokeThickness => ThicknessOptions.Slider.Value;
+    public BrushKind BrushKind => _brushKind;
+    public HighlighterTipShape HighlighterTipShape => _highlighterTipShape;
+    public bool HighlighterSmartText => _highlighterSmartText;
+    public bool HighlighterFillEnabled => _highlighterFillEnabled;
+    public bool HighlighterTextColorEnabled => _highlighterTextColorEnabled;
+    public Color HighlighterTextColor => _highlighterTextColor;
+    public int HighlighterColorTarget => _highlighterColorTarget;
+    public Color SelectedBrushColor => _brushKind == BrushKind.Highlighter ? _highlighterColor : SelectedColor;
+    public double SelectedBrushThickness => _brushKind == BrushKind.Highlighter ? _highlighterThickness : _penThickness;
+
+    public void SetHighlighterOcrStatus(string statusText)
+    {
+        _highlighterOcrStatusTip = statusText ?? string.Empty;
+        UpdateHighlighterOptionVisuals();
+    }
     public int BlurLevel => (int)BlurOptions.Slider.Value;
     public float CounterRadius => (float)CounterOptions.Slider.Value;
     /// <summary>整套序号样式档（类型 / 外形 / 底色 / 起始值 / 胶囊圆角 / 引线箭头），
@@ -188,12 +238,15 @@ public partial class AnnotationToolbar : UserControl
     internal AnnotationGestureSettings CreateGestureSettings(
         ScreenCaptureTool.Core.Capture.ToolMode activeTool, float arrowScale, float velocityScale)
     {
-        var c = SelectedColor;
+        bool isHighlighter = activeTool == ScreenCaptureTool.Core.Capture.ToolMode.Brush && _brushKind == BrushKind.Highlighter;
+        var c = isHighlighter ? _highlighterColor : SelectedColor;
+        float thickness = (float)Math.Max(1.0, activeTool == ScreenCaptureTool.Core.Capture.ToolMode.Brush
+            ? SelectedBrushThickness : StrokeThickness);
         return new AnnotationGestureSettings(
             System.Drawing.Color.FromArgb(c.A, c.R, c.G, c.B),
-            (float)Math.Max(1.0, StrokeThickness),
-            Brush,
-            BrushLineStyle,
+            thickness,
+            isHighlighter ? HighlighterBrush : Brush,
+            isHighlighter ? AnnotationLineStyle.Solid : BrushLineStyle,
             ArrowStyle,
             arrowScale,
             ShapeKind,
@@ -212,7 +265,13 @@ public partial class AnnotationToolbar : UserControl
             velocityScale,
             EraserMode,
             BlurGestureMode,
-            BlurBrushSize);
+            BlurBrushSize,
+            activeTool == ScreenCaptureTool.Core.Capture.ToolMode.Brush ? _brushKind : BrushKind.Pen,
+            _highlighterTipShape,
+            _highlighterFillEnabled,
+            _highlighterTextColorEnabled
+                ? System.Drawing.Color.FromArgb(_highlighterTextColor.A, _highlighterTextColor.R, _highlighterTextColor.G, _highlighterTextColor.B)
+                : null);
     }
 
     // ── 选中图元的样式回显（与截图侧 CaptureWindow 同名四支、同一口径）──────
@@ -252,9 +311,58 @@ public partial class AnnotationToolbar : UserControl
         CounterOptions.SyncStyleFromShape(counter.Glyph, counter.Fill, counter.TailHead);
     });
 
-    /// <summary>回显<b>选中那条笔迹</b>的颜色——只有颜色这一档能改到已画好的笔迹上（粗细/线型/笔锋属于"这一笔"，
+    /// <summary>回显<b>选中那条笔迹</b>的颜色与子模式——只有颜色这一档能改到已画好的笔迹上（粗细/线型/笔锋属于"这一笔"，
     /// 见 protection.md「标注画布鼠标手势优先级」④），故条上也只摆这一格。</summary>
-    public void SyncStrokeToolColor(System.Drawing.Color color) => SuppressStyleEvents(() => SetColor(FromDrawing(color)));
+    public void SyncStrokeToolColor(System.Drawing.Color color, BrushKind brushKind = BrushKind.Pen) => SuppressStyleEvents(() =>
+    {
+        Color nextColor = FromDrawing(color);
+        if (brushKind == BrushKind.Highlighter)
+            _highlighterColor = nextColor;
+        else
+            SelectedColor = nextColor;
+
+        if (_activeKey == "brush" && _brushKind != brushKind)
+        {
+            SetBrushKindCore(brushKind, reflow: true);
+            return;
+        }
+
+        UpdateColorPreviewForTarget();
+        UpdateColorVisuals();
+        ParametersChanged?.Invoke();
+    });
+
+    /// <summary>回显选中文字高亮的笔形、底色、透明度与文字改色状态。</summary>
+    public void SyncTextHighlightToolState(TextHighlightShape th) => SuppressStyleEvents(() =>
+    {
+        _highlighterTipShape = th.TipShape;
+        _highlighterFillEnabled = th.HasHighlightFill;
+        _highlighterColor = FromDrawing(th.HighlightColor);
+        _highlighterOpacity = Clamp(th.HighlightOpacity * 100.0,
+            ScreenCaptureTool.Core.AppSettings.MinHighlighterOpacity,
+            ScreenCaptureTool.Core.AppSettings.MaxHighlighterOpacity);
+        _highlighterTextColorEnabled = th.TextColor.HasValue;
+        if (th.TextColor.HasValue)
+            _highlighterTextColor = FromDrawing(th.TextColor.Value);
+        if (!_highlighterFillEnabled && !_highlighterTextColorEnabled)
+            _highlighterFillEnabled = true;
+        if (_highlighterFillEnabled && !_highlighterTextColorEnabled)
+            _highlighterColorTarget = 0;
+        else if (!_highlighterFillEnabled && _highlighterTextColorEnabled)
+            _highlighterColorTarget = 1;
+
+        if (_activeKey == "brush" && _brushKind != BrushKind.Highlighter)
+        {
+            SetBrushKindCore(BrushKind.Highlighter, reflow: true);
+        }
+        else if (_brushControlsShowingHighlighter)
+        {
+            BrushOptions.Slider.Value = Clamp(_highlighterOpacity, BrushOptions.Slider.Minimum, BrushOptions.Slider.Maximum);
+        }
+        UpdateHighlighterOptionVisuals();
+        UpdateColorPreviewForTarget();
+        ParametersChanged?.Invoke();
+    });
 
     /// <summary>回显<b>选中那颗聚光灯</b>自己的样式：颜色、暗幕、描边粗细、形状档、圆角。
     /// 与截图侧 <c>SyncSpotlightToolState</c> 同一份口径——滚轮那一路改完图元会把滑杆摆到新值，
@@ -314,11 +422,18 @@ public partial class AnnotationToolbar : UserControl
         add => BlurOptions.BeforeEnterEraseModeAsync += value;
         remove => BlurOptions.BeforeEnterEraseModeAsync -= value;
     }
-    public BrushProfile Brush => new((float)(BrushOptions.Slider.Value / 100.0),
-        (float)(SliderBrushTaper.Value / 100.0),
-        (float)(SliderBrushSmoothing.Value / 100.0),
-        (float)(SliderBrushMinWidth.Value / 100.0));
-    public AnnotationLineStyle BrushLineStyle => _brushLineStyle;
+    public BrushProfile Brush => _brushKind == BrushKind.Highlighter
+        ? HighlighterBrush
+        : new((float)(_penOpacity / 100.0),
+            (float)(SliderBrushTaper.Value / 100.0),
+            (float)(SliderBrushSmoothing.Value / 100.0),
+            (float)(SliderBrushMinWidth.Value / 100.0));
+    private BrushProfile HighlighterBrush => new(
+        (float)(_highlighterOpacity / 100.0),
+        BrushProfile.DefaultHighlighter.TaperStrength,
+        BrushProfile.DefaultHighlighter.Smoothing,
+        BrushProfile.DefaultHighlighter.MinWidthRatio);
+    public AnnotationLineStyle BrushLineStyle => _brushKind == BrushKind.Highlighter ? AnnotationLineStyle.Solid : _brushLineStyle;
     public AnnotationLineStyle ShapeLineStyle => _shapeLineStyle;
     public ArrowAnnotationStyle ArrowStyle => _arrowStyle;
     public ShapeAnnotationKind ShapeKind => _shapeKind;
@@ -408,6 +523,8 @@ public partial class AnnotationToolbar : UserControl
     {
         if (TextController != null && TextController.TryGetTextTargetColor(out var textTarget))
             return Color.FromArgb(textTarget.A, textTarget.R, textTarget.G, textTarget.B);
+        if (_activeKey == "brush" && _brushKind == BrushKind.Highlighter)
+            return _highlighterColorTarget == 1 ? _highlighterTextColor : _highlighterColor;
         return SelectedColor;
     }
 
@@ -419,6 +536,29 @@ public partial class AnnotationToolbar : UserControl
         {
             // 共享实现改完状态后经 NotifyTextPanelNeedsRefresh 回到这里刷预览，取色目标可能已不是全局色
             UpdateColorPreviewForTarget();
+            return;
+        }
+        if (_activeKey == "brush" && _brushKind == BrushKind.Highlighter)
+        {
+            if (_highlighterColorTarget == 1)
+            {
+                _highlighterTextColor = color;
+                _highlighterTextColorEnabled = true;
+                UpdateHighlighterOptionVisuals();
+                UpdateColorPreviewForTarget();
+                ParametersChanged?.Invoke();
+                RaiseStylePart(AnnotationStylePart.TextHighlightTextColor);
+            }
+            else
+            {
+                _highlighterColor = color;
+                _highlighterFillEnabled = true;
+                UpdateHighlighterOptionVisuals();
+                UpdateColorPreviewForTarget();
+                ParametersChanged?.Invoke();
+                RaiseStylePart(AnnotationStylePart.Color);
+                RaiseStylePart(AnnotationStylePart.TextHighlightFill);
+            }
             return;
         }
         SetColor(color);
@@ -457,9 +597,31 @@ public partial class AnnotationToolbar : UserControl
     {
         var c = ColorFromArgb(s.AnnotationColor);
         SelectedColor = c;
-        ColorOptions.Preview.Background = new SolidColorBrush(c);
-        ThicknessOptions.Slider.Value = Clamp(s.StrokeThickness, ThicknessOptions.Slider.Minimum, ThicknessOptions.Slider.Maximum);
-        BrushOptions.Slider.Value = Clamp(s.BrushOpacity, BrushOptions.Slider.Minimum, BrushOptions.Slider.Maximum);
+        _brushKind = ScreenCaptureTool.Core.AppSettings.ParseBrushToolMode(s.BrushToolMode);
+        _highlighterColor = ColorFromArgb(s.HighlighterColor);
+        _highlighterThickness = Clamp(s.HighlighterThickness,
+            ScreenCaptureTool.Core.AppSettings.MinHighlighterThickness,
+            ScreenCaptureTool.Core.AppSettings.MaxHighlighterThickness);
+        _highlighterOpacity = Clamp(s.HighlighterOpacity,
+            ScreenCaptureTool.Core.AppSettings.MinHighlighterOpacity,
+            ScreenCaptureTool.Core.AppSettings.MaxHighlighterOpacity);
+        _highlighterTipShape = ScreenCaptureTool.Core.AppSettings.ParseHighlighterTipShape(s.HighlighterTipShape);
+        _highlighterSmartText = s.HighlighterSmartText;
+        _highlighterFillEnabled = s.HighlighterFillEnabled;
+        _highlighterTextColorEnabled = s.HighlighterTextColorEnabled;
+        if (!_highlighterFillEnabled && !_highlighterTextColorEnabled)
+            _highlighterFillEnabled = true;
+        _highlighterTextColor = ColorFromArgb(s.HighlighterTextColor);
+        if (_highlighterFillEnabled && !_highlighterTextColorEnabled)
+            _highlighterColorTarget = 0;
+        else if (!_highlighterFillEnabled && _highlighterTextColorEnabled)
+            _highlighterColorTarget = 1;
+        _penThickness = Clamp(s.StrokeThickness, 1, 45);
+        _penOpacity = Clamp(s.BrushOpacity, BrushOptions.Slider.Minimum, BrushOptions.Slider.Maximum);
+        _brushControlsShowingHighlighter = false;
+        ThicknessOptions.SetRange(1, 45);
+        ThicknessOptions.Slider.Value = _penThickness;
+        BrushOptions.Slider.Value = _penOpacity;
         SliderBrushTaper.Value = Clamp(s.BrushTaperStrength, SliderBrushTaper.Minimum, SliderBrushTaper.Maximum);
         SliderBrushSmoothing.Value = Clamp(s.BrushSmoothing, SliderBrushSmoothing.Minimum, SliderBrushSmoothing.Maximum);
         SliderBrushMinWidth.Value = Clamp(s.BrushMinWidthRatio, SliderBrushMinWidth.Minimum, SliderBrushMinWidth.Maximum);
@@ -490,6 +652,7 @@ public partial class AnnotationToolbar : UserControl
         CounterOptions.ApplyDefaults(s);
         // 文本参数（12 个 Text* 键）与截图共用同一份持久化值，浮窗只读不写
         TextController?.ApplyDefaults(s);
+        ApplyBrushSlotForTool(_activeKey);
         UpdateColorVisuals();
         UpdateStyleOptionVisuals();
         UpdateColorPreviewForTarget();
@@ -525,6 +688,9 @@ public partial class AnnotationToolbar : UserControl
         CommonThicknessPanel.IsVisible = key is "brush" or "arrow" or "rectangle";
         CommonColorPanel.IsVisible = hasOptions && key is not ("mosaic" or "eraser");
 
+        // 切进画笔工具时应用当前画笔子模式（量程/槽位/按钮显隐）；离开时恢复普通量程 1–45 与非荧光笔槽位
+        ApplyBrushSlotForTool(key);
+
         // 切进文本工具：重置取色目标并刷新面板回显
         if (key == "text" && TextController != null)
         {
@@ -547,7 +713,7 @@ public partial class AnnotationToolbar : UserControl
         OptionsArrow.IsVisible = hasOptions && !_embedded;
         ToolTip.SetTip(BtnClearCurrentTool, key switch
         {
-            "brush" => "清除所有画笔",
+            "brush" => "清除所有画笔与荧光笔",
             "arrow" => "清除所有箭头",
             "rectangle" => "清除所有形状",
             "mosaic" => "清除所有马赛克/模糊/消除效果",
@@ -750,6 +916,187 @@ public partial class AnnotationToolbar : UserControl
 
     private void OnSpotlightStrokeAdjusted(object? sender, EventArgs e) => ParametersChanged?.Invoke();
 
+
+    private void UpdateBrushSubModeVisuals()
+    {
+        bool isHighlighter = _brushKind == BrushKind.Highlighter;
+        BtnBrushPen.Classes.Set("active", !isHighlighter);
+        BtnBrushHighlighter.Classes.Set("active", isHighlighter);
+        BtnBrushLineStyle.IsVisible = !isHighlighter;
+        SepBrushAfterLineStyle.IsVisible = !isHighlighter;
+        HighlighterOptionsPanel.IsVisible = isHighlighter;
+        SepBrushBeforeAdvanced.IsVisible = !isHighlighter;
+        BtnBrushAdvanced.IsVisible = !isHighlighter;
+        UpdateHighlighterOptionVisuals();
+    }
+
+    private static (string IconData, string Tip) DescribeTipShape(HighlighterTipShape tip) => tip switch
+    {
+        HighlighterTipShape.Chisel => ("M 4.5 6 H 17 L 19.5 18 H 7 Z", "笔形：倾斜矩形（点击切换：倾斜矩形 / 矩形 / 圆形）"),
+        HighlighterTipShape.Rect => ("M 4.5 6 H 19.5 V 18 H 4.5 Z", "笔形：矩形（点击切换：倾斜矩形 / 矩形 / 圆形）"),
+        _ => ("M 8 6.5 H 16 A 5.5 5.5 0 0 1 16 17.5 H 8 A 5.5 5.5 0 0 1 8 6.5 Z", "笔形：圆形（点击切换：倾斜矩形 / 矩形 / 圆形）"),
+    };
+
+    private static HighlighterTipShape NextTipShape(HighlighterTipShape current) => current switch
+    {
+        HighlighterTipShape.Chisel => HighlighterTipShape.Rect,
+        HighlighterTipShape.Rect => HighlighterTipShape.Round,
+        _ => HighlighterTipShape.Chisel,
+    };
+
+    private void UpdateHighlighterOptionVisuals()
+    {
+        var (iconData, tipText) = DescribeTipShape(_highlighterTipShape);
+        HighlighterTipShapeIcon.Data = Geometry.Parse(iconData);
+        ToolTip.SetTip(BtnHighlighterTipShape, tipText);
+
+        BtnHighlighterSmartText.Classes.Set("active", _highlighterSmartText);
+        string tipBase = _highlighterSmartText
+            ? "智能选字：已开启（划选 / 单击选词 / 双击选行）"
+            : "智能选字：已关闭（纯自由手绘）";
+        ToolTip.SetTip(BtnHighlighterSmartText,
+            string.IsNullOrEmpty(_highlighterOcrStatusTip) ? tipBase : $"{tipBase}\n{_highlighterOcrStatusTip}");
+
+        bool targetText = _highlighterColorTarget == 1;
+        BtnHlFillToggle.Classes.Set("active", _highlighterFillEnabled);
+        BtnHlTextToggle.Classes.Set("active", _highlighterTextColorEnabled);
+        HlFillSwatch.Background = new SolidColorBrush(_highlighterColor);
+        HlTextSwatch.Background = new SolidColorBrush(_highlighterTextColor);
+        HlFillSwatch.Opacity = _highlighterFillEnabled ? 1.0 : 0.35;
+        HlTextSwatch.Opacity = _highlighterTextColorEnabled ? 1.0 : 0.35;
+        HlFillTargetBar.IsVisible = !targetText;
+        HlTextTargetBar.IsVisible = targetText;
+        ToolTip.SetTip(BtnHlFillToggle, _highlighterFillEnabled
+            ? (targetText ? "荧光底色：开启（点击切换调色目标为底色）" : "荧光底色：开启 · 正在调色（再点关闭）")
+            : "荧光底色：已关闭（点击开启并调色）");
+        ToolTip.SetTip(BtnHlTextToggle, _highlighterTextColorEnabled
+            ? (!targetText ? "文字改色：开启（点击切换调色目标为文字）" : "文字改色：开启 · 正在调色（再点关闭）")
+            : "文字改色：原字色（点击开启并调色）");
+    }
+
+    private void OnHighlighterTipShapeClick(object? sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        _highlighterTipShape = NextTipShape(_highlighterTipShape);
+        UpdateHighlighterOptionVisuals();
+        ParametersChanged?.Invoke();
+        RaiseStylePart(AnnotationStylePart.TextHighlightTipShape);
+    }
+
+    private void OnHighlighterSmartTextClick(object? sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        _highlighterSmartText = !_highlighterSmartText;
+        UpdateHighlighterOptionVisuals();
+        ParametersChanged?.Invoke();
+    }
+
+    private void OnHlFillToggleClick(object? sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        ApplyHlToggleClick(clickedFill: true);
+    }
+
+    private void OnHlTextToggleClick(object? sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        ApplyHlToggleClick(clickedFill: false);
+    }
+
+    private void ApplyHlToggleClick(bool clickedFill)
+    {
+        bool x = clickedFill ? _highlighterFillEnabled : _highlighterTextColorEnabled;
+        bool y = clickedFill ? _highlighterTextColorEnabled : _highlighterFillEnabled;
+        int xTarget = clickedFill ? 0 : 1;
+        int yTarget = clickedFill ? 1 : 0;
+
+        if (!x)
+        {
+            x = true;
+            _highlighterColorTarget = xTarget;
+        }
+        else if (!y)
+        {
+            x = false;
+            y = true;
+            _highlighterColorTarget = yTarget;
+        }
+        else if (_highlighterColorTarget == yTarget)
+        {
+            _highlighterColorTarget = xTarget;
+        }
+        else
+        {
+            x = false;
+            _highlighterColorTarget = yTarget;
+        }
+
+        _highlighterFillEnabled = clickedFill ? x : y;
+        _highlighterTextColorEnabled = clickedFill ? y : x;
+        UpdateHighlighterOptionVisuals();
+        UpdateColorPreviewForTarget();
+        ParametersChanged?.Invoke();
+        RaiseStylePart(AnnotationStylePart.TextHighlightFill | AnnotationStylePart.TextHighlightTextColor);
+    }
+
+    private void ApplyBrushSlotForTool(string? key)
+    {
+        bool showHighlighter = key == "brush" && _brushKind == BrushKind.Highlighter;
+        UpdateBrushSubModeVisuals();
+        if (_brushControlsShowingHighlighter == showHighlighter)
+        {
+            UpdateColorPreviewForTarget();
+            return;
+        }
+        SuppressStyleEvents(() =>
+        {
+            _brushControlsShowingHighlighter = showHighlighter;
+            if (showHighlighter)
+            {
+                ThicknessOptions.SetRange(
+                    ScreenCaptureTool.Core.AppSettings.MinHighlighterThickness,
+                    ScreenCaptureTool.Core.AppSettings.MaxHighlighterThickness);
+                ThicknessOptions.Slider.Value = Clamp(_highlighterThickness, ThicknessOptions.Slider.Minimum, ThicknessOptions.Slider.Maximum);
+                BrushOptions.Slider.Value = Clamp(_highlighterOpacity, BrushOptions.Slider.Minimum, BrushOptions.Slider.Maximum);
+            }
+            else
+            {
+                ThicknessOptions.SetRange(1, 45);
+                ThicknessOptions.Slider.Value = Clamp(_penThickness, ThicknessOptions.Slider.Minimum, ThicknessOptions.Slider.Maximum);
+                BrushOptions.Slider.Value = Clamp(_penOpacity, BrushOptions.Slider.Minimum, BrushOptions.Slider.Maximum);
+            }
+        });
+        UpdateColorPreviewForTarget();
+    }
+
+    private void SetBrushKindCore(BrushKind kind, bool reflow)
+    {
+        _brushKind = kind;
+        CloseMenus();
+        ApplyBrushSlotForTool(_activeKey);
+        UpdateStyleOptionVisuals();
+        UpdateColorVisuals();
+        ParametersChanged?.Invoke();
+        if (reflow)
+        {
+            ReflowBars();
+            LayoutChanged?.Invoke();
+        }
+    }
+
+    private void OnBrushPenClick(object? sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        if (_brushKind == BrushKind.Pen) return;
+        SetBrushKindCore(BrushKind.Pen, reflow: true);
+    }
+
+    private void OnBrushHighlighterClick(object? sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        if (_brushKind == BrushKind.Highlighter) return;
+        SetBrushKindCore(BrushKind.Highlighter, reflow: true);
+    }
 
     private void OnBrushLineStyleClick(object? sender, RoutedEventArgs e)
     {
