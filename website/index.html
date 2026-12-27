@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>yuSnip · 设计师做的 Windows 截图工具</title>
+<meta name="description" content="由设计师北京林或西制作的免费开源 Windows 截图、贴图与录屏工具。试试精准框选，体验工具栏与动作编辑器。">
+<meta property="og:title" content="yuSnip · 把想法留在画面上。">
+<meta property="og:description" content="截图、标注、贴图与录屏。一款由设计师打造的 Windows 桌面工具。">
+<meta property="og:type" content="website"><meta name="theme-color" content="#f8f7f2">
+<link rel="icon" href="brand.svg" type="image/svg+xml">
+<link rel="stylesheet" href="stickers.css"><link rel="stylesheet" href="capture.css"><link rel="stylesheet" href="home.css">
+<script defer src="capture.js"></script><script defer src="home.js"></script><script defer src="stickers.js"></script>
+</head>
+<body>
+<svg class="symbols" aria-hidden="true"><defs>
+<symbol id="brand-glyph" viewBox="0.018 0.007 363.069 275.238"><path d="m93.65,77.36c.54-1.12.95-1.95,1.33-2.79,5.63-12.67,12.36-24.72,20.74-35.79,8.43-11.12,18.38-20.63,30.25-28.03,7.93-4.95,16.4-8.59,25.71-10,13.59-2.07,26.27.01,37.48,8.47,9.22,6.96,14.23,16.22,14.89,27.76.62,10.83-1.66,21.15-6.04,30.98-2.63,5.9-5.68,11.62-8.61,17.38-4.45,8.75-9.13,17.4-13.42,26.23-6.73,13.88-10.49,28.61-11.63,43.97-.55,7.44-.3,14.87,1.75,22.11,3.34,11.82,11.47,18.27,23.3,20.27,4.8.81,9.37-.42,13.65-2.64,8.23-4.25,14.62-10.55,19.64-18.22,5.35-8.18,9.57-16.96,13.04-26.1,6.3-16.59,11.48-33.53,15.46-50.82,1.34-5.83,2.26-11.76,3.65-17.58,2.01-8.4,6.38-15.38,12.96-21.07,11.06-9.56,29.61-9.35,40.31,3.06,5.13,5.95,7.99,12.73,8.72,20.58.93,10.1-.69,19.9-2.75,29.7-1.37,6.48-2.83,12.96-3.8,19.5-1.77,11.97-1.67,23.89,2.08,35.56,2.18,6.78,5.47,12.92,10.36,18.16,3.49,3.74,6.99,7.47,10.34,11.33,8.44,9.72,11.02,21.17,9.7,33.73-.77,7.36-3.34,13.95-8.3,19.51-8.78,9.84-21.95,12.96-33.79,7.89-4.73-2.02-9.06-4.72-12.94-8.11-7.36-6.43-10.13-9.63-18.5-21.37-.6.64-1.19,1.23-1.74,1.85-8.29,9.35-17.09,18.16-27.22,25.54-8.84,6.44-18.27,11.84-28.99,14.41-21.92,5.27-42.53,1.96-61.49-10.37-18.91-12.3-31.93-29.4-40.26-50.23-4.51-11.29-7.03-23.03-8.24-35.09-.66-6.53-1.03-13.06-.79-19.62.14-3.89.45-7.78.7-12.05-.52.79-.89,1.27-1.18,1.81-14.36,26.94-30.19,53.03-46.09,79.07-4.16,6.82-8.3,13.65-12.5,20.44-3.34,5.4-7.75,9.73-13.3,12.85-17.85,10.04-41.17.76-46.83-18.67-2.66-9.13-1.05-17.74,3.61-25.82,2.75-4.77,5.8-9.37,8.76-14.02,7.6-11.93,14.94-24.01,21.49-36.55,1.48-2.83,2.85-5.72,4.11-8.65,3.86-8.98,4.49-18.17,1.93-27.64-2.17-8.04-4.8-15.87-8.71-23.27-9.14-17.3-18.17-34.66-27.27-51.98-2.13-4.05-4.08-8.15-4.73-12.73C-1.48,26.41,3.15,15.08,14.42,6.79,31.4-5.71,54.68-.12,64.29,18.67c5.13,10.02,9.84,20.26,14.84,30.34,4.44,8.94,9.02,17.81,13.54,26.71.24.47.54.91.97,1.63Z"/></symbol>
+<symbol id="glyph-0" viewBox="4 4 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path vector-effect="non-scaling-stroke" d="M 7 4 H 11 A 3 3 0 0 1 14 7 V 11 A 3 3 0 0 1 11 14 H 7 A 3 3 0 0 1 4 11 V 7 A 3 3 0 0 1 7 4 Z M 20 15 A 5 5 0 1 1 10 15 A 5 5 0 1 1 20 15 Z"/></symbol>
+<symbol id="glyph-1" viewBox="4 4 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path vector-effect="non-scaling-stroke" d="M 4 20 L 20 4 M 10 4 H 20 V 14"/></symbol>
+<symbol id="glyph-2" viewBox="4 3.172 16.828 16.828" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path vector-effect="non-scaling-stroke" d="M 4 20 L 4 16 L 16 4 A 2.8 2.8 0 0 1 20 8 L 8 20 Z M 14.5 5.5 L 18.5 9.5 M 4 16 L 8 20 M 4 20 L 6 18"/></symbol>
+<symbol id="glyph-3" viewBox="4 4 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path vector-effect="non-scaling-stroke" d="M 4 20 L 10 6 A 2 2 0 0 1 14 6 L 20 20 M 8 14 H 16"/></symbol>
+<symbol id="glyph-4" viewBox="4 4 16 16" fill="currentColor" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" fill-rule="evenodd"><path vector-effect="non-scaling-stroke" d="M 7 4 H 17 A 3 3 0 0 1 20 7 V 17 A 3 3 0 0 1 17 20 H 7 A 3 3 0 0 1 4 17 V 7 A 3 3 0 0 1 7 4 Z M 12 12 H 20 V 7 A 3 3 0 0 0 17 4 H 12 Z M 12 12 H 4 V 17 A 3 3 0 0 0 7 20 H 12 Z"/></symbol>
+<symbol id="glyph-5" viewBox="138.24 117.76 819.2 819.2" fill="currentColor" stroke="none"><path d="M686.08 133.12c-20.48-20.48-56.32-20.48-76.8 0l-76.8 76.8 35.84 35.84L404.48 409.6l-30.72-35.84c-20.48-20.48-56.32-20.48-76.8 0l-35.84 35.84c-20.48 20.48-20.48 56.32 0 76.8l327.68 322.56c20.48 20.48 56.32 20.48 76.8 0l30.72-30.72c20.48-20.48 20.48-56.32 0-76.8L665.6 665.6l168.96-163.84 35.84 35.84 71.68-71.68c20.48-20.48 20.48-56.32 0-76.8l-256-256zM563.2 588.8L481.28 506.88 680.96 307.2l76.8 76.8-194.56 204.8zM399.36 675.84c20.48 20.48 20.48 51.2 0 71.68L230.4 921.6c-20.48 20.48-56.32 20.48-76.8 0-20.48-20.48-20.48-51.2 0-71.68l168.96-168.96c25.6-25.6 56.32-25.6 76.8-5.12z"/></symbol>
+<symbol id="glyph-6" viewBox="4 4 16 15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path vector-effect="non-scaling-stroke" d="M 4 13 L 10 19 L 20 4"/></symbol>
+</defs></svg>
+<a class="skip" href="#overview">跳至正文</a>
+<header class="site-head">
+  <nav class="nav-shelf" aria-label="主导航">
+    <a class="signet" href="#hero" aria-label="yuSnip 首页"><svg aria-hidden="true" viewBox="0.018 0.007 363.069 275.238" width="38" height="29" fill="currentColor" stroke="none"><use href="#brand-glyph" width="363.1" height="275.25"/></svg></a>
+    <a href="#showcase">功能</a><a href="https://yusnip.top/docs.html">手册</a>
+    <a class="download-link" id="download" href="https://yusnip.top/yusnip/yuSnip.exe" aria-label="下载 Windows 版 yuSnip"><span>下载<span class="download-os"> Windows 版</span></span> <span aria-hidden="true">↓</span></a>
+  </nav>
+  <a class="release" href="https://yusnip.top/changelog.html"><span class="release-dot"></span>v1.6.8 <span>更新日志 ↗</span></a>
+</header>
+<main id="hero">
+  <section class="cover" id="overview" aria-label="yuSnip 截图体验">
+    <p class="byline">北京林或西设计的 Windows 截图工具</p>
+    <div class="stage" id="stage" tabindex="0" role="group" aria-label="截图体验。拖动选区，按住 Shift 锁定正方形。按回车直接选中标题，Esc 退出。">
+      <h1 class="statement"><span>把想法</span><span id="subject">留在画面上。</span></h1>
+      <div id="selection" hidden aria-hidden="true"><i></i><i></i><i></i><i></i><output id="measure"></output></div>
+      <canvas id="marks" hidden aria-label="选区中的手绘标注"></canvas>
+      <div id="aim" hidden aria-hidden="true"></div>
+      <div id="loupe" hidden aria-hidden="true"><canvas width="80" height="80"></canvas><output></output></div>
+      <div id="controls" hidden>
+        <div class="rail-view" tabindex="0" role="region" aria-label="截图工具栏，可横向滚动"><div class="rail" role="group" aria-label="截图工具">
+            <button type="button" data-tool="ai" aria-label="AI 识图" title="AI 识图"><svg aria-hidden="true" viewBox="0.018 0.007 363.069 275.238" style="width:16px;height:16px;overflow:visible" fill="currentColor" stroke="none"><use href="#brand-glyph" width="363.1" height="275.25"/></svg></button>
+            <span class="sep" aria-hidden="true"></span>
+            <button type="button" data-tool="mosaic" aria-label="马赛克" title="马赛克"><svg aria-hidden="true" viewBox="4 4 16 16" style="width:14.5px;height:14.5px;overflow:visible" fill="currentColor" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" fill-rule="evenodd"><path vector-effect="non-scaling-stroke" d="M 7 4 H 17 A 3 3 0 0 1 20 7 V 17 A 3 3 0 0 1 17 20 H 7 A 3 3 0 0 1 4 17 V 7 A 3 3 0 0 1 7 4 Z M 12 12 H 20 V 7 A 3 3 0 0 0 17 4 H 12 Z M 12 12 H 4 V 17 A 3 3 0 0 0 7 20 H 12 Z"/></svg></button>
+            <button type="button" data-tool="spotlight" aria-label="聚光灯" title="聚光灯"><svg aria-hidden="true" viewBox="4 4 16 16" style="width:16px;height:16px;overflow:visible" fill="currentColor" stroke="none"><path d="M 7 4 H 17 A 3 3 0 0 1 20 7 V 17 A 3 3 0 0 1 17 20 H 7 A 3 3 0 0 1 4 17 V 7 A 3 3 0 0 1 7 4 Z M 12 8 A 4 4 0 1 0 12 16 A 4 4 0 1 0 12 8 Z"/></svg></button>
+            <button type="button" data-tool="long" aria-label="长截图" title="长截图"><svg aria-hidden="true" viewBox="4 4 16 16" style="width:16px;height:16px;overflow:visible" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path vector-effect="non-scaling-stroke" d="M 4 10 V 7 A 3 3 0 0 1 7 4 H 17 A 3 3 0 0 1 20 7 V 10 M 10 18 A 2 2 0 1 1 6 18 A 2 2 0 1 1 10 18 M 18 18 A 2 2 0 1 1 14 18 A 2 2 0 1 1 18 18 M 9.3 16.4 L 16.5 7.5 M 14.7 16.4 L 7.5 7.5"/></svg></button>
+            <button type="button" data-tool="record" aria-label="录屏" title="录屏"><svg aria-hidden="true" viewBox="0 0 16 16" style="width:17.8px;height:17.8px;overflow:visible" fill="currentColor" stroke="none"><path d="M 16,8 A 8,8 0 1 1 0,8 A 8,8 0 1 1 16,8 Z M 1.8,8 A 6.2,6.2 0 1 0 14.2,8 A 6.2,6.2 0 1 0 1.8,8 Z M 11.2,8 A 3.2,3.2 0 1 1 4.8,8 A 3.2,3.2 0 1 1 11.2,8 Z"/></svg></button>
+            <button type="button" data-tool="ocr" aria-label="文字识别" title="文字识别"><svg aria-hidden="true" viewBox="4 4 16 16" style="width:16px;height:16px;overflow:visible" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path vector-effect="non-scaling-stroke" d="M 8 4 H 7 A 3 3 0 0 0 4 7 V 8 M 16 4 H 17 A 3 3 0 0 1 20 7 V 8 M 20 16 V 17 A 3 3 0 0 1 17 20 H 16 M 8 20 H 7 A 3 3 0 0 1 4 17 V 16 M 12 7 L 8.5 17 M 12 7 L 15.5 17 M 10 13 H 14"/></svg></button>
+            <button type="button" data-tool="translate" aria-label="翻译" title="翻译"><svg aria-hidden="true" viewBox="4 4 16 16" style="width:16px;height:16px;overflow:visible" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path vector-effect="non-scaling-stroke" d="M 16 4 H 17 A 3 3 0 0 1 20 7 V 8 M 8 20 H 7 A 3 3 0 0 1 4 17 V 16 M 4 7 H 12 V 11 H 4 Z M 8 4 V 15 M 16 10 L 12 20 M 16 10 L 20 20 M 14 15 H 18"/></svg></button>
+            <button type="button" data-tool="matte" aria-label="智能抠图" title="智能抠图"><svg aria-hidden="true" viewBox="3.1 3.1 17.8 17.8" style="width:17.8px;height:17.8px;overflow:visible" fill="currentColor" stroke="none"><path d="M 8 3.1 H 7 A 3.9 3.9 0 0 0 3.1 7 V 8 A 0.9 0.9 0 0 0 4.9 8 V 7 A 2.1 2.1 0 0 1 7 4.9 H 8 A 0.9 0.9 0 0 0 8 3.1 Z M 16 3.1 H 17 A 3.9 3.9 0 0 1 20.9 7 V 8 A 0.9 0.9 0 0 1 19.1 8 V 7 A 2.1 2.1 0 0 0 17 4.9 H 16 A 0.9 0.9 0 0 1 16 3.1 Z M 20.9 16 V 17 A 3.9 3.9 0 0 1 17 20.9 H 16 A 0.9 0.9 0 0 1 16 19.1 H 17 A 2.1 2.1 0 0 0 19.1 17 V 16 A 0.9 0.9 0 0 1 20.9 16 Z M 8 20.9 H 7 A 3.9 3.9 0 0 1 3.1 17 V 16 A 0.9 0.9 0 0 1 4.9 16 V 17 A 2.1 2.1 0 0 0 7 19.1 H 8 A 0.9 0.9 0 0 1 8 20.9 Z M 12 5.9 A 2.3 2.3 0 1 0 12 10.5 A 2.3 2.3 0 1 0 12 5.9 Z M 12 12 C 9.6 12 7.6 13.4 7.2 15.8 C 7 16.6 7.6 17.2 8.4 17.2 H 15.6 C 16.4 17.2 17 16.6 16.8 15.8 C 16.4 13.4 14.4 12 12 12 Z"/></svg></button>
+            <span class="sep" aria-hidden="true"></span>
+            <button type="button" data-tool="brush" aria-label="画笔" title="画笔"><svg aria-hidden="true" viewBox="4 3.172 16.828 16.828" style="width:16px;height:16px;overflow:visible" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path vector-effect="non-scaling-stroke" d="M 4 20 L 4 16 L 16 4 A 2.8 2.8 0 0 1 20 8 L 8 20 Z M 14.5 5.5 L 18.5 9.5 M 4 16 L 8 20 M 4 20 L 6 18"/></svg></button>
+            <button type="button" data-tool="arrow" aria-label="箭头" title="箭头"><svg aria-hidden="true" viewBox="4 4 16 16" style="width:16px;height:16px;overflow:visible" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path vector-effect="non-scaling-stroke" d="M 4 20 L 20 4 M 10 4 H 20 V 14"/></svg></button>
+            <button type="button" data-tool="text" aria-label="文本" title="文本"><svg aria-hidden="true" viewBox="4 4 16 16" style="width:16px;height:16px;overflow:visible" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path vector-effect="non-scaling-stroke" d="M 4 20 L 10 6 A 2 2 0 0 1 14 6 L 20 20 M 8 14 H 16"/></svg></button>
+            <button type="button" data-tool="shape" aria-label="形状" title="形状"><svg aria-hidden="true" viewBox="4 4 16 16" style="width:16px;height:16px;overflow:visible" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path vector-effect="non-scaling-stroke" d="M 7 4 H 11 A 3 3 0 0 1 14 7 V 11 A 3 3 0 0 1 11 14 H 7 A 3 3 0 0 1 4 11 V 7 A 3 3 0 0 1 7 4 Z M 20 15 A 5 5 0 1 1 10 15 A 5 5 0 1 1 20 15 Z"/></svg></button>
+            <button type="button" data-tool="number" aria-label="序号" title="序号"><svg aria-hidden="true" viewBox="4 4 16 16" style="width:16px;height:16px;overflow:visible" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path vector-effect="non-scaling-stroke" d="M 20 12 A 8 8 0 1 1 4 12 A 8 8 0 1 1 20 12 Z M 10 9 L 12 8 V 16 M 10 16 H 14"/></svg></button>
+            <button type="button" data-tool="watermark" aria-label="水印" title="水印"><svg aria-hidden="true" viewBox="4 4 16 16" style="width:16px;height:16px;overflow:visible" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path vector-effect="non-scaling-stroke" d="M 4 12 L 12 4 M 4 20 L 20 4 M 12 20 L 20 12"/></svg></button>
+            <button type="button" data-tool="eraser" aria-label="橡皮擦" title="橡皮擦"><svg aria-hidden="true" viewBox="31.475 -0.013 960.959 1024.013" style="width:16px;height:16px;overflow:visible" fill="currentColor" stroke="none"><path d="M982.827818 408.890055a32.85895 32.85895 0 0 0 0-46.434253L629.96587 9.593854a32.85895 32.85895 0 0 0-46.434253 0L69.972616 523.104886a131.147983 131.147983 0 0 0 0 185.641074l278.845365 277.118471a131.33986 131.33986 0 0 0 92.484752 38.135569h421.64988a32.81098 32.81098 0 0 0 0-65.621961h-271.122312a65.66993 65.66993 0 0 1-46.434253-112.056214zM422.978472 875.966834a65.573992 65.573992 0 0 1-92.772568 0L116.502808 662.311707a65.573992 65.573992 0 0 1 0-92.772568L247.458914 438.439125l306.523633 306.523633-131.100014 131.004076z"/></svg></button>
+            <button type="button" data-tool="undo" aria-label="撤销" title="撤销"><svg aria-hidden="true" viewBox="4 4 16 16" style="width:16px;height:16px;overflow:visible" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path vector-effect="non-scaling-stroke" d="M 9 10 L 4 15 L 9 20 M 4 15 H 14.5 A 5.5 5.5 0 0 0 20 9.5 A 5.5 5.5 0 0 0 14.5 4 H 10"/></svg></button>
+            <span class="sep" aria-hidden="true"></span>
+            <button type="button" data-tool="pin" aria-label="贴图" title="贴图"><svg aria-hidden="true" viewBox="138.24 117.76 819.2 819.2" style="width:16px;height:16px;overflow:visible" fill="currentColor" stroke="none"><path d="M686.08 133.12c-20.48-20.48-56.32-20.48-76.8 0l-76.8 76.8 35.84 35.84L404.48 409.6l-30.72-35.84c-20.48-20.48-56.32-20.48-76.8 0l-35.84 35.84c-20.48 20.48-20.48 56.32 0 76.8l327.68 322.56c20.48 20.48 56.32 20.48 76.8 0l30.72-30.72c20.48-20.48 20.48-56.32 0-76.8L665.6 665.6l168.96-163.84 35.84 35.84 71.68-71.68c20.48-20.48 20.48-56.32 0-76.8l-256-256zM563.2 588.8L481.28 506.88 680.96 307.2l76.8 76.8-194.56 204.8zM399.36 675.84c20.48 20.48 20.48 51.2 0 71.68L230.4 921.6c-20.48 20.48-56.32 20.48-76.8 0-20.48-20.48-20.48-51.2 0-71.68l168.96-168.96c25.6-25.6 56.32-25.6 76.8-5.12z"/></svg></button>
+            <button type="button" data-tool="save" aria-label="快速保存" title="快速保存"><svg aria-hidden="true" viewBox="4 4 16 16" style="width:16px;height:16px;overflow:visible" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path vector-effect="non-scaling-stroke" d="M 12 4 V 14 M 7 9 L 12 14 L 17 9 M 4 15 V 17 A 3 3 0 0 0 7 20 H 17 A 3 3 0 0 0 20 17 V 15"/></svg></button>
+            <button type="button" data-tool="saveas" aria-label="另存为" title="另存为"><svg aria-hidden="true" viewBox="3 3 18 18" style="width:16px;height:16px;overflow:visible" fill="currentColor" stroke="none"><path d="M15,9H5V5H15M12,19A3,3 0 0,1 9,16A3,3 0 0,1 12,13A3,3 0 0,1 15,16A3,3 0 0,1 12,19M17,3H5C3.89,3 3,3.9 3,5V19A2,2 0 0,0 5,21H19A2,2 0 0,0 21,19V7L17,3Z"/></svg></button>
+            <button type="button" data-tool="cancel" aria-label="取消" title="取消"><svg aria-hidden="true" viewBox="5 5 14 14" style="width:16px;height:16px;overflow:visible" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path vector-effect="non-scaling-stroke" d="M 5 5 L 19 19 M 19 5 L 5 19"/></svg></button>
+            <button type="button" data-tool="confirm" aria-label="完成/保存" title="完成/保存"><svg aria-hidden="true" viewBox="4 4 16 15" style="width:16px;height:16px;overflow:visible" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path vector-effect="non-scaling-stroke" d="M 4 13 L 10 19 L 20 4"/></svg></button>
+          </div></div>
+        <div id="options" hidden>
+          <div id="pen-settings" hidden><label>线宽 <select id="weight"><option>2</option><option selected>3</option><option>5</option></select></label>
+            <button type="button" data-color="#ffcc55" style="--swatch:#ffcc55" aria-label="金黄" aria-pressed="true"></button>
+            <button type="button" data-color="#ff5555" style="--swatch:#ff5555" aria-label="朱红" aria-pressed="false"></button>
+            <button type="button" data-color="#ffffff" style="--swatch:#ffffff" aria-label="白色" aria-pressed="false"></button>
+          </div>
+          <label id="note-settings" hidden>批注 <input id="note" maxlength="55" value="留在这里" aria-label="批注文字"></label>
+          <span id="explain"></span><a id="manual" hidden>查看用法 ↗</a>
+        </div>
+      </div>
+    </div>
+    <div class="try-line"><button type="button" id="try-select"><i aria-hidden="true"></i><span>试着框选这行字</span></button></div>
+    <p class="sr-only" role="status" id="capture-status"></p>
+  </section>
+  <div class="signature-slot" aria-hidden="true"><div class="signature-type">yuSnip</div></div>
+  <section class="introduction" aria-label="关于 yuSnip">
+    <p>截一张图，画一个圈，写一句话。<br>让对方一眼看到，你指的是哪里。</p>
+    <a class="inline-link" href="#showcase">体验 yuSnip <span aria-hidden="true">↓</span></a>
+  </section>
+  <section class="collection wrap" id="showcase" aria-labelledby="collection-name">
+    <div class="collection-head"><h2 id="collection-name">桌面上的工具</h2>
+      <label class="work-filter"><span class="filter-label">筛选</span> <select id="collection-filter" aria-label="筛选功能"><option value="all">全部功能</option><option value="capture">截图标注</option><option value="pin">桌面贴图</option><option value="custom">个性化</option></select></label>
+    </div>
+    <div class="works">
+      <article class="work" data-kind="capture" id="design">
+        <div class="exhibit proof-desk">
+          <div class="paper-sheet">
+            <div class="review-paper" data-edited="false"><h3>字的间隙</h3><p class="review-date">2026.11.28</p><p class="review-note">日期和标题左边对齐。</p></div>
+            <div class="review-actions"><button id="revise" type="button" aria-pressed="false">查看修订稿</button></div>
+          </div>
+        </div>
+        <div class="caption"><h3>截图与标注</h3><a href="proof.html#proof">试用校样 ↗</a></div>
+        <p class="description">框住一处细节，直接在画面上写下反馈。</p>
+      </article>
+      <article class="work" data-kind="pin" id="stickers">
+        <div class="exhibit pin-desk"><div class="sticker-tabs" role="tablist" aria-label="选择贴图演示"><button type="button" role="tab" id="tab-md" tabindex="-1" aria-selected="false" aria-controls="sticker-md" data-sticker-tab="md">Markdown 贴图</button><button type="button" role="tab" id="tab-image" aria-selected="true" aria-controls="sticker-image" data-sticker-tab="image">图片选字 · 翻译</button><button type="button" role="tab" id="tab-text" aria-selected="false" aria-controls="sticker-text" tabindex="-1" data-sticker-tab="text">文本贴图</button></div>
+ <div class="sticker-desktop">
+  <div class="sticker-stage" id="sticker-md" role="tabpanel" aria-labelledby="tab-md" hidden><article class="sticker-paper markdown-paper"><h3>把灵感整理成一份备忘</h3><p>标题、列表、引用与代码，保留内容原本的层次。</p><ul><li>截图作为参考，放在手边</li><li>用 <code>Markdown</code> 整理零散的想法</li><li>重点选出来，事情接着做</li></ul><blockquote>先留住想法，再慢慢打磨。</blockquote><p class="sticker-english"><button type="button" class="sticker-select">Keep your ideas close.</button></p></article></div>
+  <div class="sticker-stage" id="sticker-image" role="tabpanel" aria-labelledby="tab-image"><div class="sticker-paper image-paper"><span class="image-paper__issue">文字选取</span><div class="image-paper__orbit" aria-hidden="true"></div><p class="sticker-english"><button type="button" class="sticker-select">Keep your ideas close.</button></p><span class="image-paper__footer">点击英文查看译文</span></div></div>
+  <div class="sticker-stage" id="sticker-text" role="tabpanel" aria-labelledby="tab-text" hidden><div class="sticker-paper text-paper"><p>今天，先把这三件事做好。</p><p>01　核对画面的细节<br>02　整理手边的参考<br>03　把想法写下来</p><p class="sticker-english"><button type="button" class="sticker-select">Keep your ideas close.</button></p></div></div>
+  <div class="sticker-floatbar" hidden aria-label="选中文字的操作"><button type="button" data-sticker-action="copy" aria-label="复制选中文字" title="复制选中文字"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M 4 11.5 A 1.5 1.5 0 0 1 5.5 10 H 12.5 A 1.5 1.5 0 0 1 14 11.5 V 18.5 A 1.5 1.5 0 0 1 12.5 20 H 5.5 A 1.5 1.5 0 0 1 4 18.5 Z M 10 10 V 5.5 A 1.5 1.5 0 0 1 11.5 4 H 18.5 A 1.5 1.5 0 0 1 20 5.5 V 12.5 A 1.5 1.5 0 0 1 18.5 14 H 14"/></svg></button><button type="button" data-sticker-action="hl" aria-label="荧光标记" title="荧光标记"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M 4 4 H 20 M 4 12 H 20 M 4 20 H 20"/></svg></button><button type="button" data-sticker-action="dash" aria-label="虚线标记" title="虚线标记"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M 4 4 H 20 M 4 12 H 20 M 4 20 H 8.2 M 10.9 20 H 14.1 M 16.8 20 H 20"/></svg></button><button type="button" data-sticker-action="wave" aria-label="波浪线标记" title="波浪线标记"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M 4 4 H 20 M 4 12 H 20 M 4 18 A 2 2 0 0 1 8 18 A 2 2 0 0 0 12 18 A 2 2 0 0 1 16 18 A 2 2 0 0 0 20 18"/></svg></button><button type="button" data-sticker-action="translate" aria-label="翻译选中文字" title="翻译选中文字"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M 16 4 H 17 A 3 3 0 0 1 20 7 V 8 M 8 20 H 7 A 3 3 0 0 1 4 17 V 16 M 4 7 H 12 V 11 H 4 Z M 8 4 V 15 M 16 10 L 12 20 M 16 10 L 20 20 M 14 15 H 18"/></svg></button></div>
+  <div class="sticker-bubble" hidden><button type="button" class="sticker-bubble-close" aria-label="清除译文">×</button><p>把想法留在手边。</p><div><span>英语 → 简体中文</span><button type="button" data-copy-translation>复制</button></div></div>
+ </div>
+ <div class="sticker-demo-foot"><p id="sticker-hint" aria-live="polite">点击示例中的英文，试试选字与标记。</p><button type="button" id="sticker-reset">重置示例 ↻</button></div>
+</div>
+        <div class="caption"><h3>贴图与选字</h3><a href="https://yusnip.top/docs.html#sec-05">贴图手册 ↗</a></div>
+        <p class="description">按 F3 把参考留在桌面。点选示例里的英文，查看预置译文。</p>
+      </article>
+      <article class="work" data-kind="custom" id="toolbar">
+        <div class="exhibit layout-desk"><div class="app-frame"><div class="chrome"><b>yuSnip 设置</b><span>工具栏与样式</span></div><div class="app-workspace">
+<div class="app-sidebar" aria-hidden="true"><b>设置</b><span>常规</span><span>快捷键与动作</span><strong>工具栏与样式</strong></div>
+<div class="settings-body"><h3>工具栏布局</h3><p>选择工具后，调整它在截图工具栏中的位置。</p><div class="layout-preview" id="tool-list" role="group" aria-label="工具栏顺序"><button type="button" aria-label="形状" aria-pressed="true" title="形状"><svg viewBox="0 0 24 24" aria-hidden="true"><use width="24" height="24" href="#glyph-0"></use></svg><span>形状</span></button><button type="button" aria-label="箭头" aria-pressed="false" title="箭头"><svg viewBox="0 0 24 24" aria-hidden="true"><use width="24" height="24" href="#glyph-1"></use></svg><span>箭头</span></button><button type="button" aria-label="画笔" aria-pressed="false" title="画笔"><svg viewBox="0 0 24 24" aria-hidden="true"><use width="24" height="24" href="#glyph-2"></use></svg><span>画笔</span></button><button type="button" aria-label="文本" aria-pressed="false" title="文本"><svg viewBox="0 0 24 24" aria-hidden="true"><use width="24" height="24" href="#glyph-3"></use></svg><span>文本</span></button><button type="button" aria-label="马赛克" aria-pressed="false" title="马赛克"><svg viewBox="0 0 24 24" aria-hidden="true"><use width="24" height="24" href="#glyph-4"></use></svg><span>马赛克</span></button><button type="button" aria-label="贴图" aria-pressed="false" title="贴图"><svg viewBox="0 0 24 24" aria-hidden="true"><use width="24" height="24" href="#glyph-5"></use></svg><span>贴图</span></button></div><div class="move-controls"><span id="tool-status" aria-live="polite">形状 · 第 1 位</span><button id="earlier" disabled>前移</button><button id="later">后移</button></div></div></div></div></div>
+        <div class="caption"><h3>你的工具栏</h3><a href="https://yusnip.top/docs.html#sec-13-h5">布局手册 ↗</a></div>
+        <p class="description">选中一个工具，把常用的几枚移到最顺手的位置。</p>
+      </article>
+      <article class="work" data-kind="custom" id="actions">
+        <div class="exhibit action-desk"><div class="app-frame"><div class="chrome"><b>yuSnip 动作编辑器</b><span>自定义动作</span></div><div class="app-workspace">
+<div class="app-sidebar" aria-hidden="true"><b>模块库</b><span>获取内容</span><span>处理内容</span><span>输出结果</span></div>
+<div class="settings-body"><div class="editor-head"><h3>延时截图并复制</h3><div class="editor-mode" role="group" aria-label="编辑器视图"><button aria-pressed="true" id="flow-mode">流程编排</button><button aria-pressed="false" id="script-mode">脚本源码</button></div></div>
+<ol class="steps" id="action-flow"><li><b>等待</b><span>1.5 秒</span></li><li><b>区域截图</b><span>原图 · 无描边</span></li><li><b>复制结果</b><span>原图 → 剪贴板</span></li></ol>
+<pre id="action-script" hidden><code>yuSnip.wait(1500);
+yuSnip.captureImage('原图', 'NoStroke');
+yuSnip.copyResult('原图');</code></pre></div></div></div></div>
+        <div class="caption"><h3>动作编辑器</h3><a href="https://yusnip.top/docs.html#sec-11">动作手册 ↗</a></div>
+        <p class="description">等菜单展开，再框选、复制。三步收进一个动作。</p>
+      </article>
+    </div>
+  </section>
+  <section class="directory wrap" id="features">
+    <div class="directory-head"><h2>更多用法</h2><a href="https://yusnip.top/docs.html">完整用户手册 ↗</a></div>
+    <div class="workflows">
+<article><h3>截长页面</h3><p>从页面中间开始，向两头补齐。宽表格也能横向拼接。</p><a href="https://yusnip.top/docs.html#sec-09">长截图</a></article>
+<article><h3>摘录与翻译</h3><p>从图片中选出几行字，离线识别后复制，或交给配置的翻译服务。</p><a href="https://yusnip.top/docs.html#sec-06">文字识别</a> <a href="https://yusnip.top/docs.html#sec-07">翻译</a></article>
+<article id="record"><h3>录一段操作</h3><p>框住操作区域，分别控制系统声和麦克风，录完导出 MP4 或 GIF。</p><a href="https://yusnip.top/docs.html#sec-record">录屏与导出</a></article>
+<article id="workflow"><h3>把重复操作编成动作</h3><p>把等待、框选与复制排成一个动作，给弹出菜单留出显示时间。</p><a href="#actions" id="open-editor">看动作编辑器</a> <a href="https://yusnip.top/docs.html#sec-11">动作手册</a></article>
+</div>
+<div class="extras"><span>更多工具</span><a href="https://yusnip.top/docs.html#sec-matting">智能抠图</a><a href="https://yusnip.top/docs.html#sec-08">AI 识图</a><a href="https://yusnip.top/docs.html#sec-10">截图历史</a><a href="https://yusnip.top/docs.html#sec-05-h16">多图画布</a></div>
+
+  </section>
+</main>
+<footer class="wrap">
+  <div class="endmark"><a href="#hero" aria-label="yuSnip 返回顶部"><svg aria-hidden="true" viewBox="0.018 0.007 363.069 275.238" width="38" height="29" fill="currentColor" stroke="none"><use href="#brand-glyph" width="363.1" height="275.25"/></svg></a><a class="footer-download" href="https://yusnip.top/yusnip/yuSnip.exe">下载 yuSnip <span aria-hidden="true">↗</span></a></div>
+  <div class="footer-links"><span>Windows 10 / 11 · x64 · 免费开源</span><a href="https://github.com/yusnip/yuSnip">GitHub</a><a href="https://github.com/yusnip/yuSnip/issues">问题反馈</a></div>
+  <div class="credits"><span>© 2026 yuSnip · 北京林或西</span><span>Quicker 地球村 · QQ 群 453478357</span><a href="https://beian.miit.gov.cn/">粤ICP备2026093471号-1</a></div>
+</footer>
+</body>
+</html>
