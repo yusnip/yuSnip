@@ -40,6 +40,41 @@ public partial class StickerWindow : Window, ScreenCaptureTool.Services.IAnnotat
     private static readonly Cursor HiddenAnnotationCursor = new(StandardCursorType.None);
     private static readonly Cursor RectangleEraserCursor = new(StandardCursorType.Cross);
     private Avalonia.Point? _annotationPointerDip;
+    private bool _brushWheelFootprintPreview;
+    private bool _isHoveringOcrTextWord;
+    private Avalonia.Threading.DispatcherTimer? _brushWheelFootprintTimer;
+
+    private void ClearStickerBrushWheelFootprintPreview()
+    {
+        _brushWheelFootprintPreview = false;
+        _brushWheelFootprintTimer?.Stop();
+    }
+
+    private void ShowStickerBrushWheelFootprintPreview(Avalonia.Point layerPt, Avalonia.Point windowPt)
+    {
+        _isHoveringOcrTextWord = IsStickerSmartTextHighlighterReady()
+            && ((IAnnotationHost)this).TryGetAnnotationPoint(windowPt, out Avalonia.Point hp)
+            && (GetStickerOcrLayout()?.HitTestWord((float)hp.X, (float)hp.Y, 6f) ?? -1) >= 0;
+        _annotationPointerDip = layerPt;
+        _brushWheelFootprintPreview = true;
+        _brushWheelFootprintTimer ??= new Avalonia.Threading.DispatcherTimer(
+            TimeSpan.FromMilliseconds(800),
+            Avalonia.Threading.DispatcherPriority.Normal,
+            (_, _) =>
+            {
+                _brushWheelFootprintTimer?.Stop();
+                if (!_brushWheelFootprintPreview) return;
+                _brushWheelFootprintPreview = false;
+                if (_isHoveringOcrTextWord)
+                {
+                    _annotationPointerDip = null;
+                    UpdateAnnotationPointerFootprint();
+                }
+            });
+        _brushWheelFootprintTimer.Stop();
+        _brushWheelFootprintTimer.Start();
+        UpdateAnnotationPointerFootprint();
+    }
     private bool _drawingStickerEraseInpaint;
     private readonly List<System.Drawing.PointF> _stickerEraseBrushPoints = new();
     private System.Drawing.PointF[]? _stickerEraseClosedLoop;
@@ -968,6 +1003,8 @@ public partial class StickerWindow : Window, ScreenCaptureTool.Services.IAnnotat
             return;
         }
         _isAnnotating = false;
+        ClearStickerBrushWheelFootprintPreview();
+        _isHoveringOcrTextWord = false;
         _annotationPointerDip = null;
         UpdateAnnotationPointerFootprint();
         if (ReferenceEquals(Cursor, HiddenAnnotationCursor)) Cursor = null;
@@ -1135,6 +1172,8 @@ public partial class StickerWindow : Window, ScreenCaptureTool.Services.IAnnotat
             _activeAnnotationTool = ScreenCaptureTool.Core.Capture.ToolMode.None;
             _annotationController?.Cancel();
             _annotationPalette?.ToolbarControl.SetActiveTool(null);
+            ClearStickerBrushWheelFootprintPreview();
+            _isHoveringOcrTextWord = false;
             _annotationPointerDip = null;
             UpdateAnnotationPointerFootprint();
             Cursor = null;
@@ -1145,6 +1184,8 @@ public partial class StickerWindow : Window, ScreenCaptureTool.Services.IAnnotat
         // 键名→工具的映射只留一份（在 AnnotationToolButton，键名词汇的权威所在），录屏覆盖层转调同一条
         _activeAnnotationTool = AnnotationToolButton.ModeOfToolKey(toolKey);
         _annotationPalette?.ToolbarControl.SetActiveTool(_activeAnnotationKey);
+        ClearStickerBrushWheelFootprintPreview();
+        _isHoveringOcrTextWord = false;
         _annotationPointerDip = null;
         StickerAnnotationLayer?.SetOcrHoverRect(null);
         UpdateAnnotationPointerFootprint();
@@ -3846,6 +3887,9 @@ _sourcePixelHeight = _bitmap.Height;
                     _thDragged = false;
                     _thIndices = new List<int> { hitWord };
                     StickerAnnotationLayer?.SetOcrHoverRect(null);
+                    ClearStickerBrushWheelFootprintPreview();
+                    _annotationPointerDip = null;
+                    UpdateAnnotationPointerFootprint();
                     Cursor = TextHighlightIbeamCursor;
                     e.Handled = true;
                     return;
@@ -4146,7 +4190,8 @@ _sourcePixelHeight = _bitmap.Height;
             {
                 layer.SetOcrHoverRect(null);
             }
-            _annotationPointerDip = insideLayer && hoveredWord < 0 ? point : null;
+            _isHoveringOcrTextWord = hoveredWord >= 0;
+            _annotationPointerDip = insideLayer && (hoveredWord < 0 || _brushWheelFootprintPreview) ? point : null;
             UpdateAnnotationPointerFootprint();
             if (hoveredWord >= 0)
                 Cursor = TextHighlightIbeamCursor;
@@ -4155,6 +4200,8 @@ _sourcePixelHeight = _bitmap.Height;
         }
         else if (_annotationPointerDip.HasValue)
         {
+            ClearStickerBrushWheelFootprintPreview();
+            _isHoveringOcrTextWord = false;
             _annotationPointerDip = null;
             StickerAnnotationLayer?.SetOcrHoverRect(null);
             UpdateAnnotationPointerFootprint();
@@ -4535,6 +4582,8 @@ _sourcePixelHeight = _bitmap.Height;
     /// 指针在外层透明区活动不影响下层交互，信封无需收缩）。</summary>
     private void OnWindowPointerExited(object? sender, PointerEventArgs e)
     {
+        ClearStickerBrushWheelFootprintPreview();
+        _isHoveringOcrTextWord = false;
         _annotationPointerDip = null;
         UpdateAnnotationPointerFootprint();
         if (ReferenceEquals(Cursor, HiddenAnnotationCursor)) Cursor = null;
@@ -5309,7 +5358,11 @@ _sourcePixelHeight = _bitmap.Height;
     /// 先微调选中图元、再调工具默认，缩放永远排在最后。返回 true＝本次滚轮已被标注消费，
     /// 调用处就地 return；返回 false＝没选工具，交还给"自动定稿退出 + 缩放贴图"。</summary>
     private bool TryHandleAnnotationWheel(PointerWheelEventArgs e)
-        => _isAnnotating && Anno.TryHandleWheel(e);
+    {
+        if (!_isAnnotating) return false;
+        if (_isSelectingTextHighlight) return true;
+        return Anno.TryHandleWheel(e);
+    }
 
 
     private void OnRootPointerWheelChanged(object? sender, PointerWheelEventArgs e)
@@ -5336,6 +5389,16 @@ _sourcePixelHeight = _bitmap.Height;
         // 正在画一笔、或还选着工具时，滚轮既不作废笔迹、也不退出标注，更不跟着缩放贴图。
         if (TryHandleAnnotationWheel(e))
         {
+            if (_activeAnnotationTool == ToolMode.Brush
+                && !_isSelectingTextHighlight
+                && StickerAnnotationLayer is { IsVisible: true } wheelLayer)
+            {
+                Avalonia.Point layerPt = e.GetPosition(wheelLayer);
+                bool insideLayer = layerPt.X >= 0 && layerPt.Y >= 0
+                    && layerPt.X <= wheelLayer.Bounds.Width && layerPt.Y <= wheelLayer.Bounds.Height;
+                if (insideLayer)
+                    ShowStickerBrushWheelFootprintPreview(layerPt, e.GetPosition(this));
+            }
             e.Handled = true;
             return;
         }
@@ -10991,6 +11054,7 @@ private void OnTranslateClick(object? sender, RoutedEventArgs e)
 
     private void OnClosed(object? sender, EventArgs e)
     {
+        ClearStickerBrushWheelFootprintPreview();
         if (_isCanvasMode) ExitCanvasMode();
         DisposeCanvasPictures();
         // 关门前最后一次兜底补录历史：Markdown 排版若始终没就绪，过了这句就再没机会

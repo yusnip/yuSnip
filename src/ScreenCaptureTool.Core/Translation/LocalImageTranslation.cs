@@ -564,10 +564,52 @@ public static class LocalImageTranslation
                         blockMap[toTranslate[idx]] = nResult.Translations[idx];
                     var blockTranslations = activeBlocks.Select(b => blockMap[b.CombinedText]).ToArray();
 
+                    // 未变更块（如 PythonED / Python 3 / Python / 辻真吾）像素级保留原图，避免被 LaMa 擦毁或被 Skia 重绘
+                    var unchanged = new bool[activeBlocks.Count];
+                    int unchangedCount = 0;
+                    var renderTranslations = new string[activeBlocks.Count];
+                    for (int bi = 0; bi < activeBlocks.Count; bi++)
+                    {
+                        bool same = IsEffectivelyUnchanged(activeBlocks[bi].CombinedText, blockTranslations[bi]);
+                        unchanged[bi] = same;
+                        if (same)
+                        {
+                            unchangedCount++;
+                            renderTranslations[bi] = string.Empty;
+                        }
+                        else
+                        {
+                            renderTranslations[bi] = blockTranslations[bi];
+                        }
+                    }
+
+                    if (unchangedCount > 0)
+                    {
+                        using var origSk = NeuralInpaintingService.CreateSkBitmapFromGdi(image);
+                        RestoreUnchangedRegionsFromOriginal(repairedBitmap, origSk, activeBlocks, unchanged);
+                    }
+
                     stage = "Skia重排";
                     long renderStart = timer.ElapsedMilliseconds;
-                    int rendered = SkiaTextRenderer.RenderBlocks(repairedBitmap, activeBlocks, blockTranslations, nTgt, out var renderedRects, ct);
-                    int nSkipped = Math.Max(0, activeBlocks.Count - rendered);
+                    int rendered = SkiaTextRenderer.RenderBlocks(repairedBitmap, activeBlocks, renderTranslations, nTgt, out var renderedRects, ct);
+                    if (unchangedCount > 0)
+                    {
+                        for (int bi = 0; bi < activeBlocks.Count; bi++)
+                        {
+                            if (!unchanged[bi]) continue;
+                            var b = activeBlocks[bi];
+                            var srcIndices = new int[b.Lines.Count];
+                            for (int k = 0; k < b.Lines.Count; k++)
+                                srcIndices[k] = b.Lines[k].LineIndex;
+                            float effAng = MathF.Abs(b.AngleDeg) >= OrientedGeometry.MinTiltAngleDeg ? b.AngleDeg : 0f;
+                            float px = b.Bounds.Left + b.Bounds.Width * 0.5f;
+                            float py = b.Bounds.Top + b.Bounds.Height * 0.5f;
+                            var poly = OrientedGeometry.RectToRotatedPolygon(b.Bounds, px, py, effAng);
+                            var worldBounds = effAng != 0f ? OrientedGeometry.PolygonBounds(poly) : b.Bounds;
+                            renderedRects.Add(new RenderedTextBlockRect(worldBounds, srcIndices, new[] { b.Bounds }, b.CombinedText, effAng, poly, new[] { poly }));
+                        }
+                    }
+                    int nSkipped = Math.Max(0, (activeBlocks.Count - unchangedCount) - rendered);
                     long renderMs = timer.ElapsedMilliseconds - renderStart;
 
                     stage = "PNG编码";
@@ -792,13 +834,84 @@ public static class LocalImageTranslation
                 var mergedLines = new List<OcrLineRegion>();
                 var heights = new List<float>();
                 RectangleF axisUnion = blocks[matched[0]].Bounds;
-                var style = blocks[matched[0]].Style;
+                float sumArea = 0f;
+                float minMedH = float.MaxValue, maxMedH = 0f;
                 float weightSum = 0f, weightedAngSum = 0f;
+                foreach (int idx in matched)
+                {
+                    var b = blocks[idx];
+                    axisUnion = RectangleF.Union(axisUnion, b.Bounds);
+                    sumArea += MathF.Max(0f, b.Bounds.Width) * MathF.Max(0f, b.Bounds.Height);
+                    if (b.MedianLineHeight < minMedH) minMedH = b.MedianLineHeight;
+                    if (b.MedianLineHeight > maxMedH) maxMedH = b.MedianLineHeight;
+                }
+
+                // 视觉一致性闸门 1：字色一致（禁止把黑字与白字混并）
+                bool visualMismatch = false;
+                for (int a = 0; a < matched.Count && !visualMismatch; a++)
+                {
+                    var ca = blocks[matched[a]].Style.FillColor;
+                    for (int b = a + 1; b < matched.Count; b++)
+                    {
+                        var cb = blocks[matched[b]].Style.FillColor;
+                        float dr = ca.Red - cb.Red, dg = ca.Green - cb.Green, db = ca.Blue - cb.Blue;
+                        if (MathF.Sqrt(dr * dr + dg * dg + db * db) > 75f) { visualMismatch = true; break; }
+                    }
+                }
+                if (visualMismatch) continue;
+
+                // 视觉一致性闸门 2：行高一致（禁止跨标题层级强行合并）
+                if (maxMedH / MathF.Max(1f, minMedH) > 1.55f) continue;
+
+                // 视觉一致性闸门 3：几何紧凑度 / 独立容器保护（拒绝阶梯宽度或跨插图区合并）
+                float unionArea = MathF.Max(0f, axisUnion.Width) * MathF.Max(0f, axisUnion.Height);
+                if (sumArea > 0f && unionArea > sumArea * 1.60f) continue;
+
+                // 视觉一致性闸门 4：同行水平分离保护 & 相邻行左偏移保护
+                for (int a = 0; a < matched.Count && !visualMismatch; a++)
+                {
+                    var ba = blocks[matched[a]].Bounds;
+                    for (int b = a + 1; b < matched.Count; b++)
+                    {
+                        var bb = blocks[matched[b]].Bounds;
+                        float vOv = MathF.Min(ba.Bottom, bb.Bottom) - MathF.Max(ba.Top, bb.Top);
+                        float minH = MathF.Min(ba.Height, bb.Height);
+                        float hOv = MathF.Min(ba.Right, bb.Right) - MathF.Max(ba.Left, bb.Left);
+                        if (minH > 1f && vOv >= minH * 0.45f && hOv <= 0f)
+                        {
+                            visualMismatch = true;
+                            break;
+                        }
+                    }
+                }
+                if (!visualMismatch)
+                {
+                    var sortedByTop = matched.Select(idx => blocks[idx]).OrderBy(b => b.Bounds.Top).ToList();
+                    float maxShift = 1.5f * maxMedH;
+                    for (int k = 1; k < sortedByTop.Count; k++)
+                    {
+                        var prevB = sortedByTop[k - 1].Bounds;
+                        var curB = sortedByTop[k].Bounds;
+                        float leftShift = MathF.Abs(curB.Left - prevB.Left);
+                        float centerShift = MathF.Abs((curB.Left + curB.Right) * 0.5f - (prevB.Left + prevB.Right) * 0.5f);
+                        if (leftShift > maxShift && centerShift > maxShift)
+                        {
+                            visualMismatch = true;
+                            break;
+                        }
+                    }
+                }
+                if (visualMismatch) continue;
+
+                var style = matched
+                    .OrderByDescending(idx => blocks[idx].CombinedText.Length)
+                    .First();
+                var dominantStyle = blocks[style].Style;
+
                 foreach (int idx in matched)
                 {
                     consumed[idx] = true;
                     var b = blocks[idx];
-                    axisUnion = RectangleF.Union(axisUnion, b.Bounds);
                     mergedLines.AddRange(b.Lines);
                     heights.Add(b.MedianLineHeight);
                     float w = MathF.Max(1f, b.Bounds.Width);
@@ -850,7 +963,7 @@ public static class LocalImageTranslation
                     AngleDeg: avgAngle,
                     Alignment: alignment,
                     MedianLineHeight: medH,
-                    Style: style,
+                    Style: dominantStyle,
                     MaskRect: mergedMaskRect));
             }
         }
@@ -885,9 +998,12 @@ public static class LocalImageTranslation
         byte* pDst = (byte*)frame.GetPixels();
         var bounds = new Rectangle(0, 0, w, h);
 
+        var renderTrans = new string[allBlocks.Count];
         for (int i = 0; i < allBlocks.Count; i++)
         {
             if (string.IsNullOrEmpty(liveTranslations[i])) continue;
+            if (IsEffectivelyUnchanged(allBlocks[i].CombinedText, liveTranslations[i])) continue;
+            renderTrans[i] = liveTranslations[i];
             var rawMask = allBlocks[i].MaskRect;
             if (rawMask.Width <= 0 || rawMask.Height <= 0)
                 rawMask = Rectangle.Round(allBlocks[i].Bounds);
@@ -939,9 +1055,104 @@ public static class LocalImageTranslation
             }
         }
 
-        SkiaTextRenderer.RenderBlocks(frame, allBlocks, liveTranslations, targetLang, out _, ct);
+        SkiaTextRenderer.RenderBlocks(frame, allBlocks, renderTrans, targetLang, out _, ct);
         frame.NotifyPixelsChanged();
         return frame;
+    }
+
+    private static unsafe void RestoreUnchangedRegionsFromOriginal(
+        SKBitmap repaired,
+        SKBitmap original,
+        IReadOnlyList<GroupedTextBlock> blocks,
+        bool[] unchanged)
+    {
+        int w = repaired.Width;
+        int h = repaired.Height;
+        if (w != original.Width || h != original.Height) return;
+
+        int srcStride = original.RowBytes;
+        int dstStride = repaired.RowBytes;
+        byte* pSrc = (byte*)original.GetPixels();
+        byte* pDst = (byte*)repaired.GetPixels();
+        var imgBounds = new Rectangle(0, 0, w, h);
+
+        for (int i = 0; i < blocks.Count; i++)
+        {
+            if (!unchanged[i]) continue;
+            var rawMask = blocks[i].MaskRect;
+            if (rawMask.Width <= 0 || rawMask.Height <= 0)
+                rawMask = Rectangle.Round(blocks[i].Bounds);
+
+            var patch = Rectangle.Intersect(Rectangle.Inflate(rawMask, 4, 4), imgBounds);
+            if (patch.Width <= 0 || patch.Height <= 0) continue;
+
+            List<RectangleF>? activeGuards = null;
+            for (int j = 0; j < blocks.Count; j++)
+            {
+                if (unchanged[j]) continue;
+                var jb = blocks[j].Bounds;
+                if (jb.IntersectsWith(patch))
+                    (activeGuards ??= new List<RectangleF>(2)).Add(jb);
+            }
+
+            if (activeGuards == null)
+            {
+                long copyBytes = (long)patch.Width * 4;
+                for (int y = patch.Top; y < patch.Bottom; y++)
+                {
+                    Buffer.MemoryCopy(
+                        pSrc + (long)y * srcStride + patch.Left * 4,
+                        pDst + (long)y * dstStride + patch.Left * 4,
+                        copyBytes,
+                        copyBytes);
+                }
+            }
+            else
+            {
+                for (int y = patch.Top; y < patch.Bottom; y++)
+                {
+                    byte* srcRow = pSrc + (long)y * srcStride;
+                    byte* dstRow = pDst + (long)y * dstStride;
+                    for (int x = patch.Left; x < patch.Right; x++)
+                    {
+                        bool inTranslatedBlock = false;
+                        for (int g = 0; g < activeGuards.Count; g++)
+                        {
+                            if (activeGuards[g].Contains(x, y)) { inTranslatedBlock = true; break; }
+                        }
+                        if (inTranslatedBlock) continue;
+                        int off = x * 4;
+                        dstRow[off + 0] = srcRow[off + 0];
+                        dstRow[off + 1] = srcRow[off + 1];
+                        dstRow[off + 2] = srcRow[off + 2];
+                        dstRow[off + 3] = srcRow[off + 3];
+                    }
+                }
+            }
+        }
+        repaired.NotifyPixelsChanged();
+    }
+
+    private static bool IsEffectivelyUnchanged(string? source, string? target)
+    {
+        if (string.IsNullOrWhiteSpace(source) || string.IsNullOrWhiteSpace(target)) return false;
+        string ns = NormalizeForIdentityCompare(source);
+        string nt = NormalizeForIdentityCompare(target);
+        return ns.Length > 0 && string.Equals(ns, nt, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string NormalizeForIdentityCompare(string text)
+    {
+        var sb = new System.Text.StringBuilder(text.Length);
+        for (int i = 0; i < text.Length; i++)
+        {
+            char c = text[i];
+            if (char.IsWhiteSpace(c) || c == '\u3000') continue;
+            if (c >= '\uFF01' && c <= '\uFF5E')
+                c = (char)(c - 0xFEE0);
+            sb.Append(c);
+        }
+        return sb.ToString();
     }
 
     private static string NormalizeCacheKey(string? text)

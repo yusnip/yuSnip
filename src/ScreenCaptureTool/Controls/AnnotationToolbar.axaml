@@ -91,39 +91,42 @@
                         </Button>
                         <Border x:Name="SepBrushAfterLineStyle" Width="1" Height="16" Background="{DynamicResource SctSeparatorBrush}" Margin="4,0" />
                         <StackPanel x:Name="HighlighterOptionsPanel" Orientation="Horizontal" IsVisible="False" VerticalAlignment="Center" Spacing="2">
-                            <Button x:Name="BtnHighlighterTipShape" Classes="toolIcon" ToolTip.Tip="笔形：倾斜矩形（点击切换：倾斜矩形 / 矩形 / 圆形）" Click="OnHighlighterTipShapeClick">
-                                <Path x:Name="HighlighterTipShapeIcon" Fill="{DynamicResource SctIconBrush}" Stretch="Uniform" Width="15" Height="15"
-                                      Data="M 4.5 6 H 17 L 19.5 18 H 7 Z" />
+                            <Button x:Name="BtnHighlighterTipShape" Classes="tool" Width="62" Padding="8,0"
+                                    ToolTip.Tip="笔形：倾斜矩形（点击切换）" Click="OnHighlighterTipShapeClick">
+                                <Grid Width="46" Height="20" VerticalAlignment="Center">
+                                    <Path x:Name="HighlighterTipShapeIcon" Fill="{DynamicResource SctIconBrush}" Stretch="None"
+                                          HorizontalAlignment="Left" VerticalAlignment="Top" Width="34" Height="20"
+                                          Data="M 5,6 H 31 L 27,14 H 1 Z" />
+                                    <Path Classes="icon" Data="M0,2 L4,6 L8,2" Width="8" Height="8" Stretch="None"
+                                          HorizontalAlignment="Right" />
+                                </Grid>
                             </Button>
-                            <Button x:Name="BtnHighlighterSmartText" Classes="toolIcon active" ToolTip.Tip="智能选字（划选 / 单击选词 / 双击选行）" Click="OnHighlighterSmartTextClick">
+                            <Border Width="1" Height="16" Background="{DynamicResource SctSeparatorBrush}" Margin="3,0" />
+                            <Button x:Name="BtnHighlighterSmartText" Classes="toolIcon active" Margin="2,0" ToolTip.Tip="智能选字（划选 / 单击选词 / 双击选行）" Click="OnHighlighterSmartTextClick">
                                 <Path Fill="Transparent" Stroke="{DynamicResource SctIconBrush}" StrokeThickness="1.7"
                                       StrokeLineCap="Round" StrokeJoin="Round" Width="15" Height="15" Stretch="Uniform"
                                       Data="M 4 7.5 V 4.5 H 7 M 17 4.5 H 20 V 7.5 M 20 16.5 V 19.5 H 17 M 7 19.5 H 4 V 16.5 M 9 16 L 12 8 L 15 16 M 10 13.5 H 14" />
                             </Button>
                             <Border Width="1" Height="16" Background="{DynamicResource SctSeparatorBrush}" Margin="3,0" />
-                            <Button x:Name="BtnHlFillToggle" Classes="tool active" Height="26" MinWidth="54" Padding="7,0" Click="OnHlFillToggleClick"
+                            <Button x:Name="BtnHlFillToggle" Classes="toolIcon hlOn" Margin="2,0"
+                                    Click="OnHlFillToggleClick" PointerPressed="OnHlFillPointerPressed"
                                     ToolTip.Tip="荧光底色（至少保留底色或文字之一）">
-                                <Grid>
-                                    <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center" HorizontalAlignment="Center">
-                                        <Border x:Name="HlFillSwatch" Width="10" Height="10" CornerRadius="2.5"
-                                                Background="#FFE600" BorderBrush="{DynamicResource SctBorderBrush}" BorderThickness="0.8" />
-                                        <TextBlock Text="底色" FontSize="12" VerticalAlignment="Center" />
-                                    </StackPanel>
-                                    <Border x:Name="HlFillTargetBar" Height="2" CornerRadius="1" VerticalAlignment="Bottom" Margin="2,0,2,0"
-                                            Background="{DynamicResource SctAccentBrush}" IsHitTestVisible="False" />
-                                </Grid>
+                                <StackPanel x:Name="HlFillContent" Spacing="1.5" VerticalAlignment="Center" HorizontalAlignment="Center">
+                                    <Path Classes="icon" Width="13" Height="10.5" StrokeThickness="1.65"
+                                          Data="M 14.5 3.5 L 19.5 8.5 L 11.5 16.5 L 6.5 11.5 Z M 6.5 11.5 L 4.5 16.5 H 10.5" />
+                                    <Border x:Name="HlFillSwatch" Width="16" Height="5" CornerRadius="2"
+                                            Background="#FFE600" BorderBrush="{DynamicResource SctBorderBrush}" BorderThickness="0.5" />
+                                </StackPanel>
                             </Button>
-                            <Button x:Name="BtnHlTextToggle" Classes="tool" Height="26" MinWidth="54" Padding="7,0" Click="OnHlTextToggleClick"
+                            <Button x:Name="BtnHlTextToggle" Classes="toolIcon" Margin="2,0"
+                                    Click="OnHlTextToggleClick" PointerPressed="OnHlTextPointerPressed"
                                     ToolTip.Tip="文字改色（至少保留底色或文字之一）">
-                                <Grid>
-                                    <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center" HorizontalAlignment="Center">
-                                        <Border x:Name="HlTextSwatch" Width="10" Height="10" CornerRadius="2.5"
-                                                Background="#E53935" BorderBrush="{DynamicResource SctBorderBrush}" BorderThickness="0.8" />
-                                        <TextBlock Text="文字" FontSize="12" VerticalAlignment="Center" />
-                                    </StackPanel>
-                                    <Border x:Name="HlTextTargetBar" Height="2" CornerRadius="1" VerticalAlignment="Bottom" Margin="2,0,2,0"
-                                            Background="{DynamicResource SctAccentBrush}" IsVisible="False" IsHitTestVisible="False" />
-                                </Grid>
+                                <StackPanel x:Name="HlTextContent" Spacing="1.5" VerticalAlignment="Center" HorizontalAlignment="Center">
+                                    <Path Classes="icon" Width="11" Height="10.5" StrokeThickness="1.75"
+                                          Data="M 4 20 L 10 6 A 2 2 0 0 1 14 6 L 20 20 M 8 14 H 16" />
+                                    <Border x:Name="HlTextSwatch" Width="16" Height="5" CornerRadius="2"
+                                            Background="#E53935" BorderBrush="{DynamicResource SctBorderBrush}" BorderThickness="0.5" />
+                                </StackPanel>
                             </Button>
                             <Border Width="1" Height="16" Background="{DynamicResource SctSeparatorBrush}" Margin="3,0" />
                         </StackPanel>
@@ -347,6 +350,49 @@
                         <Button x:Name="BtnBrushDashItem" Classes="tool" Height="30" HorizontalContentAlignment="Center" Click="OnBrushDashItemClick">
                             <Grid Height="22">
                                 <Line StartPoint="4,11" EndPoint="62,11" Stroke="{DynamicResource SctIconBrush}" StrokeThickness="2.5" StrokeLineCap="Round" StrokeDashArray="3,2" />
+                            </Grid>
+                        </Button>
+                    </StackPanel>
+                </controls:ContinuousBorder>
+            </Border>
+        </Popup>
+
+        <Popup x:Name="HighlighterTipPopup"
+               PlacementTarget="{Binding #BtnHighlighterTipShape}"
+               Placement="BottomEdgeAlignedRight"
+               VerticalOffset="-12"
+               HorizontalOffset="16"
+               IsLightDismissEnabled="False">
+            <Border Padding="16" Background="Transparent">
+                <controls:ContinuousBorder Background="{DynamicResource SctPanelBrush}"
+                        BorderBrush="{DynamicResource SctBorderBrush}"
+                        BorderThickness="1"
+                        CornerRadius="{DynamicResource SctRadiusToolPanel}"
+                        Padding="4"
+                        BoxShadow="0 4 14 0 #22000000">
+                    <StackPanel MinWidth="72" Spacing="2">
+                        <Button x:Name="BtnHlTipChisel" Classes="tool" Height="30" Margin="0" Padding="6,0"
+                                HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                                ToolTip.Tip="倾斜矩形" Click="OnHlTipChiselClick">
+                            <Grid Width="62" Height="22" VerticalAlignment="Center">
+                                <Path Fill="{DynamicResource SctIconBrush}" Stretch="None"
+                                      Data="M 7,6 H 59 L 54,16 H 2 Z" />
+                            </Grid>
+                        </Button>
+                        <Button x:Name="BtnHlTipRect" Classes="tool" Height="30" Margin="0" Padding="6,0"
+                                HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                                ToolTip.Tip="矩形" Click="OnHlTipRectClick">
+                            <Grid Width="62" Height="22" VerticalAlignment="Center">
+                                <Path Fill="{DynamicResource SctIconBrush}" Stretch="None"
+                                      Data="M 3,6 H 59 V 16 H 3 Z" />
+                            </Grid>
+                        </Button>
+                        <Button x:Name="BtnHlTipRound" Classes="tool" Height="30" Margin="0" Padding="6,0"
+                                HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                                ToolTip.Tip="圆形" Click="OnHlTipRoundClick">
+                            <Grid Width="62" Height="22" VerticalAlignment="Center">
+                                <Path Fill="{DynamicResource SctIconBrush}" Stretch="None"
+                                      Data="M 8,6 H 54 A 5,5 0 0 1 54,16 H 8 A 5,5 0 0 1 8,6 Z" />
                             </Grid>
                         </Button>
                     </StackPanel>

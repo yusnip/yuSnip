@@ -1,26 +1,72 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             x:Class="ScreenCaptureTool.Controls.StrokeThicknessControl">
-    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-        <Border Classes="toolOptionHost" Padding="0" PointerWheelChanged="OnWheel">
-            <Grid ColumnDefinitions="26,Auto,26" VerticalAlignment="Center">
-                <Button x:Name="DecreaseButton" Classes="tool" Content="−" FontSize="15"
-                        Margin="0" Padding="0" Height="26" MinHeight="26" HorizontalAlignment="Stretch"
-                        ToolTip.Tip="减小标注粗细" AutomationProperties.Name="减小标注粗细"
-                        Click="OnDecreaseClick" />
-                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4" Margin="3,0"
-                            VerticalAlignment="Center" ToolTip.Tip="滚动滚轮调整标注粗细">
-                    <TextBlock Text="粗细" FontSize="12" VerticalAlignment="Center" />
-                    <TextBlock x:Name="SizeText" Text="15" MinWidth="22" FontSize="12" FontWeight="SemiBold"
-                               TextAlignment="Center" VerticalAlignment="Center" />
-                </StackPanel>
-                <Button x:Name="IncreaseButton" Grid.Column="2" Classes="tool" Content="+" FontSize="15"
-                        Margin="0" Padding="0" Height="26" MinHeight="26" HorizontalAlignment="Stretch"
-                        ToolTip.Tip="增大标注粗细" AutomationProperties.Name="增大标注粗细"
-                        Click="OnIncreaseClick" />
-            </Grid>
+             xmlns:controls="using:ScreenCaptureTool.Controls"
+             x:Class="ScreenCaptureTool.Controls.StrokeThicknessControl"
+             ToolTip.Tip="滚动滚轮调整标注粗细">
+    <UserControl.Styles>
+        <Style Selector="Border#HostBorder">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderBrush" Value="{DynamicResource SctBorderBrush}" />
+        </Style>
+        <Style Selector="Border#HitHost:pointerover Border#HostBorder">
+            <Setter Property="Background" Value="{DynamicResource SctButtonHoverBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource SctAccentBrush}" />
+        </Style>
+    </UserControl.Styles>
+    <Grid Background="Transparent">
+        <Border x:Name="HitHost"
+                Background="Transparent"
+                Padding="3,2"
+                Cursor="SizeNorthSouth"
+                PointerWheelChanged="OnWheel">
+            <controls:ContinuousBorder x:Name="HostBorder"
+                                       Height="28"
+                                       MinWidth="76"
+                                       Padding="0"
+                                       BorderThickness="1"
+                                       CornerRadius="{DynamicResource SctRadiusToolButton}">
+                <Grid Background="Transparent"
+                      HorizontalAlignment="Stretch"
+                      VerticalAlignment="Stretch">
+                    <StackPanel Orientation="Horizontal"
+                                VerticalAlignment="Center"
+                                HorizontalAlignment="Center"
+                                Margin="10,0"
+                                Spacing="6">
+                        <Grid Width="18" Height="18" VerticalAlignment="Center">
+                            <Ellipse x:Name="DotFill"
+                                     Width="10" Height="10"
+                                     HorizontalAlignment="Center"
+                                     VerticalAlignment="Center"
+                                     Fill="#FFFF5555"
+                                     Stroke="{DynamicResource SctBorderBrush}"
+                                     StrokeThickness="1" />
+                            <Ellipse x:Name="DotZero"
+                                     Width="10" Height="10"
+                                     HorizontalAlignment="Center"
+                                     VerticalAlignment="Center"
+                                     Fill="Transparent"
+                                     Stroke="{DynamicResource SctTextMutedBrush}"
+                                     StrokeThickness="1.4"
+                                     StrokeDashArray="2,1.5"
+                                     IsVisible="False" />
+                        </Grid>
+                        <TextBlock x:Name="SizeText"
+                                   Text="15"
+                                   MinWidth="20"
+                                   FontSize="12.5"
+                                   FontWeight="SemiBold"
+                                   TextAlignment="Center"
+                                   VerticalAlignment="Center"
+                                   Foreground="{DynamicResource SctTextPrimaryBrush}" />
+                    </StackPanel>
+                </Grid>
+            </controls:ContinuousBorder>
         </Border>
-        <Slider x:Name="SizeSlider" Width="0" Height="0" Opacity="0" Minimum="1" Maximum="45" Value="15"
-                Focusable="False" IsHitTestVisible="False" TickFrequency="1" IsSnapToTickEnabled="True" />
-    </StackPanel>
+        <Slider x:Name="SizeSlider"
+                Width="0" Height="0" Opacity="0"
+                Minimum="1" Maximum="45" Value="15"
+                Focusable="False" IsHitTestVisible="False"
+                TickFrequency="1" IsSnapToTickEnabled="True" />
+    </Grid>
 </UserControl>

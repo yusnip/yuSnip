@@ -1042,6 +1042,13 @@ public sealed class CaptureSession
         double brushStartTimeMs = 0.0;                      // 画笔落笔时刻（高精度毫秒）
         PointF lastBrushMousePoint = default;               // 画笔拖拽中最新鼠标位置（供按键事件触发直线吸附重算）
         Avalonia.Point? brushPointerDip = null;             // 画笔/橡皮擦在标注层上的光标中心
+        bool brushWheelFootprintPreview = false;            // 悬停 OCR 文字上滚轮调粗细时的临时笔触预览
+        Avalonia.Threading.DispatcherTimer? brushWheelFootprintTimer = null;
+        void ClearBrushWheelFootprintPreview()
+        {
+            brushWheelFootprintPreview = false;
+            brushWheelFootprintTimer?.Stop();
+        }
         bool isBrushShiftConstrained = false;               // 当前笔迹是否处于按住 Shift 约束为直线的状态
         bool isSelectingTextHighlight = false;              // 荧光笔智能选字拖选/点击态
         int textHighlightAnchorWord = -1;
@@ -2649,6 +2656,7 @@ public sealed class CaptureSession
             textHighlightDragged = false;
             textHighlightIndices.Clear();
             window.Annotation.SetOcrHoverRect(null);
+            ClearBrushWheelFootprintPreview();
             brushPointerDip = null;
             window.Annotation.SetPointerFootprint(null, 0);
             if (activeAnnotationTool == AnnotationTool.Brush) EnsureHighlighterOcrAsync();
@@ -2690,6 +2698,7 @@ public sealed class CaptureSession
             textHighlightDragged = false;
             textHighlightIndices.Clear();
             window.Annotation.SetOcrHoverRect(null);
+            ClearBrushWheelFootprintPreview();
             brushPointerDip = null;
             window.Annotation.SetPointerFootprint(null, 0);
             if (activeAnnotationTool == AnnotationTool.Brush) EnsureHighlighterOcrAsync();
@@ -4285,6 +4294,7 @@ public sealed class CaptureSession
         };
         window.PointerExited += (_, _) =>
         {
+            ClearBrushWheelFootprintPreview();
             brushPointerDip = null;
             window.Annotation.SetPointerFootprint(null, 0);
         };
@@ -4689,6 +4699,7 @@ public sealed class CaptureSession
 
             if (!isInteracting && (window.IsOverlayHit(e.Source) || window.IsOverlayPoint(dip)))
             {
+                ClearBrushWheelFootprintPreview();
                 brushPointerDip = null;
                 window.Annotation.SetPointerFootprint(null, 0);
                 StopAutoHoverAnimation();
@@ -4722,7 +4733,7 @@ public sealed class CaptureSession
 
             bool brushUsesFootprint = hasManualSelection && selection.HasSelection
                 && IsPointInsideManualSelection(screenPt)
-                && hoveredTextWord < 0
+                && (hoveredTextWord < 0 || brushWheelFootprintPreview)
                 && !isSelectingTextHighlight
                 && (activeAnnotationTool == AnnotationTool.Brush
                     || activeAnnotationTool == AnnotationTool.Eraser
@@ -4732,7 +4743,7 @@ public sealed class CaptureSession
                             || (!window.IsEraseMode && window.SelectedBlurGestureMode == BlurGestureMode.Brush)));
             brushPointerDip = brushUsesFootprint ? dip : null;
             UpdateBrushPointerFootprint();
-            bool brushCursorActive = brushPointerDip.HasValue && mode != InteractionMode.ResizingHandle;
+            bool brushCursorActive = brushPointerDip.HasValue && hoveredTextWord < 0 && mode != InteractionMode.ResizingHandle;
             if (hoveredTextWord >= 0 || isSelectingTextHighlight)
                 window.Cursor = textSelectCursor;
             else if (brushCursorActive && !ReferenceEquals(window.Cursor, noneCursor))
@@ -5437,6 +5448,7 @@ public sealed class CaptureSession
                             textHighlightDragged = false;
                             textHighlightIndices = new List<int> { hitWord };
                             window.Annotation.SetOcrHoverRect(null);
+                            ClearBrushWheelFootprintPreview();
                             brushPointerDip = null;
                             window.Annotation.SetPointerFootprint(null, 0);
                             window.Cursor = textSelectCursor;
@@ -6129,14 +6141,44 @@ public sealed class CaptureSession
             }
             
             // 画笔/箭头/矩形工具：滚轮调整工具粗细（画笔选中时同样走这里——只影响下一笔）
-            if ((activeAnnotationTool == AnnotationTool.Brush || activeAnnotationTool == AnnotationTool.Arrow || activeAnnotationTool == AnnotationTool.Rectangle) 
-                && !drawingStroke && !drawingArrow && !drawingRectangle)
+            if ((activeAnnotationTool == AnnotationTool.Brush || activeAnnotationTool == AnnotationTool.Arrow || activeAnnotationTool == AnnotationTool.Rectangle)
+                && !drawingStroke && !drawingArrow && !drawingRectangle && !isSelectingTextHighlight)
             {
                 int step = 1;
                 if (e.KeyModifiers.HasFlag(KeyModifiers.Shift)) step = 5;
-                double nextValue = Math.Clamp(window.SliderStrokeThickness.Value + (e.Delta.Y > 0 ? step : -step), 
+                double nextValue = Math.Clamp(window.SliderStrokeThickness.Value + (e.Delta.Y > 0 ? step : -step),
                     window.SliderStrokeThickness.Minimum, window.SliderStrokeThickness.Maximum);
+                bool changed = Math.Abs(nextValue - window.SliderStrokeThickness.Value) > 1e-6;
+                if (activeAnnotationTool == AnnotationTool.Brush)
+                {
+                    var wheelDip = e.GetPosition(window);
+                    var wheelScreen = window.WindowDipToScreenPoint(wheelDip);
+                    if (IsPointInsideManualSelection(wheelScreen))
+                    {
+                        brushPointerDip = wheelDip;
+                        brushWheelFootprintPreview = true;
+                        brushWheelFootprintTimer ??= new Avalonia.Threading.DispatcherTimer(
+                            TimeSpan.FromMilliseconds(800),
+                            Avalonia.Threading.DispatcherPriority.Normal,
+                            (_, _) =>
+                            {
+                                brushWheelFootprintTimer?.Stop();
+                                if (!brushWheelFootprintPreview) return;
+                                brushWheelFootprintPreview = false;
+                                if (brushPointerDip is Avalonia.Point lastDip
+                                    && HitTestHighlighterWord(window.WindowDipToScreenPoint(lastDip)) >= 0)
+                                {
+                                    brushPointerDip = null;
+                                    UpdateBrushPointerFootprint();
+                                }
+                            });
+                        brushWheelFootprintTimer.Stop();
+                        brushWheelFootprintTimer.Start();
+                    }
+                }
                 window.SliderStrokeThickness.Value = nextValue;
+                if (!changed && activeAnnotationTool == AnnotationTool.Brush)
+                    UpdateBrushPointerFootprint();
                 if (AppLogger.DetailedLoggingEnabled) AppLogger.Debug($"CaptureSession.ThicknessWheel: 调整粗细={nextValue}, tool={activeAnnotationTool}");
                 e.Handled = true;
                 return;
@@ -7062,6 +7104,7 @@ public sealed class CaptureSession
         // (h) 兜底：窗口被外部关掉
         window.Closed += (_, _) =>
         {
+            ClearBrushWheelFootprintPreview();
             ReleasePathPointer(); pathCursor.Dispose();
             tcs.TrySetResult(null);
             if (crosshairFlushCount > 0)

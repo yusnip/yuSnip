@@ -1,8 +1,8 @@
 using System;
 using Avalonia.Controls;
 using Avalonia.Controls.Shapes;
-using Avalonia.Input;
 using Avalonia.Interactivity;
+using Avalonia.Media;
 using ScreenCaptureTool.Core.Capture.Annotations;
 
 namespace ScreenCaptureTool.Controls;
@@ -13,10 +13,10 @@ namespace ScreenCaptureTool.Controls;
 public partial class SpotlightOptionsControl : UserControl
 {
     public Slider Darkness => DarknessSlider;
-    public Slider Stroke => StrokeSlider;
+    public Slider Stroke => StrokeThickness.Slider;
     public TextBlock DarknessValue => DarknessText;
-    public TextBlock StrokeValue => StrokeText;
-    public Ellipse StrokePreview => StrokeCircle;
+    public TextBlock StrokeValue => StrokeThickness.ValueText;
+    public Ellipse StrokePreview => StrokeThickness.PreviewDot;
     public SpotlightShapeKind Kind { get; private set; }
     public event EventHandler? KindChanged;
     public event EventHandler? StrokeAdjusted;
@@ -25,9 +25,13 @@ public partial class SpotlightOptionsControl : UserControl
     {
         InitializeComponent();
         SyncKind(SpotlightShapeKind.Rectangle);
+        StrokeThickness.SetRange(0, 30);
+        StrokeThickness.Slider.Value = 3;
         DarknessSlider.ValueChanged += (_, _) => DarknessText.Text = Math.Round(DarknessSlider.Value).ToString();
-        StrokeSlider.ValueChanged += (_, _) => StrokeText.Text = Math.Round(StrokeSlider.Value).ToString();
+        StrokeThickness.ThicknessAdjusted += (_, _) => StrokeAdjusted?.Invoke(this, EventArgs.Empty);
     }
+
+    public void SetStrokePreviewColor(Color color) => StrokeThickness.SetPreviewColor(color);
 
     public void SyncKind(SpotlightShapeKind kind)
     {
@@ -45,17 +49,5 @@ public partial class SpotlightOptionsControl : UserControl
         KindChanged?.Invoke(this, EventArgs.Empty);
     }
 
-    private void OnStrokeWheel(object? sender, PointerWheelEventArgs e)
-    {
-        if (e.Delta.Y == 0) return;
-        AdjustStroke(e.Delta.Y);
-        e.Handled = true;
-    }
-
-    public void AdjustStroke(double delta)
-    {
-        if (delta == 0) return;
-        StrokeSlider.Value = Math.Clamp(Math.Round(StrokeSlider.Value + Math.Sign(delta)), StrokeSlider.Minimum, StrokeSlider.Maximum);
-        StrokeAdjusted?.Invoke(this, EventArgs.Empty);
-    }
+    public void AdjustStroke(double delta) => StrokeThickness.Adjust(delta);
 }

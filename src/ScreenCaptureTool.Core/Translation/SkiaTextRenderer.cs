@@ -297,6 +297,51 @@ public static class SkiaTextRenderer
             bestLines = WrapLines(text, maxW, measurePaint);
         }
 
+        // 优化 2 行 CJK 短大标题头重脚轻拆词（如 "技能提升教 / 科书" → "技能提升 / 教科书"）
+        if (bestLines.Count == 2 && sourceLineCount == 2 && bestSize >= 24f
+            && !text.Contains('\n') && text.Length is >= 4 and <= 16
+            && bestLines[0].Length >= bestLines[1].Length * 2)
+        {
+            int split = -1;
+            int midIdx = (text.Length + 1) / 2;
+            int bestDist = int.MaxValue;
+            for (int k = 1; k < text.Length; k++)
+            {
+                if (text[k] is ' ' or '\u3000' or '、')
+                {
+                    int d = Math.Abs(k - midIdx);
+                    if (d < bestDist && d <= 3)
+                    {
+                        bestDist = d;
+                        split = k;
+                    }
+                }
+            }
+            string firstHalf, secondHalf;
+            if (split > 0)
+            {
+                firstHalf = text.Substring(0, split).TrimEnd();
+                secondHalf = text.Substring(split + 1).TrimStart();
+            }
+            else
+            {
+                split = midIdx;
+                while (split < text.Length - 1 && IsClosingPunct(text[split]))
+                    split++;
+                firstHalf = text.Substring(0, split).TrimEnd();
+                secondHalf = text.Substring(split).TrimStart();
+            }
+            if (firstHalf.Length > 0 && secondHalf.Length > 0)
+            {
+                measurePaint.TextSize = bestSize;
+                if (measurePaint.MeasureText(firstHalf) <= maxW + 1.5f
+                    && measurePaint.MeasureText(secondHalf) <= maxW + 1.5f)
+                {
+                    bestLines = new List<string> { firstHalf, secondHalf };
+                }
+            }
+        }
+
         font.Size = bestSize;
         var (fillPaint, strokePaint) = BuildPaints(font, bestSize, style, bgMean, bgStd);
         try

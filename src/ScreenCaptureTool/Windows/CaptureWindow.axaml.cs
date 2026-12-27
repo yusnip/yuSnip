@@ -2197,6 +2197,7 @@ public partial class CaptureWindow : Window
             || ReferenceEquals(visual, ActionBar)
             || ReferenceEquals(visual, ToolOptionsBar)
             || ReferenceEquals(visual, BrushLineStyleMenu)
+            || ReferenceEquals(visual, HighlighterTipMenu)
             || ReferenceEquals(visual, BrushAdvancedMenu)
             || ReferenceEquals(visual, InfoPill)
             // 圆角浮条与参数条同理：它的不透明底色必须进命中白名单，否则按住数值拖动微调时
@@ -2214,6 +2215,7 @@ public partial class CaptureWindow : Window
             || ContainsWindowPoint(ActionBar, windowDip)
             || ContainsWindowPoint(ToolOptionsBar, windowDip)
             || ContainsWindowPoint(BrushLineStyleMenu, windowDip)
+            || ContainsWindowPoint(HighlighterTipMenu, windowDip)
             || ContainsWindowPoint(BrushAdvancedMenu, windowDip)
             || ContainsWindowPoint(InfoPill, windowDip)
             || IsOverSpotlightRadiusPill(windowDip)
@@ -2512,16 +2514,9 @@ public partial class CaptureWindow : Window
 
     private static (string IconData, string Tip) DescribeTipShape(HighlighterTipShape tip) => tip switch
     {
-        HighlighterTipShape.Chisel => ("M 4.5 6 H 17 L 19.5 18 H 7 Z", "笔形：倾斜矩形（点击切换：倾斜矩形 / 矩形 / 圆形）"),
-        HighlighterTipShape.Rect => ("M 4.5 6 H 19.5 V 18 H 4.5 Z", "笔形：矩形（点击切换：倾斜矩形 / 矩形 / 圆形）"),
-        _ => ("M 8 6.5 H 16 A 5.5 5.5 0 0 1 16 17.5 H 8 A 5.5 5.5 0 0 1 8 6.5 Z", "笔形：圆形（点击切换：倾斜矩形 / 矩形 / 圆形）"),
-    };
-
-    private static HighlighterTipShape NextTipShape(HighlighterTipShape current) => current switch
-    {
-        HighlighterTipShape.Chisel => HighlighterTipShape.Rect,
-        HighlighterTipShape.Rect => HighlighterTipShape.Round,
-        _ => HighlighterTipShape.Chisel,
+        HighlighterTipShape.Chisel => ("M 5,6 H 31 L 27,14 H 1 Z", "笔形：倾斜矩形（点击切换）"),
+        HighlighterTipShape.Rect => ("M 2,6 H 30 V 14 H 2 Z", "笔形：矩形（点击切换）"),
+        _ => ("M 6,6 H 26 A 4,4 0 0 1 26,14 H 6 A 4,4 0 0 1 6,6 Z", "笔形：圆形（点击切换）"),
     };
 
     private void UpdateHighlighterOptionVisuals()
@@ -2532,6 +2527,10 @@ public partial class CaptureWindow : Window
             HighlighterTipShapeIcon.Data = Geometry.Parse(iconData);
             if (BtnHighlighterTipShape != null) ToolTip.SetTip(BtnHighlighterTipShape, tipText);
         }
+        BtnHlTipChisel?.Classes.Set("active", _highlighterTipShape == HighlighterTipShape.Chisel);
+        BtnHlTipRect?.Classes.Set("active", _highlighterTipShape == HighlighterTipShape.Rect);
+        BtnHlTipRound?.Classes.Set("active", _highlighterTipShape == HighlighterTipShape.Round);
+
         HighlightTargetButton(BtnHighlighterSmartText, _highlighterSmartText);
         if (BtnHighlighterSmartText != null)
         {
@@ -2542,35 +2541,54 @@ public partial class CaptureWindow : Window
                 string.IsNullOrEmpty(_highlighterOcrStatusTip) ? tipBase : $"{tipBase}\n{_highlighterOcrStatusTip}");
         }
 
-        bool targetText = _highlighterColorTarget == 1;
-        HighlightTargetButton(BtnHlFillToggle, _highlighterFillEnabled);
-        HighlightTargetButton(BtnHlTextToggle, _highlighterTextColorEnabled);
-        if (HlFillSwatch != null)
-        {
-            HlFillSwatch.Background = new SolidColorBrush(Color.FromArgb(_highlighterColor.A, _highlighterColor.R, _highlighterColor.G, _highlighterColor.B));
-            HlFillSwatch.Opacity = _highlighterFillEnabled ? 1.0 : 0.35;
-        }
-        if (HlTextSwatch != null)
-        {
-            HlTextSwatch.Background = new SolidColorBrush(Color.FromArgb(_highlighterTextColor.A, _highlighterTextColor.R, _highlighterTextColor.G, _highlighterTextColor.B));
-            HlTextSwatch.Opacity = _highlighterTextColorEnabled ? 1.0 : 0.35;
-        }
-        if (HlFillTargetBar != null) HlFillTargetBar.IsVisible = !targetText;
-        if (HlTextTargetBar != null) HlTextTargetBar.IsVisible = targetText;
+        bool bothOn = _highlighterFillEnabled && _highlighterTextColorEnabled;
+        bool fillFocus = bothOn && _highlighterColorTarget == 0;
+        bool textFocus = bothOn && _highlighterColorTarget == 1;
+
         if (BtnHlFillToggle != null)
-            ToolTip.SetTip(BtnHlFillToggle, _highlighterFillEnabled
-                ? (targetText ? "荧光底色：开启（点击切换调色目标为底色）" : "荧光底色：开启 · 正在调色（再点关闭）")
-                : "荧光底色：已关闭（点击开启并调色）");
+        {
+            BtnHlFillToggle.Classes.Set("hlFocus", fillFocus);
+            BtnHlFillToggle.Classes.Set("hlOn", _highlighterFillEnabled && !fillFocus);
+            ToolTip.SetTip(BtnHlFillToggle, !_highlighterFillEnabled
+                ? "荧光底色：已关闭（点击开启并调色）"
+                : bothOn
+                    ? (fillFocus ? "荧光底色：开启 · 正在调色（左键 / 右键关闭）" : "荧光底色：开启（左键切调色目标，右键直接关闭）")
+                    : "荧光底色：开启（点击切至仅文字改色）");
+        }
         if (BtnHlTextToggle != null)
-            ToolTip.SetTip(BtnHlTextToggle, _highlighterTextColorEnabled
-                ? (!targetText ? "文字改色：开启（点击切换调色目标为文字）" : "文字改色：开启 · 正在调色（再点关闭）")
-                : "文字改色：原字色（点击开启并调色）");
+        {
+            BtnHlTextToggle.Classes.Set("hlFocus", textFocus);
+            BtnHlTextToggle.Classes.Set("hlOn", _highlighterTextColorEnabled && !textFocus);
+            ToolTip.SetTip(BtnHlTextToggle, !_highlighterTextColorEnabled
+                ? "文字改色：原字色（点击开启并调色）"
+                : bothOn
+                    ? (textFocus ? "文字改色：开启 · 正在调色（左键 / 右键关闭）" : "文字改色：开启（左键切调色目标，右键直接关闭）")
+                    : "文字改色：开启（点击切至仅荧光底色）");
+        }
+        if (HlFillContent != null) HlFillContent.Opacity = 1.0;
+        if (HlTextContent != null) HlTextContent.Opacity = 1.0;
+        if (HlFillSwatch != null)
+            HlFillSwatch.Background = new SolidColorBrush(Color.FromArgb(_highlighterColor.A, _highlighterColor.R, _highlighterColor.G, _highlighterColor.B));
+        if (HlTextSwatch != null)
+            HlTextSwatch.Background = new SolidColorBrush(Color.FromArgb(_highlighterTextColor.A, _highlighterTextColor.R, _highlighterTextColor.G, _highlighterTextColor.B));
     }
 
     private void OnHighlighterTipShapeClick(object? sender, RoutedEventArgs e)
     {
         e.Handled = true;
-        _highlighterTipShape = NextTipShape(_highlighterTipShape);
+        if (HighlighterTipMenu != null && BtnHighlighterTipShape != null)
+            ToggleMenuNearButton(HighlighterTipMenu, BtnHighlighterTipShape);
+    }
+
+    private void OnHlTipChiselClick(object? sender, RoutedEventArgs e) => SelectHighlighterTipShape(HighlighterTipShape.Chisel, e);
+    private void OnHlTipRectClick(object? sender, RoutedEventArgs e) => SelectHighlighterTipShape(HighlighterTipShape.Rect, e);
+    private void OnHlTipRoundClick(object? sender, RoutedEventArgs e) => SelectHighlighterTipShape(HighlighterTipShape.Round, e);
+
+    private void SelectHighlighterTipShape(HighlighterTipShape tip, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        _highlighterTipShape = tip;
+        if (HighlighterTipMenu != null) HighlighterTipMenu.IsVisible = false;
         UpdateHighlighterOptionVisuals();
         HighlighterStyleChanged?.Invoke(this, ScreenCaptureTool.Services.AnnotationStylePart.TextHighlightTipShape);
         AnnotationThicknessChanged?.Invoke(this, EventArgs.Empty);
@@ -2594,6 +2612,58 @@ public partial class CaptureWindow : Window
     {
         e.Handled = true;
         ApplyHlToggleClick(clickedFill: false);
+    }
+
+    private void OnHlFillPointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (!e.GetCurrentPoint(this).Properties.IsRightButtonPressed) return;
+        e.Handled = true;
+        ApplyHlDirectToggle(clickedFill: true);
+    }
+
+    private void OnHlTextPointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (!e.GetCurrentPoint(this).Properties.IsRightButtonPressed) return;
+        e.Handled = true;
+        ApplyHlDirectToggle(clickedFill: false);
+    }
+
+    private void ApplyHlDirectToggle(bool clickedFill)
+    {
+        if (clickedFill)
+        {
+            if (_highlighterFillEnabled && !_highlighterTextColorEnabled)
+            {
+                _highlighterFillEnabled = false;
+                _highlighterTextColorEnabled = true;
+                _highlighterColorTarget = 1;
+            }
+            else
+            {
+                _highlighterFillEnabled = !_highlighterFillEnabled;
+                _highlighterColorTarget = _highlighterFillEnabled ? 0 : 1;
+            }
+        }
+        else
+        {
+            if (_highlighterTextColorEnabled && !_highlighterFillEnabled)
+            {
+                _highlighterTextColorEnabled = false;
+                _highlighterFillEnabled = true;
+                _highlighterColorTarget = 0;
+            }
+            else
+            {
+                _highlighterTextColorEnabled = !_highlighterTextColorEnabled;
+                _highlighterColorTarget = _highlighterTextColorEnabled ? 1 : 0;
+            }
+        }
+
+        UpdateHighlighterOptionVisuals();
+        UpdateToolOptionLabels();
+        HighlighterStyleChanged?.Invoke(this,
+            ScreenCaptureTool.Services.AnnotationStylePart.TextHighlightFill
+            | ScreenCaptureTool.Services.AnnotationStylePart.TextHighlightTextColor);
     }
 
     private void ApplyHlToggleClick(bool clickedFill)
@@ -2734,36 +2804,37 @@ public partial class CaptureWindow : Window
         UpdateStyleOptionVisuals();
     }
 
-    /// <summary>收起笔迹的两枚菜单（线型／笔锋）。散落各处的"成对两行"收这一个出口。</summary>
+    /// <summary>收起笔迹的两枚菜单（线型／笔锋）及荧光笔笔形菜单。散落各处的收起动作统一走这一个出口。</summary>
     private void CloseBrushMenus()
     {
         BrushLineStyleMenu.IsVisible = false;
+        if (HighlighterTipMenu != null) HighlighterTipMenu.IsVisible = false;
         BrushAdvancedMenu.IsVisible = false;
     }
 
-    /// <summary>窗口根 Tunnel 按下：落在两枚菜单之外就收起（它们不是 Popup，框架不会自动关）。
+    /// <summary>窗口根 Tunnel 按下：落在笔迹菜单之外就收起（它们不是 Popup，框架不会自动关）。
     /// 只收起、不吞事件——吞掉会改动画布起笔语义。</summary>
     private void OnBrushMenusDismissPressed(object? sender, PointerPressedEventArgs e)
     {
-        if (!BrushLineStyleMenu.IsVisible && !BrushAdvancedMenu.IsVisible) return;
+        if (!BrushLineStyleMenu.IsVisible && !BrushAdvancedMenu.IsVisible && HighlighterTipMenu?.IsVisible != true) return;
         if (e.Source is not Visual source) return;
         if (IsBrushMenuOrToggle(source)) return;
         CloseBrushMenus();
     }
 
     /// <summary>
-    /// 该可视元素是否落在两枚菜单本体、或那两枚开关钮（含其子级）上。
+    /// 该可视元素是否落在菜单本体、或对应的开关钮（含其子级）上。
     /// 🔴 开关钮必须算"自己人"：否则按下去的这一笔会先把菜单关掉，紧接着的 Click 事件里
     /// <see cref="ToggleMenuNearButton"/> 读到的 <c>IsVisible</c> 已是 false ⇒ 判定"该显示"又把菜单弹回来，
     /// 表现为"那枚按钮点两下也关不掉菜单"。
     /// </summary>
     private bool IsBrushMenuOrToggle(Visual visual)
     {
-        return ReferenceEquals(visual, BrushLineStyleMenu) || ReferenceEquals(visual, BrushAdvancedMenu)
-            || ReferenceEquals(visual, BtnBrushLineStyle) || ReferenceEquals(visual, BtnBrushAdvanced)
+        return ReferenceEquals(visual, BrushLineStyleMenu) || ReferenceEquals(visual, HighlighterTipMenu) || ReferenceEquals(visual, BrushAdvancedMenu)
+            || ReferenceEquals(visual, BtnBrushLineStyle) || ReferenceEquals(visual, BtnHighlighterTipShape) || ReferenceEquals(visual, BtnBrushAdvanced)
             || visual.GetVisualAncestors().Any(a =>
-                ReferenceEquals(a, BrushLineStyleMenu) || ReferenceEquals(a, BrushAdvancedMenu)
-                || ReferenceEquals(a, BtnBrushLineStyle) || ReferenceEquals(a, BtnBrushAdvanced));
+                ReferenceEquals(a, BrushLineStyleMenu) || ReferenceEquals(a, HighlighterTipMenu) || ReferenceEquals(a, BrushAdvancedMenu)
+                || ReferenceEquals(a, BtnBrushLineStyle) || ReferenceEquals(a, BtnHighlighterTipShape) || ReferenceEquals(a, BtnBrushAdvanced));
     }
 
     private void ToggleMenuNearButton(Control menu, Control anchor)
@@ -3320,9 +3391,11 @@ public partial class CaptureWindow : Window
         if (TextSpotlightStrokeValue != null) TextSpotlightStrokeValue.Text = Math.Round(SliderSpotlightStrokeThickness.Value).ToString();
 
         var c = SelectedAnnotationColor;
+        var tc = GetCurrentTargetColor();
         // 序号那排小样画的就是这颗色：不在这里回灌，改了标注色后条上仍是旧色，"样式"按钮就白做了
         _counterOptions?.SetAnnotationColor(Color.FromArgb(c.A, c.R, c.G, c.B));
-        if (SpotlightStrokeCircle != null) SpotlightStrokeCircle.Fill = new SolidColorBrush(Color.FromArgb(c.A, c.R, c.G, c.B));
+        SharedSpotlightOptions?.SetStrokePreviewColor(Color.FromArgb(c.A, c.R, c.G, c.B));
+        StrokeThicknessOptions?.SetPreviewColor(Color.FromArgb(tc.A, tc.R, tc.G, tc.B));
         CurrentColorPreview.Background = GetCurrentTargetBrush();
         UpdateStyleOptionVisuals();
     }

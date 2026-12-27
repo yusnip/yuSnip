@@ -172,12 +172,13 @@ public partial class AnnotationToolbar : UserControl
     /// </summary>
     private void OnBrushMenusDismissPressed(object? sender, PointerPressedEventArgs e)
     {
-        if (!BrushLineStylePopup.IsOpen && !BrushAdvancedPopup.IsOpen) return;
+        if (!BrushLineStylePopup.IsOpen && !BrushAdvancedPopup.IsOpen && !HighlighterTipPopup.IsOpen) return;
         if (e.Source is not Visual source) return;
-        if (ReferenceEquals(source, BtnBrushLineStyle) || ReferenceEquals(source, BtnBrushAdvanced)
+        if (ReferenceEquals(source, BtnBrushLineStyle) || ReferenceEquals(source, BtnHighlighterTipShape) || ReferenceEquals(source, BtnBrushAdvanced)
             || source.GetVisualAncestors().Any(a =>
-                ReferenceEquals(a, BtnBrushLineStyle) || ReferenceEquals(a, BtnBrushAdvanced))) return;
+                ReferenceEquals(a, BtnBrushLineStyle) || ReferenceEquals(a, BtnHighlighterTipShape) || ReferenceEquals(a, BtnBrushAdvanced))) return;
         BrushLineStylePopup.IsOpen = false;
+        HighlighterTipPopup.IsOpen = false;
         BrushAdvancedPopup.IsOpen = false;
     }
 
@@ -568,7 +569,9 @@ public partial class AnnotationToolbar : UserControl
     /// <summary>把取色预览刷成当前目标的实际颜色（宿主实现 <c>ITextAnnotationHost.NotifyTextPanelNeedsRefresh</c> 时调用）。</summary>
     public void UpdateColorPreviewForTarget()
     {
-        ColorOptions.Preview.Background = new SolidColorBrush(GetCurrentTargetColor());
+        Color tc = GetCurrentTargetColor();
+        ColorOptions.Preview.Background = new SolidColorBrush(tc);
+        ThicknessOptions.SetPreviewColor(tc);
     }
 
     /// <summary>取色窗回传的颜色按「当前取色目标」落位——截图侧 OnSharedCustomColorRequested 同一口径，
@@ -578,7 +581,8 @@ public partial class AnnotationToolbar : UserControl
     /// <summary>聚光灯描边与序号小样跟随当前标注色。</summary>
     private void UpdateColorVisuals()
     {
-        SpotlightOptions.StrokePreview.Fill = new SolidColorBrush(SelectedColor);
+        SpotlightOptions.SetStrokePreviewColor(SelectedColor);
+        ThicknessOptions.SetPreviewColor(GetCurrentTargetColor());
         // 序号那排小样画的就是这颗色（截图侧同一笔）
         CounterOptions.SetAnnotationColor(SelectedColor);
     }
@@ -932,16 +936,9 @@ public partial class AnnotationToolbar : UserControl
 
     private static (string IconData, string Tip) DescribeTipShape(HighlighterTipShape tip) => tip switch
     {
-        HighlighterTipShape.Chisel => ("M 4.5 6 H 17 L 19.5 18 H 7 Z", "笔形：倾斜矩形（点击切换：倾斜矩形 / 矩形 / 圆形）"),
-        HighlighterTipShape.Rect => ("M 4.5 6 H 19.5 V 18 H 4.5 Z", "笔形：矩形（点击切换：倾斜矩形 / 矩形 / 圆形）"),
-        _ => ("M 8 6.5 H 16 A 5.5 5.5 0 0 1 16 17.5 H 8 A 5.5 5.5 0 0 1 8 6.5 Z", "笔形：圆形（点击切换：倾斜矩形 / 矩形 / 圆形）"),
-    };
-
-    private static HighlighterTipShape NextTipShape(HighlighterTipShape current) => current switch
-    {
-        HighlighterTipShape.Chisel => HighlighterTipShape.Rect,
-        HighlighterTipShape.Rect => HighlighterTipShape.Round,
-        _ => HighlighterTipShape.Chisel,
+        HighlighterTipShape.Chisel => ("M 5,6 H 31 L 27,14 H 1 Z", "笔形：倾斜矩形（点击切换）"),
+        HighlighterTipShape.Rect => ("M 2,6 H 30 V 14 H 2 Z", "笔形：矩形（点击切换）"),
+        _ => ("M 6,6 H 26 A 4,4 0 0 1 26,14 H 6 A 4,4 0 0 1 6,6 Z", "笔形：圆形（点击切换）"),
     };
 
     private void UpdateHighlighterOptionVisuals()
@@ -949,6 +946,9 @@ public partial class AnnotationToolbar : UserControl
         var (iconData, tipText) = DescribeTipShape(_highlighterTipShape);
         HighlighterTipShapeIcon.Data = Geometry.Parse(iconData);
         ToolTip.SetTip(BtnHighlighterTipShape, tipText);
+        BtnHlTipChisel.Classes.Set("active", _highlighterTipShape == HighlighterTipShape.Chisel);
+        BtnHlTipRect.Classes.Set("active", _highlighterTipShape == HighlighterTipShape.Rect);
+        BtnHlTipRound.Classes.Set("active", _highlighterTipShape == HighlighterTipShape.Round);
 
         BtnHighlighterSmartText.Classes.Set("active", _highlighterSmartText);
         string tipBase = _highlighterSmartText
@@ -957,27 +957,45 @@ public partial class AnnotationToolbar : UserControl
         ToolTip.SetTip(BtnHighlighterSmartText,
             string.IsNullOrEmpty(_highlighterOcrStatusTip) ? tipBase : $"{tipBase}\n{_highlighterOcrStatusTip}");
 
-        bool targetText = _highlighterColorTarget == 1;
-        BtnHlFillToggle.Classes.Set("active", _highlighterFillEnabled);
-        BtnHlTextToggle.Classes.Set("active", _highlighterTextColorEnabled);
+        bool bothOn = _highlighterFillEnabled && _highlighterTextColorEnabled;
+        bool fillFocus = bothOn && _highlighterColorTarget == 0;
+        bool textFocus = bothOn && _highlighterColorTarget == 1;
+
+        BtnHlFillToggle.Classes.Set("hlFocus", fillFocus);
+        BtnHlFillToggle.Classes.Set("hlOn", _highlighterFillEnabled && !fillFocus);
+        BtnHlTextToggle.Classes.Set("hlFocus", textFocus);
+        BtnHlTextToggle.Classes.Set("hlOn", _highlighterTextColorEnabled && !textFocus);
+        HlFillContent.Opacity = 1.0;
+        HlTextContent.Opacity = 1.0;
         HlFillSwatch.Background = new SolidColorBrush(_highlighterColor);
         HlTextSwatch.Background = new SolidColorBrush(_highlighterTextColor);
-        HlFillSwatch.Opacity = _highlighterFillEnabled ? 1.0 : 0.35;
-        HlTextSwatch.Opacity = _highlighterTextColorEnabled ? 1.0 : 0.35;
-        HlFillTargetBar.IsVisible = !targetText;
-        HlTextTargetBar.IsVisible = targetText;
-        ToolTip.SetTip(BtnHlFillToggle, _highlighterFillEnabled
-            ? (targetText ? "荧光底色：开启（点击切换调色目标为底色）" : "荧光底色：开启 · 正在调色（再点关闭）")
-            : "荧光底色：已关闭（点击开启并调色）");
-        ToolTip.SetTip(BtnHlTextToggle, _highlighterTextColorEnabled
-            ? (!targetText ? "文字改色：开启（点击切换调色目标为文字）" : "文字改色：开启 · 正在调色（再点关闭）")
-            : "文字改色：原字色（点击开启并调色）");
+        ToolTip.SetTip(BtnHlFillToggle, !_highlighterFillEnabled
+            ? "荧光底色：已关闭（点击开启并调色）"
+            : bothOn
+                ? (fillFocus ? "荧光底色：开启 · 正在调色（左键 / 右键关闭）" : "荧光底色：开启（左键切调色目标，右键直接关闭）")
+                : "荧光底色：开启（点击切至仅文字改色）");
+        ToolTip.SetTip(BtnHlTextToggle, !_highlighterTextColorEnabled
+            ? "文字改色：原字色（点击开启并调色）"
+            : bothOn
+                ? (textFocus ? "文字改色：开启 · 正在调色（左键 / 右键关闭）" : "文字改色：开启（左键切调色目标，右键直接关闭）")
+                : "文字改色：开启（点击切至仅荧光底色）");
     }
 
     private void OnHighlighterTipShapeClick(object? sender, RoutedEventArgs e)
     {
         e.Handled = true;
-        _highlighterTipShape = NextTipShape(_highlighterTipShape);
+        ToggleMenu(HighlighterTipPopup);
+    }
+
+    private void OnHlTipChiselClick(object? sender, RoutedEventArgs e) => SelectHighlighterTipShape(HighlighterTipShape.Chisel, e);
+    private void OnHlTipRectClick(object? sender, RoutedEventArgs e) => SelectHighlighterTipShape(HighlighterTipShape.Rect, e);
+    private void OnHlTipRoundClick(object? sender, RoutedEventArgs e) => SelectHighlighterTipShape(HighlighterTipShape.Round, e);
+
+    private void SelectHighlighterTipShape(HighlighterTipShape tip, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        _highlighterTipShape = tip;
+        HighlighterTipPopup.IsOpen = false;
         UpdateHighlighterOptionVisuals();
         ParametersChanged?.Invoke();
         RaiseStylePart(AnnotationStylePart.TextHighlightTipShape);
@@ -1001,6 +1019,57 @@ public partial class AnnotationToolbar : UserControl
     {
         e.Handled = true;
         ApplyHlToggleClick(clickedFill: false);
+    }
+
+    private void OnHlFillPointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (!e.GetCurrentPoint(this).Properties.IsRightButtonPressed) return;
+        e.Handled = true;
+        ApplyHlDirectToggle(clickedFill: true);
+    }
+
+    private void OnHlTextPointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (!e.GetCurrentPoint(this).Properties.IsRightButtonPressed) return;
+        e.Handled = true;
+        ApplyHlDirectToggle(clickedFill: false);
+    }
+
+    private void ApplyHlDirectToggle(bool clickedFill)
+    {
+        if (clickedFill)
+        {
+            if (_highlighterFillEnabled && !_highlighterTextColorEnabled)
+            {
+                _highlighterFillEnabled = false;
+                _highlighterTextColorEnabled = true;
+                _highlighterColorTarget = 1;
+            }
+            else
+            {
+                _highlighterFillEnabled = !_highlighterFillEnabled;
+                _highlighterColorTarget = _highlighterFillEnabled ? 0 : 1;
+            }
+        }
+        else
+        {
+            if (_highlighterTextColorEnabled && !_highlighterFillEnabled)
+            {
+                _highlighterTextColorEnabled = false;
+                _highlighterFillEnabled = true;
+                _highlighterColorTarget = 0;
+            }
+            else
+            {
+                _highlighterTextColorEnabled = !_highlighterTextColorEnabled;
+                _highlighterColorTarget = _highlighterTextColorEnabled ? 1 : 0;
+            }
+        }
+
+        UpdateHighlighterOptionVisuals();
+        UpdateColorPreviewForTarget();
+        ParametersChanged?.Invoke();
+        RaiseStylePart(AnnotationStylePart.TextHighlightFill | AnnotationStylePart.TextHighlightTextColor);
     }
 
     private void ApplyHlToggleClick(bool clickedFill)
@@ -1120,6 +1189,7 @@ public partial class AnnotationToolbar : UserControl
     public void CloseMenus()
     {
         BrushLineStylePopup.IsOpen = false;
+        HighlighterTipPopup.IsOpen = false;
         BrushAdvancedPopup.IsOpen = false;
         _arrowStyleMenu.HideIfOpen();
         // 文本参数面板的两枚 Popup 归共享实现所有（第三枚字号 Popup 由它在代码里自建，同样经它收）

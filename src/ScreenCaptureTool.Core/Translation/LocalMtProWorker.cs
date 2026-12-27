@@ -586,7 +586,7 @@ public sealed class LocalMtProWorker : IDisposable
         if (tgt is "zh" or "zh-cn" or "zh-chs" or "cht" or "zh-tw" or "zh-hant")
         {
             int srcOther = srcTotalLetters - srcCjk;
-            if (srcCjk >= 2 && srcCjk >= srcOther) return false;
+            if (srcCjk >= 2 && srcCjk >= srcOther && srcKana == 0 && srcHangul == 0) return false;
         }
         else if (tgt is "ja" or "jp")
         {
@@ -615,7 +615,11 @@ public sealed class LocalMtProWorker : IDisposable
 
         if (tgt is "zh" or "zh-cn" or "zh-chs" or "cht" or "zh-tw" or "zh-hant")
         {
-            CountScripts(target, out int tgtCjk, out _, out _, out _, out _, out _, out _, out _);
+            CountScripts(target, out int tgtCjk, out int tgtKana, out int tgtHangul, out _, out _, out _, out _, out _);
+            if (srcKana >= 2 && (tgtKana >= 2 || (tgtKana >= 1 && (string.Equals(normSrc, normTgt, StringComparison.Ordinal) || ComputeCharOverlapRatio(normSrc, normTgt) >= 0.72))))
+                return true;
+            if (srcHangul >= 2 && (tgtHangul >= 2 || (tgtHangul >= 1 && (string.Equals(normSrc, normTgt, StringComparison.Ordinal) || ComputeCharOverlapRatio(normSrc, normTgt) >= 0.72))))
+                return true;
             if (tgtCjk == 0)
             {
                 if (string.Equals(normSrc, normTgt, StringComparison.Ordinal)
@@ -642,7 +646,7 @@ public sealed class LocalMtProWorker : IDisposable
         CountScripts(text, out int cjk, out int kana, out int hangul,
             out int cyrillic, out int arabic, out int thai, out int latin, out int words);
         int totalLetters = cjk + kana + hangul + cyrillic + arabic + thai + latin;
-        return words >= 3 && totalLetters >= 14;
+        return (words >= 3 && totalLetters >= 14) || ((kana >= 2 || hangul >= 2) && totalLetters >= 6);
     }
 
     private static void CountScripts(

@@ -39,6 +39,10 @@
                     <Color x:Key="SctWorkspaceCanvasColor">#F8F7FB</Color>
                     <Color x:Key="SctWorkspaceSidebarColor">#F3F1F9</Color>
                     <Color x:Key="SctTrImgBackdropColor">#E5E1EE</Color>
+                    <Color x:Key="SctTrTextSurfaceColor">#FFFFFF</Color>
+                    <Color x:Key="SctTrReadCardColor">#FFFFFF</Color>
+                    <Color x:Key="SctTrTextHoverColor">#F6F7FA</Color>
+                    <Color x:Key="SctTrTextBorderColor">#EAECEF</Color>
                     <Color x:Key="SctWorkspaceCardColor">#FFFFFF</Color>
                     <Color x:Key="SctWorkspaceElevatedColor">#FFFFFF</Color>
                     <Color x:Key="SctWorkspaceFieldColor">#F9F8FC</Color>
@@ -274,6 +278,10 @@
                     <Color x:Key="SctWorkspaceCanvasColor">#1C1A23</Color>
                     <Color x:Key="SctWorkspaceSidebarColor">#24212E</Color>
                     <Color x:Key="SctTrImgBackdropColor">#191724</Color>
+                    <Color x:Key="SctTrTextSurfaceColor">#1E1F24</Color>
+                    <Color x:Key="SctTrReadCardColor">#25262C</Color>
+                    <Color x:Key="SctTrTextHoverColor">#2A2C34</Color>
+                    <Color x:Key="SctTrTextBorderColor">#30323B</Color>
                     <Color x:Key="SctWorkspaceCardColor">#292632</Color>
                     <Color x:Key="SctWorkspaceElevatedColor">#302C3B</Color>
                     <Color x:Key="SctWorkspaceFieldColor">#211E2A</Color>
@@ -488,6 +496,10 @@
                     <Color x:Key="SctWorkspaceCanvasColor">#F8F7FB</Color>
                     <Color x:Key="SctWorkspaceSidebarColor">#F3F1F9</Color>
                     <Color x:Key="SctTrImgBackdropColor">#E5E1EE</Color>
+                    <Color x:Key="SctTrTextSurfaceColor">#FFFFFF</Color>
+                    <Color x:Key="SctTrReadCardColor">#FFFFFF</Color>
+                    <Color x:Key="SctTrTextHoverColor">#F6F7FA</Color>
+                    <Color x:Key="SctTrTextBorderColor">#EAECEF</Color>
                     <Color x:Key="SctWorkspaceCardColor">#FFFFFF</Color>
                     <Color x:Key="SctWorkspaceElevatedColor">#FFFFFF</Color>
                     <Color x:Key="SctWorkspaceFieldColor">#F9F8FC</Color>
@@ -682,6 +694,10 @@
             <SolidColorBrush x:Key="SctAccentPressedBrush" Color="{DynamicResource SctAccentPressedColor}" />
             <SolidColorBrush x:Key="SctBackgroundBrush" Color="{DynamicResource SctBackgroundColor}" />
             <SolidColorBrush x:Key="SctTrImgBackdropBrush" Color="{DynamicResource SctTrImgBackdropColor}" />
+            <SolidColorBrush x:Key="SctTrTextSurfaceBrush" Color="{DynamicResource SctTrTextSurfaceColor}" />
+            <SolidColorBrush x:Key="SctTrReadCardBrush" Color="{DynamicResource SctTrReadCardColor}" />
+            <SolidColorBrush x:Key="SctTrTextHoverBrush" Color="{DynamicResource SctTrTextHoverColor}" />
+            <SolidColorBrush x:Key="SctTrTextBorderBrush" Color="{DynamicResource SctTrTextBorderColor}" />
             <SolidColorBrush x:Key="SctCardBrush" Color="{DynamicResource SctCardColor}" />
             <SolidColorBrush x:Key="SctPanelBrush" Color="{DynamicResource SctPanelColor}" />
             <SolidColorBrush x:Key="SctCardFillBrush" Color="{DynamicResource SctCardFillColor}" />

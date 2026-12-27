@@ -100,6 +100,22 @@ public partial class TranslationResultWindow : Window
     private double _imgTargetPanY;
     private bool _zoomAnimUseAnchor;
     private DispatcherTimer? _zoomAnimTimer;
+    private DispatcherTimer? _veilAnimTimer;
+    private DispatcherTimer? _imgFadeTimer;
+    private bool _veilActive;
+    private bool _veilFinishing;
+    private bool _veilHasProgressive;
+    private double _veilSweepProgress;
+    private double _veilPulsePhase;
+    private double _veilDoneRatio;
+    private double _veilFinishProgress;
+    private double _veilHeadProgress;
+    private double _veilTargetHeadProgress;
+    private long _veilLastTickMs;
+    private long _crossfadeStartMs;
+    private double _crossfadeDurationMs;
+    private Avalonia.Media.Imaging.Bitmap? _crossfadeTarget;
+    private bool _crossfadeCommitToPreview;
     private double _zoomAnchorImgX;
     private double _zoomAnchorImgY;
     private double _zoomAnchorViewX;
@@ -271,7 +287,7 @@ public partial class TranslationResultWindow : Window
                 if (win._hasImage && win._translatedAvaloniaBitmap == null)
                 {
                     win._autoRefreshTranslatedImageAfterText = true;
-                    win.ImgTranslatingOverlay.IsVisible = true;
+                    win.BeginVeilSweep("正在感知版面…");
                 }
                 int doneInit = win._units.Count(u => !string.IsNullOrWhiteSpace(u.Target));
                 win.SetStatus($"正在续翻剩余 {win._units.Count - doneInit}/{win._units.Count} 句…");
@@ -324,7 +340,7 @@ public partial class TranslationResultWindow : Window
             if (win._hasImage && win._translatedAvaloniaBitmap == null)
             {
                 win._autoRefreshTranslatedImageAfterText = true;
-                win.ImgTranslatingOverlay.IsVisible = true;
+                win.BeginVeilSweep("正在感知版面…");
             }
             _ = win.DoTranslateAsync();
         }
@@ -389,7 +405,7 @@ public partial class TranslationResultWindow : Window
         if (_translatedAvaloniaBitmap != null)
         {
             _showingTranslatedImage = true;
-            ImgTranslatingOverlay.IsVisible = false;
+            StopVeilAndReset(commitFinalIfReady: false);
             ImgPreview.Source = _translatedAvaloniaBitmap;
             SyncOverlayBoxesForCurrentImageMode();
         }
@@ -508,6 +524,11 @@ public partial class TranslationResultWindow : Window
 
         _zoomAnimTimer?.Stop();
         _zoomAnimTimer = null;
+
+        StopVeilAndReset(commitFinalIfReady: false);
+        _veilAnimTimer = null;
+        _imgFadeTimer?.Stop();
+        _imgFadeTimer = null;
 
         _editDebounceTimer?.Stop();
         _editDebounceTimer = null;
@@ -1697,6 +1718,13 @@ public partial class TranslationResultWindow : Window
         _unitTranslatedBoxIndices.Clear();
         if (ReferenceEquals(ImgPreview.Source, _progressiveImageBitmap))
             ImgPreview.Source = _origAvaloniaBitmap;
+        if (ReferenceEquals(ImgRevealOverlay.Source, _progressiveImageBitmap))
+            ImgRevealOverlay.Source = null;
+        if (ReferenceEquals(_crossfadeTarget, _progressiveImageBitmap))
+        {
+            _imgFadeTimer?.Stop();
+            _crossfadeTarget = null;
+        }
         _progressiveImageBitmap?.Dispose();
         _progressiveImageBitmap = null;
         _translatedAvaloniaBitmap?.Dispose();
@@ -1707,12 +1735,12 @@ public partial class TranslationResultWindow : Window
             _showingTranslatedImage = false;
             _wantTranslatedImage = true;
             ImgPreview.Source = _origAvaloniaBitmap;
-            ImgTranslatingOverlay.IsVisible = true;
+            BeginVeilSweep("正在感知版面…");
             SyncOverlayBoxesForCurrentImageMode();
         }
         else
         {
-            ImgTranslatingOverlay.IsVisible = false;
+            StopVeilAndReset(commitFinalIfReady: false);
             if (_showingTranslatedImage)
             {
                 _wantTranslatedImage = false;
@@ -1729,7 +1757,9 @@ public partial class TranslationResultWindow : Window
         {
             _wantTranslatedImage = false;
             _showingTranslatedImage = false;
-            ImgTranslatingOverlay.IsVisible = false;
+            StopVeilAndReset(commitFinalIfReady: false);
+            _imgFadeTimer?.Stop();
+            _crossfadeTarget = null;
             ImgPreview.Source = _origAvaloniaBitmap;
             SyncOverlayBoxesForCurrentImageMode();
             return;
@@ -1739,8 +1769,8 @@ public partial class TranslationResultWindow : Window
         if (_translatedAvaloniaBitmap != null)
         {
             _showingTranslatedImage = true;
-            ImgTranslatingOverlay.IsVisible = false;
-            ImgPreview.Source = _translatedAvaloniaBitmap;
+            StopVeilAndReset(commitFinalIfReady: false);
+            StartImageCrossfade(_translatedAvaloniaBitmap, 180.0, commitToPreview: true);
             SyncOverlayBoxesForCurrentImageMode();
             return;
         }
@@ -1756,7 +1786,7 @@ public partial class TranslationResultWindow : Window
             if (_wantTranslatedImage)
             {
                 _showingTranslatedImage = true;
-                ImgTranslatingOverlay.IsVisible = false;
+                StopVeilAndReset(commitFinalIfReady: false);
                 ImgPreview.Source = _translatedAvaloniaBitmap;
                 SyncOverlayBoxesForCurrentImageMode();
             }
@@ -1768,7 +1798,7 @@ public partial class TranslationResultWindow : Window
             if (interactive)
             {
                 _wantTranslatedImage = true;
-                ImgTranslatingOverlay.IsVisible = true;
+                BeginVeilSweep("正在翻译…");
                 TxtImgHeaderHint.IsVisible = false;
             }
             return _imgTranslateTask;
@@ -1791,7 +1821,7 @@ public partial class TranslationResultWindow : Window
         if (interactive)
         {
             _wantTranslatedImage = true;
-            ImgTranslatingOverlay.IsVisible = true;
+            BeginVeilSweep("正在感知版面…");
             TxtImgHeaderHint.IsVisible = false;
         }
         else
@@ -1867,21 +1897,37 @@ public partial class TranslationResultWindow : Window
                 TxtImgHeaderHint.IsVisible = false;
                 if (_wantTranslatedImage)
                 {
-                    _showingTranslatedImage = true;
-                    ImgPreview.Source = _translatedAvaloniaBitmap;
-                    SyncOverlayBoxesForCurrentImageMode();
                     SetStatus($"翻译图已生成 · {res.ElapsedMs / 1000.0:F1}s");
+                    if (_veilActive)
+                    {
+                        FinishVeilWithFinalBitmap(_translatedAvaloniaBitmap);
+                    }
+                    else
+                    {
+                        _showingTranslatedImage = true;
+                        StartImageCrossfade(_translatedAvaloniaBitmap, 240.0, commitToPreview: true);
+                        SyncOverlayBoxesForCurrentImageMode();
+                    }
                 }
-                else if (ReferenceEquals(ImgPreview.Source, _progressiveImageBitmap))
+                else
                 {
-                    ImgPreview.Source = _origAvaloniaBitmap;
+                    if (ReferenceEquals(ImgPreview.Source, _progressiveImageBitmap))
+                        ImgPreview.Source = _origAvaloniaBitmap;
+                    if (ReferenceEquals(ImgRevealOverlay.Source, _progressiveImageBitmap))
+                        ImgRevealOverlay.Source = null;
+                    if (ReferenceEquals(_crossfadeTarget, _progressiveImageBitmap))
+                    {
+                        _imgFadeTimer?.Stop();
+                        _crossfadeTarget = null;
+                    }
+                    _progressiveImageBitmap?.Dispose();
+                    _progressiveImageBitmap = null;
                 }
-                _progressiveImageBitmap?.Dispose();
-                _progressiveImageBitmap = null;
             }
             else if (_wantTranslatedImage)
             {
                 SetStatus($"生成翻译图失败：{res.UserMessage}", isWarning: true);
+                StopVeilAndReset(commitFinalIfReady: false);
                 RevertImgModeToOriginal();
             }
             else
@@ -1892,7 +1938,10 @@ public partial class TranslationResultWindow : Window
         catch (OperationCanceledException)
         {
             if (ReferenceEquals(localCts, _imgTranslateCts) && _wantTranslatedImage)
+            {
+                StopVeilAndReset(commitFinalIfReady: false);
                 RevertImgModeToOriginal();
+            }
         }
         catch (Exception ex)
         {
@@ -1900,6 +1949,7 @@ public partial class TranslationResultWindow : Window
             if (_wantTranslatedImage)
             {
                 SetStatus($"生成翻译图失败：{ex.Message}", isWarning: true);
+                StopVeilAndReset(commitFinalIfReady: false);
                 RevertImgModeToOriginal();
             }
             else
@@ -1911,7 +1961,8 @@ public partial class TranslationResultWindow : Window
         {
             if (ReferenceEquals(localCts, _imgTranslateCts))
             {
-                ImgTranslatingOverlay.IsVisible = false;
+                if (!_veilFinishing)
+                    StopVeilAndReset(commitFinalIfReady: false);
                 TxtImgHeaderHint.IsVisible = false;
             }
         }
@@ -1923,6 +1974,7 @@ public partial class TranslationResultWindow : Window
         {
             if (!ReferenceEquals(localCts, _imgTranslateCts) || localCts.IsCancellationRequested) return;
             if (!_hasImage || frame.Width <= 0 || frame.Height <= 0) return;
+            if (_veilFinishing) return;
 
             if (_progressiveImageBitmap == null
                 || _progressiveImageBitmap.PixelSize.Width != frame.Width
@@ -1930,6 +1982,13 @@ public partial class TranslationResultWindow : Window
             {
                 if (ReferenceEquals(ImgPreview.Source, _progressiveImageBitmap))
                     ImgPreview.Source = _origAvaloniaBitmap;
+                if (ReferenceEquals(ImgRevealOverlay.Source, _progressiveImageBitmap))
+                    ImgRevealOverlay.Source = null;
+                if (ReferenceEquals(_crossfadeTarget, _progressiveImageBitmap))
+                {
+                    _imgFadeTimer?.Stop();
+                    _crossfadeTarget = null;
+                }
                 _progressiveImageBitmap?.Dispose();
                 _progressiveImageBitmap = new Avalonia.Media.Imaging.WriteableBitmap(
                     new PixelSize(frame.Width, frame.Height),
@@ -1958,28 +2017,254 @@ public partial class TranslationResultWindow : Window
 
             if (_wantTranslatedImage)
             {
-                if (frame.TranslatedBlockCount > 0)
-                    ImgTranslatingOverlay.IsVisible = false;
-                if (!ReferenceEquals(ImgPreview.Source, _progressiveImageBitmap))
-                    ImgPreview.Source = _progressiveImageBitmap;
-                ImgPreview.InvalidateVisual();
+                TxtImgHeaderHint.IsVisible = false;
+                if (!_veilActive)
+                    BeginVeilSweep("正在翻译…");
 
-                if (frame.TranslatedBlockCount < frame.TotalBlockCount)
+                if (!_veilHasProgressive)
                 {
-                    TxtImgHeaderHint.Text = $"· 翻译中 {frame.TranslatedBlockCount}/{frame.TotalBlockCount}…";
-                    TxtImgHeaderHint.IsVisible = true;
-                }
-                else if (!frame.IsRefinedBase)
-                {
-                    TxtImgHeaderHint.Text = "· 精修背景中…";
-                    TxtImgHeaderHint.IsVisible = true;
+                    _veilHasProgressive = true;
+                    StartImageCrossfade(_progressiveImageBitmap, 200.0, commitToPreview: true);
                 }
                 else
                 {
-                    TxtImgHeaderHint.IsVisible = false;
+                    if (ReferenceEquals(ImgPreview.Source, _progressiveImageBitmap))
+                        ImgPreview.InvalidateVisual();
+                    if (ReferenceEquals(ImgRevealOverlay.Source, _progressiveImageBitmap))
+                        ImgRevealOverlay.InvalidateVisual();
                 }
+
+                double ratio = frame.TotalBlockCount > 0
+                    ? Math.Clamp((double)frame.TranslatedBlockCount / frame.TotalBlockCount, 0.0, 1.0)
+                    : 0.5;
+                _veilDoneRatio = frame.IsRefinedBase ? 1.0 : ratio;
+                _veilTargetHeadProgress = frame.IsRefinedBase ? 0.94 : (0.18 + ratio * 0.72);
+                TxtImgPillStatus.Text = frame.TranslatedBlockCount < frame.TotalBlockCount
+                    ? $"正在翻译 · {frame.TranslatedBlockCount}/{frame.TotalBlockCount}"
+                    : (!frame.IsRefinedBase ? "背景精修中…" : "即将完成…");
+                ImgStatusPill.IsVisible = true;
             }
         });
+    }
+
+    private void BeginVeilSweep(string pillText)
+    {
+        if (!_hasImage || !_wantTranslatedImage) return;
+        _imgFadeTimer?.Stop();
+        _crossfadeTarget = null;
+        ImgRevealOverlay.Source = null;
+        ImgRevealOverlay.Opacity = 1.0;
+        ImgRevealOverlay.IsVisible = false;
+
+        if (!ReferenceEquals(ImgPreview.Source, _origAvaloniaBitmap))
+            ImgPreview.Source = _origAvaloniaBitmap;
+
+        _veilActive = true;
+        _veilFinishing = false;
+        _veilHasProgressive = false;
+        _veilSweepProgress = 0.0;
+        _veilDoneRatio = 0.0;
+        _veilFinishProgress = 0.0;
+        _veilHeadProgress = 0.0;
+        _veilTargetHeadProgress = 0.16;
+        _veilLastTickMs = Environment.TickCount64;
+
+        TranslationVeilOverlay.SetSourceBoxes(_overlayBoxes);
+        TranslationVeilOverlay.IsVisible = true;
+        TranslationVeilOverlay.Update(
+            active: true,
+            sweepProgress: 0.0,
+            pulsePhase: _veilPulsePhase,
+            doneRatio: 0.0,
+            isFinishing: false,
+            finishProgress: 0.0,
+            viewScale: _imgScale);
+
+        ImgPaperFrame.Classes.Set("translating", true);
+        ImgHeadProgressTrack.IsVisible = true;
+        TxtImgPillStatus.Text = pillText;
+        ImgStatusPill.IsVisible = true;
+
+        if (_veilAnimTimer == null)
+        {
+            _veilAnimTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(16) };
+            _veilAnimTimer.Tick += OnVeilAnimTick;
+        }
+        if (!_veilAnimTimer.IsEnabled)
+            _veilAnimTimer.Start();
+    }
+
+    private void FinishVeilWithFinalBitmap(AvaloniaBitmap finalBitmap)
+    {
+        _veilActive = true;
+        _veilFinishing = true;
+        _veilFinishProgress = 0.0;
+        _veilDoneRatio = 1.0;
+        _veilTargetHeadProgress = 1.0;
+        _veilLastTickMs = Environment.TickCount64;
+        TxtImgPillStatus.Text = "背景精修融合…";
+        ImgStatusPill.IsVisible = true;
+
+        // 280ms 纯 GPU 透明度交叉溶解最终精修图（完成瞬间提交主图并安全销毁渐进位图）
+        StartImageCrossfade(finalBitmap, 280.0, commitToPreview: true);
+
+        if (_veilAnimTimer == null)
+        {
+            _veilAnimTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(16) };
+            _veilAnimTimer.Tick += OnVeilAnimTick;
+        }
+        if (!_veilAnimTimer.IsEnabled)
+            _veilAnimTimer.Start();
+    }
+
+    private void StopVeilAndReset(bool commitFinalIfReady = false)
+    {
+        _veilAnimTimer?.Stop();
+        _veilActive = false;
+        _veilFinishing = false;
+        _veilHasProgressive = false;
+
+        _imgFadeTimer?.Stop();
+        _crossfadeTarget = null;
+        ImgRevealOverlay.Source = null;
+        ImgRevealOverlay.Opacity = 1.0;
+        ImgRevealOverlay.IsVisible = false;
+
+        TranslationVeilOverlay.Update(
+            active: false,
+            sweepProgress: 0.0,
+            pulsePhase: 0.0,
+            doneRatio: 0.0,
+            isFinishing: false,
+            finishProgress: 0.0,
+            viewScale: _imgScale);
+        TranslationVeilOverlay.IsVisible = false;
+
+        ImgPaperFrame.Classes.Set("translating", false);
+        ImgHeadProgressTrack.IsVisible = false;
+        ImgHeadProgressFill.Width = 0;
+        ImgStatusPill.IsVisible = false;
+
+        if (commitFinalIfReady && _wantTranslatedImage && _translatedAvaloniaBitmap != null)
+        {
+            ImgPreview.Source = _translatedAvaloniaBitmap;
+            _showingTranslatedImage = true;
+            SyncOverlayBoxesForCurrentImageMode();
+        }
+
+        DisposeProgressiveBitmapIfUnused();
+    }
+
+    private void DisposeProgressiveBitmapIfUnused()
+    {
+        if (_progressiveImageBitmap != null
+            && !ReferenceEquals(ImgPreview.Source, _progressiveImageBitmap)
+            && !ReferenceEquals(ImgRevealOverlay.Source, _progressiveImageBitmap)
+            && !ReferenceEquals(_crossfadeTarget, _progressiveImageBitmap))
+        {
+            _progressiveImageBitmap.Dispose();
+            _progressiveImageBitmap = null;
+        }
+    }
+
+    private void OnVeilAnimTick(object? sender, EventArgs e)
+    {
+        if (!_veilActive)
+        {
+            _veilAnimTimer?.Stop();
+            return;
+        }
+
+        long now = Environment.TickCount64;
+        double dt = Math.Clamp((double)(now - _veilLastTickMs), 4.0, 50.0);
+        _veilLastTickMs = now;
+
+        _veilPulsePhase += dt * 0.0032;
+        ImgPillDot.Opacity = 0.58 + 0.42 * (0.5 + 0.5 * Math.Sin(_veilPulsePhase * 1.3));
+
+        // 顶部 2px 进度条平滑推进
+        double headLerp = 1.0 - Math.Exp(-dt * 0.009);
+        _veilHeadProgress += (_veilTargetHeadProgress - _veilHeadProgress) * headLerp;
+        double trackW = ImgHeadProgressTrack.Bounds.Width;
+        if (trackW > 0)
+            ImgHeadProgressFill.Width = Math.Clamp(_veilHeadProgress, 0.0, 1.0) * trackW;
+
+        if (_veilFinishing)
+        {
+            // 单次 520ms 柔和收尾光带，结束后安静退场
+            _veilFinishProgress = Math.Min(1.0, _veilFinishProgress + dt / 520.0);
+        }
+        else
+        {
+            // 恒速 2.1s 循环扫光：绝不因模型推理快慢而卡停
+            _veilSweepProgress = (_veilSweepProgress + dt / 2100.0) % 1.0;
+        }
+
+        TranslationVeilOverlay.Update(
+            active: true,
+            sweepProgress: _veilSweepProgress,
+            pulsePhase: _veilPulsePhase,
+            doneRatio: _veilDoneRatio,
+            isFinishing: _veilFinishing,
+            finishProgress: _veilFinishProgress,
+            viewScale: _imgScale);
+
+        if (_veilFinishing && _veilFinishProgress >= 1.0)
+        {
+            StopVeilAndReset(commitFinalIfReady: true);
+        }
+    }
+
+    private void StartImageCrossfade(Avalonia.Media.Imaging.Bitmap targetBitmap, double durationMs, bool commitToPreview)
+    {
+        _imgFadeTimer?.Stop();
+        _crossfadeTarget = targetBitmap;
+        _crossfadeDurationMs = Math.Max(80.0, durationMs);
+        _crossfadeCommitToPreview = commitToPreview;
+        _crossfadeStartMs = Environment.TickCount64;
+
+        ImgRevealOverlay.Source = targetBitmap;
+        ImgRevealOverlay.Opacity = 0.0;
+        ImgRevealOverlay.IsVisible = true;
+
+        if (_imgFadeTimer == null)
+        {
+            _imgFadeTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(16) };
+            _imgFadeTimer.Tick += (_, _) =>
+            {
+                var target = _crossfadeTarget;
+                if (target == null)
+                {
+                    _imgFadeTimer?.Stop();
+                    return;
+                }
+
+                double t = Math.Clamp((Environment.TickCount64 - _crossfadeStartMs) / _crossfadeDurationMs, 0.0, 1.0);
+                // ease-out cubic
+                double eased = 1.0 - Math.Pow(1.0 - t, 3.0);
+                ImgRevealOverlay.Opacity = eased;
+
+                if (t >= 1.0)
+                {
+                    _imgFadeTimer?.Stop();
+                    _crossfadeTarget = null;
+                    if (_crossfadeCommitToPreview && _wantTranslatedImage)
+                    {
+                        ImgPreview.Source = target;
+                        if (ReferenceEquals(target, _translatedAvaloniaBitmap))
+                        {
+                            _showingTranslatedImage = true;
+                            SyncOverlayBoxesForCurrentImageMode();
+                        }
+                    }
+                    ImgRevealOverlay.Source = null;
+                    ImgRevealOverlay.Opacity = 1.0;
+                    ImgRevealOverlay.IsVisible = false;
+                    DisposeProgressiveBitmapIfUnused();
+                }
+            };
+        }
+        _imgFadeTimer.Start();
     }
 
     private void RevertImgModeToOriginal()
@@ -2673,7 +2958,7 @@ public partial class TranslationResultWindow : Window
         {
             _autoRefreshTranslatedImageAfterText = true;
             _wantTranslatedImage = true;
-            ImgTranslatingOverlay.IsVisible = true;
+            BeginVeilSweep("正在感知版面…");
         }
 
         for (int k = 0; k < _units.Count; k++)
@@ -2694,7 +2979,7 @@ public partial class TranslationResultWindow : Window
             if (_hasImage && _sourceImagePng != null)
                 _ = EnsureTranslatedImageTaskAsync(interactive: true);
             else
-                ImgTranslatingOverlay.IsVisible = false;
+                StopVeilAndReset(commitFinalIfReady: false);
         }
         else
         {
@@ -2706,7 +2991,7 @@ public partial class TranslationResultWindow : Window
     {
         if (!_autoRefreshTranslatedImageAfterText) return;
         _autoRefreshTranslatedImageAfterText = false;
-        ImgTranslatingOverlay.IsVisible = false;
+        StopVeilAndReset(commitFinalIfReady: false);
         RevertImgModeToOriginal();
     }
 
@@ -2792,7 +3077,7 @@ public partial class TranslationResultWindow : Window
             {
                 _wantTranslatedImage = true;
                 _showingTranslatedImage = true;
-                ImgTranslatingOverlay.IsVisible = false;
+                StopVeilAndReset(commitFinalIfReady: false);
                 ImgPreview.Source = _translatedAvaloniaBitmap;
                 SyncOverlayBoxesForCurrentImageMode();
                 SetStatus($"已切换至 {_engineName}");
@@ -2809,7 +3094,7 @@ public partial class TranslationResultWindow : Window
         }
         else
         {
-            ImgTranslatingOverlay.IsVisible = false;
+            StopVeilAndReset(commitFinalIfReady: false);
             ImgPreview.Source = _origAvaloniaBitmap;
             _showingTranslatedImage = false;
             SyncOverlayBoxesForCurrentImageMode();
@@ -2865,7 +3150,7 @@ public partial class TranslationResultWindow : Window
         {
             _autoRefreshTranslatedImageAfterText = true;
             _wantTranslatedImage = true;
-            ImgTranslatingOverlay.IsVisible = true;
+            BeginVeilSweep("正在感知版面…");
         }
         for (int k = 0; k < _units.Count; k++)
             _units[k] = _units[k] with { Target = string.Empty };
@@ -2910,7 +3195,7 @@ public partial class TranslationResultWindow : Window
         {
             _autoRefreshTranslatedImageAfterText = true;
             _wantTranslatedImage = true;
-            ImgTranslatingOverlay.IsVisible = true;
+            BeginVeilSweep("正在感知版面…");
         }
         SyncLanguageCombos();
 

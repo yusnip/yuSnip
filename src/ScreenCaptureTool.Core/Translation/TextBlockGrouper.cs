@@ -201,13 +201,35 @@ public static class TextBlockGrouper
                     union = RectangleF.Union(union, ordered[k].LayoutRect);
             }
 
-            string combined = CleanOcrText(JoinTexts(ordered.Select(o => o.Region.Text.Trim()), isVert));
+            var alignment = DetectAlignment(ordered, union, isVert, avgAngle);
+            var rawTexts = ordered.Select(o => o.Region.Text.Trim()).ToList();
+            bool preferSpaceSeparator = false;
+            if (!isVert && alignment == TextAlign.Center && ordered.Count >= 3)
+            {
+                var lengths = rawTexts.Select(t => t.Length).OrderBy(v => v).ToArray();
+                int maxLen = lengths[^1];
+                int medianLen = lengths[lengths.Length / 2];
+                bool hasInternalSentenceEnd = false;
+                for (int k = 0; k < rawTexts.Count - 1; k++)
+                {
+                    string rt = rawTexts[k];
+                    if (rt.Length > 0 && rt[^1] is '。' or '！' or '？' or '.' or '!' or '?')
+                    {
+                        hasInternalSentenceEnd = true;
+                        break;
+                    }
+                }
+                bool anyHasInnerSpace = rawTexts.Any(t => t.Contains(' ') || t.Contains('\u3000'));
+                if (maxLen <= 20 && !hasInternalSentenceEnd && (anyHasInnerSpace || medianLen <= 10))
+                    preferSpaceSeparator = true;
+            }
+
+            string combined = CleanOcrText(JoinTexts(rawTexts, isVert, preferSpaceSeparator));
             if (string.IsNullOrWhiteSpace(combined)) continue;
 
             var sortedH = ordered.Select(o => o.LineThickness).OrderBy(v => v).ToArray();
             float medianH = sortedH[sortedH.Length / 2];
 
-            var alignment = DetectAlignment(ordered, union, isVert, avgAngle);
             var dominantStyle = PickDominantStyle(ordered);
 
             Rectangle maskUnion = Rectangle.Empty;
@@ -319,15 +341,16 @@ public static class TextBlockGrouper
         float medBgR = outR, medBgG = outG, medBgB = outB;
         bool usedPillSafeRim = false;
 
-        // 若外缘方差过大（紧贴高对比边框/胶囊），回退到多边形 2px 内缘采样
-        if (outStd > 35f)
+        // 若外缘方差过大（紧贴高对比边框/胶囊），或字号较大的实心反色底板容器（如黑底白字框），回退到多边形 2px 内缘采样
+        if (outStd > 35f || lineThickness >= 16f)
         {
             using var ringInner = new Mat();
             Cv2.Erode(polyMask, ringInner, ringKernel);
             byte* pInner = (byte*)ringInner.DataPointer;
             int innerStep = (int)ringInner.Step();
             var (inR, inG, inB, inStd) = SampleRingMedianAndStd(pixels, width, rx0, ry0, rw, rh, pPoly, polyStep, pInner, innerStep, innerRim: true);
-            if (inStd < outStd)
+            bool isSolidInvertedContainer = RgbDist(inR, inG, inB, outR, outG, outB) >= 75f && inStd <= 42f;
+            if ((outStd > 35f && inStd < outStd) || isSolidInvertedContainer)
             {
                 medBgR = inR; medBgG = inG; medBgB = inB;
                 usedPillSafeRim = true;
@@ -1103,7 +1126,7 @@ public static class TextBlockGrouper
         return false;
     }
 
-    private static string JoinTexts(IEnumerable<string> parts, bool isVertical)
+    private static string JoinTexts(IEnumerable<string> parts, bool isVertical, bool preferSpaceSeparator = false)
     {
         string result = "";
         foreach (var raw in parts)
@@ -1118,7 +1141,8 @@ public static class TextBlockGrouper
             }
             char prev = result[^1];
             char next = p[0];
-            bool needsSpace = (IsLatinOrDigit(prev) && IsLatinOrDigit(next))
+            bool needsSpace = preferSpaceSeparator
+                           || (IsLatinOrDigit(prev) && IsLatinOrDigit(next))
                            || (IsLatinOrDigit(prev) && next is '*' or '(');
             result += needsSpace ? (" " + p) : p;
         }

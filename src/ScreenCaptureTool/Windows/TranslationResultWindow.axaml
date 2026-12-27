@@ -51,7 +51,7 @@
         <!-- 紧凑栏内小标签行（分行纯对照 / 合并纯对照） -->
         <Style Selector="Border.trSubHead">
             <Setter Property="Background" Value="Transparent" />
-            <Setter Property="BorderBrush" Value="{DynamicResource SctSoftBorderBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource SctTrTextBorderBrush}" />
             <Setter Property="BorderThickness" Value="0,0,0,1" />
             <Setter Property="Padding" Value="12,0" />
             <Setter Property="Height" Value="26" />
@@ -100,15 +100,15 @@
 
         <!-- 译文阅读卡片：圆角轻卡片容器，四周对称内缩，与「对照」通栏发丝线清单形成清晰层次 -->
         <Style Selector="Border.trReadBlock">
-            <Setter Property="Background" Value="{DynamicResource SctCardFillBrush}" />
-            <Setter Property="BorderBrush" Value="{DynamicResource SctSoftBorderBrush}" />
+            <Setter Property="Background" Value="{DynamicResource SctTrReadCardBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource SctTrTextBorderBrush}" />
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="CornerRadius" Value="{DynamicResource SctRadiusControl}" />
             <Setter Property="Padding" Value="16,12,14,12" />
             <Setter Property="HorizontalAlignment" Value="Stretch" />
         </Style>
         <Style Selector="Border.trReadBlock:pointerover, Border.trReadBlock.linked">
-            <Setter Property="Background" Value="{DynamicResource SctRowHoverBgBrush}" />
+            <Setter Property="Background" Value="{DynamicResource SctTrTextHoverBrush}" />
             <Setter Property="BorderBrush" Value="{DynamicResource SctAccentBrush}" />
         </Style>
         <Style Selector="Border.trReadBlock.selected">
@@ -119,13 +119,13 @@
         <!-- 双语对照行：通栏 1px 发丝线清单，分割线从左到右贯通不悬空 -->
         <Style Selector="Border.trCompareRow">
             <Setter Property="Background" Value="Transparent" />
-            <Setter Property="BorderBrush" Value="{DynamicResource SctSoftBorderBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource SctTrTextBorderBrush}" />
             <Setter Property="BorderThickness" Value="0,0,0,1" />
             <Setter Property="Padding" Value="18,12,18,12" />
             <Setter Property="HorizontalAlignment" Value="Stretch" />
         </Style>
         <Style Selector="Border.trCompareRow:pointerover, Border.trCompareRow.linked">
-            <Setter Property="Background" Value="{DynamicResource SctRowHoverBgBrush}" />
+            <Setter Property="Background" Value="{DynamicResource SctTrTextHoverBrush}" />
         </Style>
         <Style Selector="Border.trCompareRow.selected">
             <Setter Property="Background" Value="{DynamicResource SctWorkspaceSelectedBrush}" />
@@ -160,9 +160,31 @@
             <Setter Property="VerticalAlignment" Value="Center" />
         </Style>
 
-        <!-- 置顶按钮激活态 -->
-        <Style Selector="Button.titleBarBtn.pinned">
+        <!-- 44px 顶栏：最小化 / 最大化 / 关闭贴齐窗口顶边至底部分割线（消除 36px 固定高度在 44px 顶栏中的上下空隙） -->
+        <Style Selector="Button.titleIcon.titleBarBtn">
+            <Setter Property="Height" Value="43" />
+            <Setter Property="MinHeight" Value="43" />
+            <Setter Property="VerticalAlignment" Value="Top" />
+        </Style>
+
+        <!-- 顶栏工具图标（置顶 / 设置）：紧凑尺寸与窗口三键拉开层级，避免 44px 宽按钮造成间距过大 -->
+        <Style Selector="Button.titleIcon.trTitleAction">
+            <Setter Property="Width" Value="30" />
+            <Setter Property="Height" Value="28" />
+            <Setter Property="MinWidth" Value="30" />
+            <Setter Property="MinHeight" Value="28" />
+            <Setter Property="CornerRadius" Value="{DynamicResource SctRadiusSmall}" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Cursor" Value="Hand" />
+        </Style>
+        <Style Selector="Button.titleIcon.trTitleAction:pointerover &gt; Path">
+            <Setter Property="Stroke" Value="{DynamicResource SctTextPrimaryBrush}" />
+        </Style>
+        <Style Selector="Button.titleIcon.trTitleAction.pinned">
             <Setter Property="Background" Value="{DynamicResource SctBadgeBgBrush}" />
+        </Style>
+        <Style Selector="Button.titleIcon.trTitleAction.pinned:pointerover &gt; Path">
+            <Setter Property="Stroke" Value="{DynamicResource SctAccentBrush}" />
         </Style>
 
         <!-- 合并模式译文正文 -->
@@ -226,6 +248,36 @@
         <Style Selector="Ellipse.status.busy">
             <Setter Property="Fill" Value="{DynamicResource SctAccentBrush}" />
         </Style>
+
+        <!-- 流光潜译：画框外缘极克制品牌紫细边框过渡 -->
+        <Style Selector="Border#ImgPaperFrame">
+            <Setter Property="Transitions">
+                <Transitions>
+                    <BrushTransition Property="BorderBrush" Duration="0:0:0.28" />
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="Border#ImgPaperFrame.translating">
+            <Setter Property="BorderBrush" Value="{DynamicResource SctAccentBrush}" />
+            <Setter Property="BoxShadow" Value="0 0 14 0 #24797EFE, 0 8 24 -6 #26181C38" />
+        </Style>
+
+        <!-- 流光潜译：底部悬浮轻盈状态药丸 -->
+        <Style Selector="Border#ImgStatusPill">
+            <Setter Property="Background" Value="{DynamicResource SctMenuBackgroundBrush}" />
+            <Setter Property="Opacity" Value="0.94" />
+            <Setter Property="BorderBrush" Value="{DynamicResource SctAccentBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="16" />
+            <Setter Property="Padding" Value="12,5" />
+            <Setter Property="BoxShadow" Value="0 6 18 -4 #30181C38" />
+            <Setter Property="Transitions">
+                <Transitions>
+                    <DoubleTransition Property="Opacity" Duration="0:0:0.2" />
+                    <TransformOperationsTransition Property="RenderTransform" Duration="0:0:0.24" />
+                </Transitions>
+            </Setter>
+        </Style>
     </Window.Styles>
 
     <Grid x:Name="RootGrid" RowDefinitions="44,*,26">
@@ -264,22 +316,24 @@
                                 Content="复制译文" FontSize="12.5"
                                 ToolTip.Tip="复制全部译文（Ctrl+Shift+C）" Click="OnCopyClick" />
                     </StackPanel>
-                    <Rectangle Width="1" Height="16" VerticalAlignment="Center" Margin="0,0,4,0"
+                    <Rectangle Width="1" Height="16" VerticalAlignment="Center" Margin="0,0,6,0"
                                Fill="{DynamicResource SctBorderBrush}" />
-                    <Button x:Name="BtnPin" Classes="titleIcon titleBarBtn" ToolTip.Tip="窗口置顶"
-                            AutomationProperties.Name="窗口置顶" Click="OnPinClick">
-                        <Path x:Name="IconPin" Width="13" Height="13" Stretch="Uniform"
-                              Stroke="{DynamicResource SctTextMutedBrush}" StrokeThickness="1.8"
-                              StrokeLineCap="Round" StrokeJoin="Round" Fill="Transparent"
-                              Data="M12 17v5 M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z" />
-                    </Button>
-                    <Button x:Name="BtnSettings" Classes="titleIcon titleBarBtn" ToolTip.Tip="翻译设置"
-                            AutomationProperties.Name="翻译设置" Click="OnSettingsClick">
-                        <Path x:Name="IconSettings" Width="13.5" Height="13.5" Stretch="Uniform"
-                              Stroke="{DynamicResource SctTextMutedBrush}" StrokeThickness="1.7"
-                              StrokeLineCap="Round" StrokeJoin="Round" Fill="Transparent"
-                              Data="M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
-                    </Button>
+                    <StackPanel Orientation="Horizontal" Spacing="2" VerticalAlignment="Center" Margin="0,0,6,0">
+                        <Button x:Name="BtnPin" Classes="titleIcon trTitleAction" ToolTip.Tip="窗口置顶"
+                                AutomationProperties.Name="窗口置顶" Click="OnPinClick">
+                            <Path x:Name="IconPin" Width="14" Height="14" Stretch="Uniform"
+                                  Stroke="{DynamicResource SctTextMutedBrush}" StrokeThickness="1.25"
+                                  StrokeLineCap="Round" StrokeJoin="Round" Fill="Transparent"
+                                  Data="M12 17v5 M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z" />
+                        </Button>
+                        <Button x:Name="BtnSettings" Classes="titleIcon trTitleAction" ToolTip.Tip="翻译设置"
+                                AutomationProperties.Name="翻译设置" Click="OnSettingsClick">
+                            <Path x:Name="IconSettings" Width="14.5" Height="14.5" Stretch="Uniform"
+                                  Stroke="{DynamicResource SctTextMutedBrush}" StrokeThickness="1.2"
+                                  StrokeLineCap="Round" StrokeJoin="Round" Fill="Transparent"
+                                  Data="M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+                        </Button>
+                    </StackPanel>
                     <Button Classes="titleIcon titleBarBtn" ToolTip.Tip="最小化" AutomationProperties.Name="最小化" Click="OnMinimizeClick">
                         <Path x:Name="IconMinimize" Classes="workspaceIcon" Width="12" Height="1" Fill="{DynamicResource SctTextMutedBrush}" StrokeThickness="0" />
                     </Button>
@@ -300,20 +354,42 @@
             <!-- ── 图像区（有图时显示，灰紫衬底凸显画面边界） ── -->
             <Grid x:Name="ImgPane" Grid.Column="0" RowDefinitions="44,*,36" IsVisible="False" Background="{DynamicResource SctTrImgBackdropBrush}">
                 <Border Grid.Row="0" Classes="trPaneHead" Background="{DynamicResource SctTitleBarBrush}">
-                    <Grid ColumnDefinitions="Auto,*,Auto" VerticalAlignment="Center">
-                        <controls:ContinuousBorder Grid.Column="0" Classes="segmentedGroup" VerticalAlignment="Center">
-                            <StackPanel Orientation="Horizontal">
-                                <RadioButton x:Name="RadImgOriginal" GroupName="GrpTrImgMode" Classes="segmented trSeg"
-                                             Content="原图" IsCheckedChanged="OnImgModeChanged" />
-                                <RadioButton x:Name="RadImgTranslated" GroupName="GrpTrImgMode" Classes="segmented trSeg"
-                                             Content="翻译" IsChecked="True" IsCheckedChanged="OnImgModeChanged" />
-                            </StackPanel>
-                        </controls:ContinuousBorder>
-                        <TextBlock Grid.Column="1" x:Name="TxtImgHeaderHint" Classes="trLab" FontSize="11"
-                                   Margin="8,0,0,0" IsVisible="False" />
-                        <Button Grid.Column="2" Classes="trGhost" Content="复制图"
-                                ToolTip.Tip="复制当前预览图像到剪贴板" Click="OnCopyImageClick" />
-                    </Grid>
+                    <Panel>
+                        <Grid ColumnDefinitions="Auto,*,Auto" VerticalAlignment="Center">
+                            <controls:ContinuousBorder Grid.Column="0" Classes="segmentedGroup" VerticalAlignment="Center">
+                                <StackPanel Orientation="Horizontal">
+                                    <RadioButton x:Name="RadImgOriginal" GroupName="GrpTrImgMode" Classes="segmented trSeg"
+                                                 Content="原图" IsCheckedChanged="OnImgModeChanged" />
+                                    <RadioButton x:Name="RadImgTranslated" GroupName="GrpTrImgMode" Classes="segmented trSeg"
+                                                 Content="翻译" IsChecked="True" IsCheckedChanged="OnImgModeChanged" />
+                                </StackPanel>
+                            </controls:ContinuousBorder>
+                            <TextBlock Grid.Column="1" x:Name="TxtImgHeaderHint" Classes="trLab" FontSize="11"
+                                       Margin="8,0,0,0" IsVisible="False" />
+                            <Button Grid.Column="2" Classes="trGhost" Content="复制图"
+                                    ToolTip.Tip="复制当前预览图像到剪贴板" Click="OnCopyImageClick" />
+                        </Grid>
+                        <!-- 栏头底部 2px 极细品牌紫进度条 -->
+                        <Border x:Name="ImgHeadProgressTrack"
+                                Height="2" Margin="-12,0"
+                                VerticalAlignment="Bottom"
+                                HorizontalAlignment="Stretch"
+                                IsVisible="False"
+                                IsHitTestVisible="False">
+                            <Border x:Name="ImgHeadProgressFill"
+                                    HorizontalAlignment="Left"
+                                    Width="0"
+                                    CornerRadius="1">
+                                <Border.Background>
+                                    <LinearGradientBrush StartPoint="0%,0%" EndPoint="100%,0%">
+                                        <GradientStop Color="#75797EFE" Offset="0" />
+                                        <GradientStop Color="#FF797EFE" Offset="0.65" />
+                                        <GradientStop Color="#FFA5A9FF" Offset="1" />
+                                    </LinearGradientBrush>
+                                </Border.Background>
+                            </Border>
+                        </Border>
+                    </Panel>
                 </Border>
 
                 <Border Grid.Row="1" x:Name="ImgCanvasHost" ClipToBounds="True"
@@ -338,6 +414,16 @@
                                     <Image x:Name="ImgPreview" Stretch="Fill"
                                            RenderOptions.BitmapInterpolationMode="HighQuality"
                                            HorizontalAlignment="Stretch" VerticalAlignment="Stretch" />
+                                    <Image x:Name="ImgRevealOverlay"
+                                           IsVisible="False"
+                                           IsHitTestVisible="False"
+                                           Stretch="Fill"
+                                           RenderOptions.BitmapInterpolationMode="HighQuality"
+                                           HorizontalAlignment="Stretch" VerticalAlignment="Stretch" />
+                                    <controls:TranslationVeilOverlay x:Name="TranslationVeilOverlay"
+                                                                     IsVisible="False"
+                                                                     HorizontalAlignment="Stretch"
+                                                                     VerticalAlignment="Stretch" />
                                     <controls:OcrHighlightOverlay x:Name="HighlightOverlay"
                                                                   HorizontalAlignment="Stretch"
                                                                   VerticalAlignment="Stretch" />
@@ -345,22 +431,24 @@
                             </Border>
                         </Canvas>
 
-                        <!-- 翻译图按需生成遮罩 -->
-                        <Border x:Name="ImgTranslatingOverlay" IsVisible="False"
-                                Background="{DynamicResource SctWorkspaceScrimBrush}"
-                                HorizontalAlignment="Stretch" VerticalAlignment="Stretch">
-                            <controls:ContinuousBorder Background="{DynamicResource SctMenuBackgroundBrush}"
-                                                       BorderBrush="{DynamicResource SctMenuBorderBrush}"
-                                                       BorderThickness="1"
-                                                       CornerRadius="{DynamicResource SctRadiusControl}"
-                                                       Padding="14,10"
-                                                       HorizontalAlignment="Center" VerticalAlignment="Center">
-                                <StackPanel Spacing="8" Width="180">
-                                    <TextBlock Text="正在生成翻译图…" FontSize="12.5" FontWeight="SemiBold"
-                                               Foreground="{DynamicResource SctTextPrimaryBrush}" HorizontalAlignment="Center" />
-                                    <ProgressBar IsIndeterminate="True" Height="4" />
-                                </StackPanel>
-                            </controls:ContinuousBorder>
+                        <!-- 底部居中悬浮的轻量状态药丸（替代全屏居中灰幕） -->
+                        <Border x:Name="ImgStatusPill"
+                                VerticalAlignment="Bottom"
+                                HorizontalAlignment="Center"
+                                Margin="0,0,0,14"
+                                IsVisible="False"
+                                IsHitTestVisible="False">
+                            <StackPanel Orientation="Horizontal" Spacing="7" VerticalAlignment="Center">
+                                <Ellipse x:Name="ImgPillDot"
+                                         Width="6" Height="6"
+                                         Fill="{DynamicResource SctAccentBrush}"
+                                         VerticalAlignment="Center" />
+                                <TextBlock x:Name="TxtImgPillStatus"
+                                           Text="正在感知版面…"
+                                           FontSize="12" FontWeight="Medium"
+                                           Foreground="{DynamicResource SctTextPrimaryBrush}"
+                                           VerticalAlignment="Center" />
+                            </StackPanel>
                         </Border>
                     </Grid>
                 </Border>
@@ -436,8 +524,8 @@
             </Grid>
 
             <!-- ── 文本区：3 个清晰视角（译文 / 对照 / 编辑原文），纯文本模式自动隐藏栏头直入双栏编辑 ── -->
-            <Grid x:Name="TextPane" Grid.Column="2" RowDefinitions="Auto,*" Background="{DynamicResource SctBackgroundBrush}">
-                <Border Grid.Row="0" x:Name="TextPaneHead" Classes="trPaneHead">
+            <Grid x:Name="TextPane" Grid.Column="2" RowDefinitions="Auto,*" Background="{DynamicResource SctTrTextSurfaceBrush}">
+                <Border Grid.Row="0" x:Name="TextPaneHead" Classes="trPaneHead" Background="{DynamicResource SctTitleBarBrush}">
                     <Grid ColumnDefinitions="*,Auto" VerticalAlignment="Center">
                         <controls:ContinuousBorder Grid.Column="0" x:Name="TextViewSegGroup" Classes="segmentedGroup"
                                                    HorizontalAlignment="Left" VerticalAlignment="Center">
@@ -456,11 +544,11 @@
                     </Grid>
                 </Border>
 
-                <Grid Grid.Row="1" x:Name="TextContentHost" SizeChanged="OnTextContentHostSizeChanged">
+                <Grid Grid.Row="1" x:Name="TextContentHost" Background="{DynamicResource SctTrTextSurfaceBrush}" SizeChanged="OnTextContentHostSizeChanged">
 
                     <!-- ① 译文（默认，有图时）：圆角段落卡片容器，四周对称内缩 16px，内文限制舒适行宽(760px) -->
                     <ScrollViewer x:Name="ReadingScroll"
-                                  Background="{DynamicResource SctBackgroundBrush}"
+                                  Background="{DynamicResource SctTrTextSurfaceBrush}"
                                   HorizontalScrollBarVisibility="Disabled"
                                   VerticalScrollBarVisibility="Auto"
                                   IsVisible="False">
@@ -472,7 +560,7 @@
 
                     <!-- ② 对照：通栏发丝线分隔的序号 + 引用原文 + 译文核对清单 -->
                     <ScrollViewer x:Name="CompareScroll"
-                                  Background="{DynamicResource SctBackgroundBrush}"
+                                  Background="{DynamicResource SctTrTextSurfaceBrush}"
                                   HorizontalScrollBarVisibility="Disabled"
                                   VerticalScrollBarVisibility="Auto"
                                   IsVisible="False">
@@ -484,7 +572,7 @@
 
                     <!-- ③ 编辑原文（纯文本翻译默认直入）：整段可编辑原文 + 整段只读译文 -->
                     <Grid x:Name="EditSplitGrid" IsVisible="False" ColumnDefinitions="*,1,*" RowDefinitions="*">
-                        <Grid x:Name="EditSrcPane" Grid.Column="0" RowDefinitions="26,*" Background="{DynamicResource SctInputBgBrush}">
+                        <Grid x:Name="EditSrcPane" Grid.Column="0" RowDefinitions="26,*" Background="{DynamicResource SctTrTextSurfaceBrush}">
                             <Border Grid.Row="0" Classes="trSubHead">
                                 <TextBlock x:Name="TxtSourceLab" Classes="trLab" Text="原文（可编辑）" />
                             </Border>
@@ -502,9 +590,9 @@
                             </ScrollViewer>
                         </Grid>
 
-                        <Rectangle x:Name="EditDivider" Grid.Column="1" Fill="{DynamicResource SctSoftBorderBrush}" />
+                        <Rectangle x:Name="EditDivider" Grid.Column="1" Fill="{DynamicResource SctTrTextBorderBrush}" />
 
-                        <Grid x:Name="EditTgtPane" Grid.Column="2" RowDefinitions="26,*" Background="{DynamicResource SctBackgroundBrush}">
+                        <Grid x:Name="EditTgtPane" Grid.Column="2" RowDefinitions="26,*" Background="{DynamicResource SctTrTextSurfaceBrush}">
                             <Border Grid.Row="0" Classes="trSubHead">
                                 <TextBlock x:Name="TxtTargetLab" Classes="trLab" Text="译文" />
                             </Border>

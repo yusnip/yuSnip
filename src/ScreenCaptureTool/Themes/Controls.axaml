@@ -553,6 +553,37 @@
         <Setter Property="BorderThickness" Value="2" />
     </Style>
 
+    <!-- 荧光笔双色标两档紫框（不铺实底）：hlOn = 1px 细紫框（已开启），hlFocus = 2.5px 粗紫框＋淡紫底（双开时当前调色目标）。 -->
+    <Style Selector="Button.toolIcon.hlOn">
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="BorderBrush" Value="{DynamicResource SctAccentBrush}" />
+        <Setter Property="BorderThickness" Value="1" />
+    </Style>
+    <Style Selector="Button.toolIcon.hlOn /template/ ContentPresenter#PART_ContentPresenter, Button.toolIcon.hlOn /template/ ContentPresenter#PART_ContinuousPresenter">
+        <Setter Property="BorderBrush" Value="{DynamicResource SctAccentBrush}" />
+        <Setter Property="BorderThickness" Value="1" />
+    </Style>
+    <Style Selector="Button.toolIcon.hlFocus">
+        <Setter Property="Background" Value="{DynamicResource SctButtonPressedBrush}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource SctAccentBrush}" />
+        <Setter Property="BorderThickness" Value="2.5" />
+    </Style>
+    <Style Selector="Button.toolIcon.hlFocus /template/ ContentPresenter#PART_ContentPresenter, Button.toolIcon.hlFocus /template/ ContentPresenter#PART_ContinuousPresenter">
+        <Setter Property="Background" Value="{DynamicResource SctButtonPressedBrush}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource SctAccentBrush}" />
+        <Setter Property="BorderThickness" Value="2.5" />
+    </Style>
+    <Style Selector="Button.toolIcon.hlFocus:pointerover /template/ ContentPresenter#PART_ContentPresenter, Button.toolIcon.hlFocus:pointerover /template/ ContentPresenter#PART_ContinuousPresenter">
+        <Setter Property="Background" Value="{DynamicResource SctButtonPressedBrush}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource SctAccentBrush}" />
+        <Setter Property="BorderThickness" Value="2.5" />
+    </Style>
+    <Style Selector="Button.toolIcon.hlFocus:pressed /template/ ContentPresenter#PART_ContentPresenter, Button.toolIcon.hlFocus:pressed /template/ ContentPresenter#PART_ContinuousPresenter">
+        <Setter Property="Background" Value="{DynamicResource SctButtonPressedBrush}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource SctAccentBrush}" />
+        <Setter Property="BorderThickness" Value="2.5" />
+    </Style>
+
     <!-- 方格尺寸的品牌紫实心钮（录屏控制条的暂停／停止）：配色与 Button.tool.primary 逐值相同，
          尺寸沿用 Button.toolIcon 的 28×28。为什么不让控制条直接挂 "tool primary"：那条带 MinWidth 70
          与横向内边距，压在方格上会被撑成长条。 -->

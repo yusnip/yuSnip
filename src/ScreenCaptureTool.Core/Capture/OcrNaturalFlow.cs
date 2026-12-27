@@ -462,6 +462,41 @@ public static class OcrNaturalFlow
                 float overlapRatio = overlapX / MathF.Max(1f, minW);
                 if (overlapX <= 0f || (minW > 20f && overlapRatio < 0.22f)) continue;
 
+                // 防止同行右半栏小框越过左侧主框错误连上下方整行（如 Shingo Tsuji 连上 小林秀幸 Hideyuki Kobayashi）
+                bool hasLeftBandSibling = false;
+                for (int m = 0; m < n; m++)
+                {
+                    if (m == i || m == j) continue;
+                    float mLeft, mRight, mTop, mBot;
+                    if (useLocal)
+                    {
+                        var mL = OrientedGeometry.ProjectToLocal(boxes[m].Polygon, boxes[m].Bounds, ox, oy, avgAng);
+                        mLeft = mL.MinU; mRight = mL.MaxU; mTop = mL.MinV; mBot = mL.MaxV;
+                    }
+                    else
+                    {
+                        mLeft = boxes[m].Bounds.Left; mRight = boxes[m].Bounds.Right;
+                        mTop = boxes[m].Bounds.Top; mBot = boxes[m].Bounds.Bottom;
+                    }
+                    float iTop = useLocal
+                        ? OrientedGeometry.ProjectToLocal(boxes[i].Polygon, boxes[i].Bounds, ox, oy, avgAng).MinV
+                        : boxes[i].Bounds.Top;
+                    float iBot = useLocal
+                        ? OrientedGeometry.ProjectToLocal(boxes[i].Polygon, boxes[i].Bounds, ox, oy, avgAng).MaxV
+                        : boxes[i].Bounds.Bottom;
+                    float bandOverlap = MathF.Min(mBot, iBot) - MathF.Max(mTop, iTop);
+                    float minBandH = MathF.Min(heights[m], heights[i]);
+                    if (bandOverlap >= 0.45f * MathF.Max(1f, minBandH)
+                        && mRight <= prevLeft + pairH
+                        && MathF.Min(mRight, currRight) > MathF.Max(mLeft, currLeft)
+                        && MathF.Abs(currLeft - mLeft) < MathF.Abs(currLeft - prevLeft) - pairH * 0.5f)
+                    {
+                        hasLeftBandSibling = true;
+                        break;
+                    }
+                }
+                if (hasLeftBandSibling) continue;
+
                 // 排除中间被其他行遮挡/夹断的跨行配对
                 bool blocked = false;
                 for (int k = 0; k < n; k++)
@@ -708,6 +743,13 @@ public static class OcrNaturalFlow
 
         float pairH = (prevH + currH) * 0.5f;
         if (IsLikelyHeading(prevText, currText, prevH, currH, gapY)) return true;
+
+        // 独立姓名/短条目列表断段（如 "小林秀幸 Hideyuki Kobayashi" 与 "鈴木庸氏 Youji Suzuki"）
+        if (gapY >= pairH * 0.45f && prevText.Length <= 36 && currText.Length <= 36
+            && IsCjk(prevText[0]) && IsCjk(currText[0])
+            && HasTrailingLatinWord(prevText) && HasTrailingLatinWord(currText))
+            return true;
+
         if (IsSentenceEnd(prevText))
         {
             // 若句号后紧跟小写字母开头行，多为 OCR 将逗号误识为句号（如 "brilliance. and special"），不强行断段
@@ -717,6 +759,22 @@ public static class OcrNaturalFlow
             if (IsCjk(nextFirst) || char.IsUpper(nextFirst)) return true;
         }
         return false;
+    }
+
+    private static bool HasTrailingLatinWord(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return false;
+        int end = text.Length - 1;
+        while (end >= 0 && char.IsWhiteSpace(text[end])) end--;
+        int latinCount = 0;
+        for (int i = end; i >= 0; i--)
+        {
+            char c = text[i];
+            if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) latinCount++;
+            else if (c is '.' or '-' or '\'') continue;
+            else break;
+        }
+        return latinCount >= 2;
     }
 
     public static bool HasListMarker(string text)

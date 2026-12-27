@@ -151,7 +151,8 @@ public sealed class OcrHighlightOverlay : Control, ICustomHitTest
         _selectedIndex = -1;
         InvalidateVisual();
         // [OcrHover] 临时排查：boxes 送达快照（悬停完全无日志时区分「事件未到达」与「无识别框」）
-        ScreenCaptureTool.Core.AppLogger.Info($"[OcrHover] SetBoxes count={boxes?.Count ?? 0}");
+        if (ScreenCaptureTool.Core.AppLogger.DetailedLoggingEnabled)
+            ScreenCaptureTool.Core.AppLogger.Debug($"[OcrHover] SetBoxes count={boxes?.Count ?? 0}");
     }
 
     /// <summary>设置已改行的高亮索引集合（null = 清空；编辑橙整块点亮）。</summary>
@@ -173,9 +174,12 @@ public sealed class OcrHighlightOverlay : Control, ICustomHitTest
             if (_linkageEnabled) BoxHoverChanged?.Invoke(hit);
             InvalidateVisual();
             // [OcrHover] 临时排查：悬停命中变化（无任何日志=事件未到达本控件；hit 恒 -1=Scale/命中测试错位）
-            var pos = e.GetPosition(this);
-            ScreenCaptureTool.Core.AppLogger.Info(
-                $"[OcrHover] overlay悬停变化 hit={hit} boxes={_boxes.Count} scale={Scale:0.###} pos=({pos.X:0},{pos.Y:0}) linkage={_linkageEnabled} size=({Bounds.Width:0}x{Bounds.Height:0})");
+            if (ScreenCaptureTool.Core.AppLogger.DetailedLoggingEnabled)
+            {
+                var pos = e.GetPosition(this);
+                ScreenCaptureTool.Core.AppLogger.Debug(
+                    $"[OcrHover] overlay悬停变化 hit={hit} boxes={_boxes.Count} scale={Scale:0.###} pos=({pos.X:0},{pos.Y:0}) linkage={_linkageEnabled} size=({Bounds.Width:0}x{Bounds.Height:0})");
+            }
         }
         Cursor = hit >= 0 && _linkageEnabled ? CursorHand : Cursor.Default;
         e.Handled = false;   // 不拦截，滚动平移手势继续冒泡
