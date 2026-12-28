@@ -2840,6 +2840,16 @@ public partial class TranslationResultWindow : Window
             SetMergedSourceTextQuiet(_mergedSourceText);
             TxtTarget.Text = _mergedTargetText;
         }
+        else if (!_loading)
+        {
+            bool needsRebuild = _viewMode == TextViewMode.Reading
+                ? (_readingBlocks.Count == 0 && !string.IsNullOrWhiteSpace(_mergedSourceText))
+                  || (!string.IsNullOrWhiteSpace(_mergedTargetText) && _readingTargetBlocks.Any(b => b.Text == "…"))
+                : (_compareRows.Count == 0 && !string.IsNullOrWhiteSpace(ActiveSourceText))
+                  || (!string.IsNullOrWhiteSpace(_mergedTargetText) && _compareTargetBlocks.Any(b => b.Text == "…"));
+            if (needsRebuild)
+                RebuildViews();
+        }
 
         UpdateLinkageEnabledState();
         SyncOverlayBoxesForCurrentImageMode();
@@ -3521,6 +3531,7 @@ public partial class TranslationResultWindow : Window
                     {
                         if (ct.IsCancellationRequested || _mergedSourceEdited) return;
                         SyncViewsFromUnits();
+                        SetMergedSourceTextQuiet(_mergedSourceText);
                         RebuildViews();
                         _loading = true;
                         SkeletonPanel.IsVisible = false;
@@ -3558,9 +3569,11 @@ public partial class TranslationResultWindow : Window
                                 _units[0] = _units[0] with { Target = sseRes.TranslatedText ?? string.Empty };
                             _detectedSourceLang = sseRes.DetectedSourceLanguage ?? effSrc;
                             SyncViewsFromUnits();
+                            SetMergedSourceTextQuiet(_mergedSourceText);
+                            TxtTarget.Text = _mergedTargetText;
+                            _loading = false;
                             RebuildViews();
                             SetStatus($"翻译完成 · {sw.Elapsed.TotalSeconds:F1}s");
-                            _loading = false;
                             OnTextTranslationSucceededForImage();
                         }
                         else
@@ -3602,6 +3615,7 @@ public partial class TranslationResultWindow : Window
                             _units[k] = _units[k] with { Target = string.Empty };
                     }
                     SyncViewsFromUnits();
+                    SetMergedSourceTextQuiet(_mergedSourceText);
                     RebuildViews();
                     SetStatus($"翻译中 · {alreadyDone}/{totalUnits}");
                 });
@@ -3640,11 +3654,12 @@ public partial class TranslationResultWindow : Window
                         }
                         _detectedSourceLang = effSrc;
                         SyncViewsFromUnits();
+                        SetMergedSourceTextQuiet(_mergedSourceText);
                         TxtTarget.Text = _mergedTargetText;
                         SyncLanguageCombos();
-                        UpdateLabels();
-                        SetStatus($"翻译完成 · {sw.Elapsed.TotalSeconds:F1}s");
                         _loading = false;
+                        RebuildViews();
+                        SetStatus($"翻译完成 · {sw.Elapsed.TotalSeconds:F1}s");
                         OnTextTranslationSucceededForImage();
                     }
                     else
@@ -3760,8 +3775,7 @@ public partial class TranslationResultWindow : Window
         _mergedSourceParas = SplitParagraphs(_mergedSourceText).ToList();
         _mergedSourceEdited = true;
         _units.Clear();
-        if (!HasDistinctMergedText)
-            _lineSourceText = _mergedSourceText;
+        _lineSourceText = _mergedSourceText;
         UpdateLinkageEnabledState();
         UpdateLabels();
         UpdateVisibleTextView();

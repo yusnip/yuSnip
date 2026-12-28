@@ -136,16 +136,26 @@ public class ContinuousBorder : Decorator
     protected override Size ArrangeOverride(Size finalSize)
     {
         Child?.Arrange(new Rect(finalSize).Deflate(Padding + BorderThickness));
-        // 只裁剪内容，保留容器外侧的柔和投影；内容坐标与轮廓坐标显式换算。
+        // 只裁剪内容，保留容器外侧的柔和投影；裁剪轮廓收缩到描边内缘，避免子元素底色在圆角处盖住 1px 描边。
         if (Child is { } child)
         {
-            var rect = new Rect(-child.Bounds.X, -child.Bounds.Y, finalSize.Width, finalSize.Height);
+            var inner = new Rect(finalSize).Deflate(BorderThickness);
+            var innerRadius = new CornerRadius(
+                Math.Max(0, CornerRadius.TopLeft - Math.Max(BorderThickness.Left, BorderThickness.Top)),
+                Math.Max(0, CornerRadius.TopRight - Math.Max(BorderThickness.Right, BorderThickness.Top)),
+                Math.Max(0, CornerRadius.BottomRight - Math.Max(BorderThickness.Right, BorderThickness.Bottom)),
+                Math.Max(0, CornerRadius.BottomLeft - Math.Max(BorderThickness.Left, BorderThickness.Bottom)));
+            var rect = new Rect(
+                inner.X - child.Bounds.X,
+                inner.Y - child.Bounds.Y,
+                Math.Max(0, inner.Width),
+                Math.Max(0, inner.Height));
             // 相同几何沿用同一个平台路径；重建并赋值 Clip 会使内容与 GPU 裁剪缓存一起失效。
-            if (_contentClip == null || _contentClipRect != rect || _contentClipRadius != CornerRadius)
+            if (_contentClip == null || _contentClipRect != rect || _contentClipRadius != innerRadius)
             {
                 _contentClipRect = rect;
-                _contentClipRadius = CornerRadius;
-                _contentClip = ContinuousCorners.Create(rect, CornerRadius);
+                _contentClipRadius = innerRadius;
+                _contentClip = ContinuousCorners.Create(rect, innerRadius);
             }
             if (!ReferenceEquals(child.Clip, _contentClip)) child.Clip = _contentClip;
         }
