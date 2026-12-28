@@ -149,87 +149,110 @@ public partial class App : Application
     /// <summary>是否已挂过托盘图标修正钩子（全局一次即可，浮层复用同一份样式作用域）。</summary>
     private bool _trayIconFixerHooked;
 
+    private static bool IsTrayPopupWindow(Window? window)
+        => window?.Name?.StartsWith("AvaloniaTrayPopupRoot_", StringComparison.Ordinal) == true;
+
+    private static void EnsureWorkspaceTrayStyle(Window? trayRoot)
+    {
+        if (!IsTrayPopupWindow(trayRoot)) return;
+        if (!trayRoot!.Styles.OfType<Themes.WorkspaceTray>().Any())
+            trayRoot.Styles.Add(new Themes.WorkspaceTray());
+    }
+
+    private void ApplyTrayMenuItem(MenuItem item)
+    {
+        // P9：只在框架实际托盘 HWND 的作用域启用，不能以 Header 相同波及其他菜单。
+        if (item.GetVisualRoot() is not Window trayRoot || !IsTrayPopupWindow(trayRoot)) return;
+        EnsureWorkspaceTrayStyle(trayRoot);
+
+        string header = item.Header?.ToString() ?? "";
+        string? geo = TrayGeometryFor(header);
+        if (geo == null) return;   // 不是托盘条目：原样不动（切勿清空别人的图标）
+
+        // 取色：默认弱灰，「退出」危险红，「显示贴图」/「管理员模式」开启态品牌紫（同一开关态表达）
+        string colorKey = header.StartsWith("退出") ? "SctDangerBrush"
+            : (header.StartsWith("显示贴图") && !_stickersHidden) ? "SctAccentBrush"
+            : (header.StartsWith("管理员模式") && TrayAdminModeOn()) ? "SctAccentBrush"
+            : "SctMenuIconBrush";
+        var brush = item.TryFindResource(colorKey, item.ActualThemeVariant, out var scopedBrush)
+            && scopedBrush is Avalonia.Media.IBrush resolved ? resolved : TrayBrush(colorKey);
+
+        // 悬停提示：为管理员模式条目配置明确的当前权限状态与操作反馈
+        if (header.StartsWith("管理员模式"))
+        {
+            bool isAdmin = TrayAdminModeOn();
+            ToolTip.SetTip(item, isAdmin
+                ? "当前为管理员模式（已开启，点击可降权为普通权限并重启软件）"
+                : "当前为普通模式（未开启管理员模式，点击可提权并重启软件）");
+        }
+
+        var parsedGeo = OcrIconGeometry.GetOrParseGeometry(geo);
+
+        // 若已换过 Path 矢量图标，直接按引用比对后刷新几何与颜色（支持容器复用、状态切换与明暗主题重绘）
+        if (item.Icon is Avalonia.Controls.Shapes.Path existingPath)
+        {
+            if (!ReferenceEquals(existingPath.Data, parsedGeo))
+                existingPath.Data = parsedGeo;
+            if (!ReferenceEquals(existingPath.Fill, brush))
+                existingPath.Fill = brush;
+            return;
+        }
+
+        var path = OcrIconGeometry.CreateIcon(geo, "menuIcon");
+
+        // 规格与 Themes/Controls.axaml 的 `MenuItem Path.menuIcon` 逐条一致，
+        // 但必须在此直接赋值（原因见方法注释：样式够不到 Icon 属性内的元素）
+        path.Width = 16;
+        path.Height = 16;
+        path.Stretch = Avalonia.Media.Stretch.Uniform;
+        path.VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center;
+        path.Fill = brush;
+
+        item.Icon = path;
+    }
+
     /// <summary>
-    /// 给全局 <c>MenuItem</c> 挂一次性钩子：任何 <c>MenuItem</c> 加载时，
-    /// 若它的 <c>Icon</c> 是框架塞的 <c>Image</c>（即来自托盘 <c>NativeMenuItem</c>），
-    /// 就按 Header 换成等效的矢量 <c>Path</c>。贴图等自绘菜单的 Icon 本来就是 <c>Path</c>，不受影响。
+    /// 给全局 <c>Window</c>/<c>MenuItem</c> 挂一次性同步预渲染钩子：
+    /// 历史上仅挂 <c>LoadedEvent</c>，而 Avalonia 的 <c>Loaded</c> 跑在首帧
+    /// <c>ApplyTemplate → Measure → Arrange → Render</c> <b>之后</b>，导致托盘右键首帧先出纯文字、
+    /// 下一帧再塞入 <c>Icon</c> 与 <c>WorkspaceTray</c> 样式引发跳动（Issue #137）。
+    ///
+    /// 现在改在首帧渲染前同步完成：
+    /// 1) <c>Window.NameProperty.Changed</c> / <c>Window.TemplateAppliedEvent</c>：
+    ///    在托盘弹窗首次 Measure 前即挂好 <see cref="Themes.WorkspaceTray"/>；
+    /// 2) <c>MenuItem.TemplateAppliedEvent</c>：在首次 ApplyTemplate 内同步注入图标；
+    /// 3) <c>MenuItem.HeaderProperty.Changed</c>：覆盖 Header 晚绑定或动态更新；
+    /// 4) <c>MenuItem.LoadedEvent</c>：幂等兜底，确保状态或主题切换后刷新。
     ///
     /// ⚠ **尺寸与颜色必须在这里直接赋值，不能只挂 <c>menuIcon</c> class 指望样式。**
-    /// `MenuItem Path.menuIcon` 那条样式要求 <c>Path</c> 是 <c>MenuItem</c> 的**后代**，
-    /// 而放进 <c>Icon</c> 属性的元素由模板 <c>PART_IconPresenter</c> 承载、不在其逻辑/视觉子树上，
-    /// 选择器匹配不到（同一处坑已实测四种写法全落空）。少了赋值就是
-    /// <c>Width/Height=NaN</c> + <c>Fill=null</c> → **图标变空白**（用户实测反馈）。
-    /// class 仍然保留，纯粹为了让 Live Visual Tree 里可辨识，不承担任何视觉职责。
+    /// 放进 <c>Icon</c> 属性的元素由模板 <c>PART_IconPresenter</c> 承载、不在逻辑/视觉子树上，
+    /// 选择器匹配不到；少了赋值就是 <c>Width/Height=NaN</c> + <c>Fill=null</c> → 图标空白。
     /// </summary>
     private void HookTrayMenuIconFixer()
     {
         if (_trayIconFixerHooked) return;
         _trayIconFixerHooked = true;
 
-        Avalonia.Controls.Control.LoadedEvent.AddClassHandler<MenuItem>((item, _) =>
+        void RunSafe(Action action)
         {
-            try
-            {
-                // ⚠ 判定**只按 Header 匹配**，不要加任何前置条件筛"这是不是托盘条目"。
-                // 两种试过且都失败的写法（各让全部图标消失一次）：
-                //   ① `if (item.Icon is not Image) return`
-                //      —— NativeMenuItem.Icon 现已不赋值（位图那套 Rasterize 已删），
-                //         框架不会生成那个 Image，容器 Icon 恒为 null，此判断永远 return；
-                //   ② `if (item.DataContext is not NativeMenuItem) return`
-                //      —— 实测容器的 DataContext 也是 null，同样永远 return。
-                // 靠 Header 匹配天然只命中托盘那九项；其他窗口的菜单文案不在表内，返回 null 即跳过，
-                // 且它们的 Icon 早已是 XAML 里声明好的 Path，下面的"已是 Path 就跳过"也会拦住。
-                // P9：只在框架实际托盘 HWND 的作用域启用，不能以 Header 相同波及其他菜单。
-                if (item.GetVisualRoot() is Window trayRoot
-                    && trayRoot.Name?.StartsWith("AvaloniaTrayPopupRoot_", StringComparison.Ordinal) == true
-                    && !trayRoot.Styles.OfType<Themes.WorkspaceTray>().Any())
-                    trayRoot.Styles.Add(new Themes.WorkspaceTray());
-                string header = item.Header?.ToString() ?? "";
-                string? geo = TrayGeometryFor(header);
-                if (geo == null) return;   // 不是托盘那九项：原样不动（切勿清空别人的图标）
+            try { action(); }
+            catch (Exception ex) { AppLogger.Warn("TrayMenuIconFixer: " + ex.Message); }
+        }
 
-                // 取色：默认弱灰，「退出」危险红，「显示贴图」/「管理员模式」开启态品牌紫（同一开关态表达）
-                string colorKey = header.StartsWith("退出") ? "SctDangerBrush"
-                    : (header.StartsWith("显示贴图") && !_stickersHidden) ? "SctAccentBrush"
-                    : (header.StartsWith("管理员模式") && TrayAdminModeOn()) ? "SctAccentBrush"
-                    : "SctMenuIconBrush";
-                var brush = item.TryFindResource(colorKey, item.ActualThemeVariant, out var scopedBrush)
-                    && scopedBrush is Avalonia.Media.IBrush resolved ? resolved : TrayBrush(colorKey);
+        Avalonia.StyledElement.NameProperty.Changed.AddClassHandler<Window>((win, _) =>
+            RunSafe(() => EnsureWorkspaceTrayStyle(win)));
 
-                // 悬停提示：为管理员模式条目配置明确的当前权限状态与操作反馈
-                if (header.StartsWith("管理员模式"))
-                {
-                    bool isAdmin = TrayAdminModeOn();
-                    ToolTip.SetTip(item, isAdmin
-                        ? "当前为管理员模式（已开启，点击可降权为普通权限并重启软件）"
-                        : "当前为普通模式（未开启管理员模式，点击可提权并重启软件）");
-                }
+        Avalonia.Controls.Primitives.TemplatedControl.TemplateAppliedEvent.AddClassHandler<Window>((win, _) =>
+            RunSafe(() => EnsureWorkspaceTrayStyle(win)), handledEventsToo: true);
 
-                // 若已换过 Path 矢量图标，直接刷新几何与颜色（支持容器复用、状态切换与明暗主题重绘）
-                if (item.Icon is Avalonia.Controls.Shapes.Path existingPath)
-                {
-                    existingPath.Data = Avalonia.Media.StreamGeometry.Parse(geo);
-                    existingPath.Fill = brush;
-                    return;
-                }
+        Avalonia.Controls.Primitives.TemplatedControl.TemplateAppliedEvent.AddClassHandler<MenuItem>((item, _) =>
+            RunSafe(() => ApplyTrayMenuItem(item)), handledEventsToo: true);
 
-                var path = OcrIconGeometry.CreateIcon(geo, "menuIcon");
+        Avalonia.Controls.Primitives.HeaderedSelectingItemsControl.HeaderProperty.Changed.AddClassHandler<MenuItem>((item, _) =>
+            RunSafe(() => ApplyTrayMenuItem(item)));
 
-                // 规格与 Themes/Controls.axaml 的 `MenuItem Path.menuIcon` 逐条一致，
-                // 但必须在此直接赋值（原因见方法注释：样式够不到 Icon 属性内的元素）
-                path.Width = 16;
-                path.Height = 16;
-                path.Stretch = Avalonia.Media.Stretch.Uniform;
-                path.VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center;
-                path.Fill = brush;
-
-                item.Icon = path;
-            }
-            catch (Exception ex)
-            {
-                AppLogger.Warn("TrayMenuIconFixer: " + ex.Message);
-            }
-        }, handledEventsToo: true);
+        Avalonia.Controls.Control.LoadedEvent.AddClassHandler<MenuItem>((item, _) =>
+            RunSafe(() => ApplyTrayMenuItem(item)), handledEventsToo: true);
     }
 
     /// <summary>按当前主题解析颜色 Token 为画刷（无参 FindResource 不感知明暗，深色下会错取浅色值）。</summary>

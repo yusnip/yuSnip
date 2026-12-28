@@ -473,13 +473,20 @@ public static class OcrIconGeometry
     // 正解是 MenuItem.Icon 的类型为 object?，直接放 CreateIcon(...) 造的 Path 即可，
     // 与贴图右键菜单同一套实现，见 App.axaml.cs 的 HookTrayMenuIconFixer()。
 
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, StreamGeometry> GeometryCache =
+        new(System.StringComparer.Ordinal);
+
+    /// <summary>获取并缓存解析后的矢量几何，避免每次弹出菜单重复解析 SVG 路径。</summary>
+    public static StreamGeometry GetOrParseGeometry(string geometry)
+        => GeometryCache.GetOrAdd(geometry, static g => StreamGeometry.Parse(g));
+
     /// <summary>按几何字符串创建单色图标（颜色由样式类承担）。</summary>
     public static Avalonia.Controls.Shapes.Path CreateIcon(string geometry, string styleClass = "sctIcon")
     {
         return new Avalonia.Controls.Shapes.Path
         {
             Classes = { styleClass },
-            Data = StreamGeometry.Parse(geometry)
+            Data = GetOrParseGeometry(geometry)
         };
     }
 }
