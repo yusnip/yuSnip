@@ -9,6 +9,7 @@ using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using ScreenCaptureTool.Platform;
+using SkiaSharp;
 
 namespace ScreenCaptureTool.Core
 {
@@ -194,33 +195,156 @@ namespace ScreenCaptureTool.Core
             }
         }
 
+        private static readonly string[] EncodedImageFormats =
+        {
+            "PNG", "image/png", "image/webp", "image/jpeg", "JFIF", "GIF", "image/gif", "image/bmp",
+        };
+
+        /// <summary>无锁探测剪贴板是否含有常见图片或文件列表格式。</summary>
+        public static bool HasImageContent() => Win32Clipboard.HasLikelyImageFormat();
+
+        /// <summary>
+        /// 单次打开剪贴板读取贴图内容（文件列表 &gt; 编码图片格式 &gt; DIBV5 &gt; DIB &gt; HTML 图片 &gt; 文本）。
+        /// </summary>
+        public static bool TryReadPinContent(out Bitmap image, out string text, out string formatsSummary)
+        {
+            image = null;
+            text = null;
+            formatsSummary = null;
+
+            using (PerformanceTimer.Measure("ClipboardService.TryReadPinContent"))
+            {
+                var snap = Win32Clipboard.TryReadPinSnapshot();
+                if (snap == null)
+                {
+                    formatsSummary = "OpenClipboard 失败";
+                    return false;
+                }
+
+                // 1. 图片文件优先（资源管理器复制图片文件时附带的小 CF_DIB 不能遮蔽原图）
+                if (snap.FileDropList != null)
+                {
+                    foreach (var file in snap.FileDropList)
+                    {
+                        var loaded = TryLoadImageFile(file);
+                        if (loaded != null)
+                        {
+                            image = loaded;
+                            return true;
+                        }
+                    }
+                }
+
+                // 2. 编码图片格式（PNG / image/png / image/webp / image/jpeg / JFIF / GIF 等）
+                if (snap.EncodedImageBytes != null)
+                {
+                    var decoded = TryDecodeEncodedImage(snap.EncodedImageBytes);
+                    if (decoded != null)
+                    {
+                        image = decoded;
+                        return true;
+                    }
+                    AppLogger.Warn("ClipboardService.TryReadPinContent: 编码图片解码失败 format=" + (snap.EncodedImageFormat ?? "?"));
+                }
+
+                // 3. CF_DIBV5（32bpp 带 Alpha 快路径；其余布局回落 DibToBitmap）
+                if (snap.DibV5Bytes != null)
+                {
+                    var v5Bmp = TryDecodeDibV5(snap.DibV5Bytes);
+                    if (v5Bmp != null)
+                    {
+                        image = v5Bmp;
+                        return true;
+                    }
+                }
+
+                // 4. CF_DIB（含 BI_BITFIELDS 12 字节掩码偏移修正）
+                if (snap.DibBytes != null)
+                {
+                    try
+                    {
+                        var dibBmp = TryDecodeDib(snap.DibBytes);
+                        if (dibBmp != null)
+                        {
+                            image = dibBmp;
+                            return true;
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        AppLogger.Warn("ClipboardService.TryReadPinContent: DIB → Bitmap 失败：" + ex.Message);
+                    }
+                }
+
+                // 若前面有编码格式解码失败导致未继续读 DIB/DIBV5，此处补一次兜底
+                if (snap.EncodedImageBytes != null)
+                {
+                    byte[] v5 = Win32Clipboard.TryGetDibV5();
+                    if (v5 != null && v5.Length >= 4)
+                    {
+                        var v5Bmp = TryDecodeDibV5(v5);
+                        if (v5Bmp != null) { image = v5Bmp; return true; }
+                    }
+                    byte[] dib = Win32Clipboard.TryGetDib();
+                    if (dib != null && dib.Length >= 4)
+                    {
+                        var dibBmp = TryDecodeDib(dib);
+                        if (dibBmp != null) { image = dibBmp; return true; }
+                    }
+                }
+
+                // 5. HTML Format 内嵌本地图片或 base64 data URI（不发起网络请求）
+                if (!string.IsNullOrEmpty(snap.Html))
+                {
+                    var htmlBmp = TryExtractImageFromHtml(snap.Html);
+                    if (htmlBmp != null)
+                    {
+                        image = htmlBmp;
+                        return true;
+                    }
+                }
+
+                // 6. 纯文本
+                if (!string.IsNullOrEmpty(snap.Text))
+                {
+                    text = snap.Text;
+                    return true;
+                }
+
+                formatsSummary = snap.AvailableFormatsSummary ?? Win32Clipboard.DescribeAvailableFormats();
+                return false;
+            }
+        }
+
         /// <summary>
         /// 尝试从剪贴板读取图片并构造 <see cref="Bitmap"/>。
-        /// 采取三级读取策略以保真透明 Alpha 通道：
-        /// 1. 注册格式 "PNG"：天然保真透明度；
-        /// 2. CF_DIBV5：声明了 BI_BITFIELDS + Alpha 掩码时以 32bppArgb 直解；
-        /// 3. CF_DIB：兜底老格式（兼容他源复制）。
+        /// 优先级：编码图片格式（PNG/WebP/JPEG/GIF 等） &gt; CF_DIBV5 &gt; CF_DIB &gt; HTML 本地/base64 图片。
         /// </summary>
         public static Bitmap TryGetImage()
         {
             using (PerformanceTimer.Measure("ClipboardService.TryGetImage"))
             {
-                // 1. 注册格式 "PNG"（最高优先级，天然保留 Alpha 通道）
-                try
+                // 1. 注册编码图片格式（最高优先级，天然保留 Alpha 与现代格式）
+                for (int i = 0; i < EncodedImageFormats.Length; i++)
                 {
-                    byte[] pngBytes = Win32Clipboard.TryGetRegisteredFormatBytes("PNG");
-                    if (pngBytes != null && pngBytes.Length > 0)
+                    try
                     {
-                        var pngBmp = TryDecodePng(pngBytes);
-                        if (pngBmp != null) return pngBmp;
+                        string fmtName = EncodedImageFormats[i];
+                        byte[] bytes = Win32Clipboard.TryGetRegisteredFormatBytes(fmtName);
+                        if (bytes != null && bytes.Length > 0)
+                        {
+                            var bmp = TryDecodeEncodedImage(bytes);
+                            if (bmp != null) return bmp;
+                            AppLogger.Warn($"ClipboardService.TryGetImage: 格式 {fmtName} 解码失败");
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        AppLogger.Warn("ClipboardService.TryGetImage: 编码格式解码异常：" + ex.Message);
                     }
                 }
-                catch (Exception ex)
-                {
-                    AppLogger.Warn("ClipboardService.TryGetImage: PNG 解码异常：" + ex.Message);
-                }
 
-                // 2. CF_DIBV5（仅认 32bpp + BI_BITFIELDS + 0xFF000000 掩码）
+                // 2. CF_DIBV5（32bpp BI_BITFIELDS 快路径，其他布局回落 DibToBitmap）
                 try
                 {
                     byte[] dibV5 = Win32Clipboard.TryGetDibV5();
@@ -235,86 +359,168 @@ namespace ScreenCaptureTool.Core
                     AppLogger.Warn("ClipboardService.TryGetImage: DIBV5 解码异常：" + ex.Message);
                 }
 
-                // 3. CF_DIB 兜底（普通图片无 PNG/DIBV5 时的历史口径）
+                // 3. CF_DIB 兜底（含 BI_BITFIELDS 12 字节掩码偏移修正）
                 byte[] dib = Win32Clipboard.TryGetDib();
-                if (dib == null || dib.Length < 4) return null;
+                if (dib != null && dib.Length >= 4)
+                {
+                    try
+                    {
+                        var dibBmp = TryDecodeDib(dib);
+                        if (dibBmp != null) return dibBmp;
+                    }
+                    catch (Exception ex)
+                    {
+                        AppLogger.Warn("ClipboardService.TryGetImage: DIB → Bitmap 失败：" + ex.Message);
+                    }
+                }
 
+                // 4. HTML Format 内嵌图片兜底（仅本地 file:// 与 base64 data:image）
                 try
                 {
-                    return DibToBitmap(dib);
+                    string html = Win32Clipboard.TryGetHtml();
+                    if (!string.IsNullOrEmpty(html))
+                    {
+                        var htmlBmp = TryExtractImageFromHtml(html);
+                        if (htmlBmp != null) return htmlBmp;
+                    }
                 }
                 catch (Exception ex)
                 {
-                    AppLogger.Warn("ClipboardService.TryGetImage: DIB → Bitmap 失败：" + ex.Message);
-                    return null;
+                    AppLogger.Warn("ClipboardService.TryGetImage: HTML 图片提取异常：" + ex.Message);
                 }
-            }
-        }
 
-        private static Bitmap TryDecodePng(byte[] png)
-        {
-            if (png == null || png.Length < 8) return null;
-            try
-            {
-                using (var ms = new MemoryStream(png))
-                using (var decoded = new Bitmap(ms))
-                {
-                    var owned = new Bitmap(decoded.Width, decoded.Height, PixelFormat.Format32bppArgb);
-                    using (var g = Graphics.FromImage(owned))
-                    {
-                        g.DrawImage(decoded, 0, 0, owned.Width, owned.Height);
-                    }
-                    return owned;
-                }
-            }
-            catch (Exception ex)
-            {
-                AppLogger.Warn("ClipboardService.TryDecodePng 失败：" + ex.Message);
                 return null;
             }
         }
 
-        private static Bitmap TryDecodeDibV5(byte[] dibV5)
+        /// <summary>使用 SkiaSharp 解码图片字节（覆盖 WebP、CMYK JPG、现代 PNG/ICO 等 GDI+ 不支持的格式）。</summary>
+        public static unsafe Bitmap TryDecodeWithSkia(byte[] bytes)
         {
-            if (dibV5 == null || dibV5.Length < BitmapV5HeaderSize) return null;
+            if (bytes == null || bytes.Length < 4) return null;
             try
             {
-                uint headerSize = BitConverter.ToUInt32(dibV5, 0);
-                if (headerSize < BitmapV5HeaderSize) return null;
+                using var data = SKData.CreateCopy(bytes);
+                if (data == null) return null;
+                using var codec = SKCodec.Create(data);
+                if (codec == null) return null;
 
-                int w = BitConverter.ToInt32(dibV5, 4);
-                int h = BitConverter.ToInt32(dibV5, 8);
-                ushort bitCount = BitConverter.ToUInt16(dibV5, 14);
-                uint compression = BitConverter.ToUInt32(dibV5, 16);
-                uint alphaMask = BitConverter.ToUInt32(dibV5, 52);
-
-                if (bitCount != 32 || compression != BiBitfields || alphaMask != 0xFF000000)
+                var info = codec.Info;
+                if (info.Width <= 0 || info.Height <= 0 || (long)info.Width * info.Height > 100_000_000L)
                     return null;
 
-                bool bottomUp = h > 0;
-                int absH = Math.Abs(h);
-                if (w <= 0 || absH <= 0) return null;
+                var decodeInfo = new SKImageInfo(info.Width, info.Height, SKColorType.Bgra8888, SKAlphaType.Unpremul);
+                using var skBmp = new SKBitmap(decodeInfo);
+                var result = codec.GetPixels(decodeInfo, skBmp.GetPixels());
+                if (result != SKCodecResult.Success && result != SKCodecResult.IncompleteInput)
+                    return null;
 
-                int rowBytes = w * 4;
-                int pixelOffset = (int)headerSize;
-                if (dibV5.Length < pixelOffset + rowBytes * absH) return null;
-
-                var bmp = new Bitmap(w, absH, PixelFormat.Format32bppArgb);
-                BitmapData data = bmp.LockBits(new Rectangle(0, 0, w, absH), ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
+                var owned = new Bitmap(info.Width, info.Height, PixelFormat.Format32bppArgb);
+                var dst = owned.LockBits(new Rectangle(0, 0, info.Width, info.Height), ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
                 try
                 {
-                    for (int y = 0; y < absH; y++)
+                    byte* srcBase = (byte*)skBmp.GetPixels();
+                    byte* dstBase = (byte*)dst.Scan0;
+                    int rowBytes = Math.Min(skBmp.RowBytes, dst.Stride);
+                    for (int y = 0; y < info.Height; y++)
                     {
-                        int targetY = bottomUp ? (absH - 1 - y) : y;
-                        IntPtr destRow = data.Scan0 + targetY * data.Stride;
-                        Marshal.Copy(dibV5, pixelOffset + y * rowBytes, destRow, rowBytes);
+                        Buffer.MemoryCopy(
+                            srcBase + (long)y * skBmp.RowBytes,
+                            dstBase + (long)y * dst.Stride,
+                            dst.Stride,
+                            rowBytes);
                     }
                 }
                 finally
                 {
-                    bmp.UnlockBits(data);
+                    owned.UnlockBits(dst);
                 }
-                return bmp;
+                return owned;
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Warn("ClipboardService.TryDecodeWithSkia 失败：" + ex.Message);
+                return null;
+            }
+        }
+
+        /// <summary>解码编码图片字节：优先 GDI+（无损搬运像素），失败自动回退 SkiaSharp。</summary>
+        public static Bitmap TryDecodeEncodedImage(byte[] bytes)
+        {
+            if (bytes == null || bytes.Length < 4) return null;
+            try
+            {
+                using var ms = new MemoryStream(bytes);
+                using var decoded = new Bitmap(ms);
+                return DetachPixels(decoded);
+            }
+            catch
+            {
+                return TryDecodeWithSkia(bytes);
+            }
+        }
+
+        /// <summary>解码 CF_DIB / CF_DIBV5 字节（供剪贴板读取与单元测试共用）。</summary>
+        public static Bitmap TryDecodeDib(byte[] dib)
+        {
+            if (dib == null || dib.Length < 4) return null;
+            try
+            {
+                return DibToBitmap(dib);
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Warn("ClipboardService.TryDecodeDib 失败：" + ex.Message);
+                return null;
+            }
+        }
+
+        /// <summary>解码 CF_DIBV5：32bpp BI_BITFIELDS 带 Alpha 掩码走快路径，其余布局回落 DibToBitmap。</summary>
+        public static Bitmap TryDecodeDibV5(byte[] dibV5)
+        {
+            if (dibV5 == null || dibV5.Length < 40) return null;
+            try
+            {
+                uint headerSize = BitConverter.ToUInt32(dibV5, 0);
+                if (headerSize >= BitmapV5HeaderSize && dibV5.Length >= BitmapV5HeaderSize)
+                {
+                    int w = BitConverter.ToInt32(dibV5, 4);
+                    int h = BitConverter.ToInt32(dibV5, 8);
+                    ushort bitCount = BitConverter.ToUInt16(dibV5, 14);
+                    uint compression = BitConverter.ToUInt32(dibV5, 16);
+                    uint alphaMask = BitConverter.ToUInt32(dibV5, 52);
+
+                    if (bitCount == 32 && compression == BiBitfields && alphaMask == 0xFF000000)
+                    {
+                        bool bottomUp = h > 0;
+                        int absH = Math.Abs(h);
+                        if (w > 0 && absH > 0)
+                        {
+                            int rowBytes = w * 4;
+                            int pixelOffset = (int)headerSize;
+                            if (dibV5.Length >= pixelOffset + (long)rowBytes * absH)
+                            {
+                                var bmp = new Bitmap(w, absH, PixelFormat.Format32bppArgb);
+                                BitmapData data = bmp.LockBits(new Rectangle(0, 0, w, absH), ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
+                                try
+                                {
+                                    for (int y = 0; y < absH; y++)
+                                    {
+                                        int targetY = bottomUp ? (absH - 1 - y) : y;
+                                        IntPtr destRow = data.Scan0 + targetY * data.Stride;
+                                        Marshal.Copy(dibV5, pixelOffset + y * rowBytes, destRow, rowBytes);
+                                    }
+                                }
+                                finally
+                                {
+                                    bmp.UnlockBits(data);
+                                }
+                                return bmp;
+                            }
+                        }
+                    }
+                }
+
+                return TryDecodeDib(dibV5);
             }
             catch (Exception ex)
             {
@@ -323,7 +529,157 @@ namespace ScreenCaptureTool.Core
             }
         }
 
-        private static readonly string[] ImageFileExtensions = { ".png", ".jpg", ".jpeg", ".bmp", ".gif", ".ico", ".tif", ".tiff", ".webp" };
+        /// <summary>从 HTML Format 中提取首个本地 file:// 或 base64 data:image 图片（绝不发起网络请求）。</summary>
+        public static Bitmap TryExtractImageFromHtml(string html)
+        {
+            if (string.IsNullOrEmpty(html)) return null;
+            int searchPos = 0;
+            while (searchPos < html.Length)
+            {
+                int imgIdx = html.IndexOf("<img", searchPos, StringComparison.OrdinalIgnoreCase);
+                if (imgIdx < 0) break;
+                int tagEnd = html.IndexOf('>', imgIdx + 4);
+                if (tagEnd < 0) break;
+                searchPos = tagEnd + 1;
+
+                string tag = html.Substring(imgIdx, tagEnd - imgIdx + 1);
+                string src = ExtractSrcAttribute(tag);
+                if (string.IsNullOrWhiteSpace(src)) continue;
+                src = src.Trim();
+
+                if (src.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
+                    || src.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                if (src.StartsWith("data:image/", StringComparison.OrdinalIgnoreCase))
+                {
+                    int b64Idx = src.IndexOf(";base64,", StringComparison.OrdinalIgnoreCase);
+                    if (b64Idx < 0) continue;
+                    string b64 = src.Substring(b64Idx + 8);
+                    // 粗略长度限制（<= 32MB 原始图片）
+                    if (b64.Length == 0 || b64.Length > 45_000_000) continue;
+                    try
+                    {
+                        byte[] raw = Convert.FromBase64String(b64);
+                        var decoded = TryDecodeEncodedImage(raw);
+                        if (decoded != null) return decoded;
+                    }
+                    catch { }
+                    continue;
+                }
+
+                string localPath = null;
+                if (src.StartsWith("file://", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (Uri.TryCreate(src, UriKind.Absolute, out var uri) && uri.IsFile)
+                        localPath = uri.LocalPath;
+                    else
+                    {
+                        string stripped = src.Substring(7).TrimStart('/');
+                        try { localPath = Uri.UnescapeDataString(stripped).Replace('/', Path.DirectorySeparatorChar); }
+                        catch { localPath = stripped.Replace('/', Path.DirectorySeparatorChar); }
+                    }
+                }
+                else if (src.Length >= 3 && char.IsLetter(src[0]) && src[1] == ':' && (src[2] == '\\' || src[2] == '/'))
+                {
+                    localPath = src.Replace('/', Path.DirectorySeparatorChar);
+                }
+
+                if (!string.IsNullOrEmpty(localPath))
+                {
+                    var loaded = TryLoadImageFile(localPath);
+                    if (loaded != null) return loaded;
+                }
+            }
+            return null;
+        }
+
+        private static string ExtractSrcAttribute(string imgTag)
+        {
+            int pos = 0;
+            while (pos < imgTag.Length)
+            {
+                int idx = imgTag.IndexOf("src", pos, StringComparison.OrdinalIgnoreCase);
+                if (idx < 0) return null;
+                pos = idx + 3;
+                if (idx > 0 && (char.IsLetterOrDigit(imgTag[idx - 1]) || imgTag[idx - 1] == '-' || imgTag[idx - 1] == '_'))
+                    continue;
+                int cur = pos;
+                while (cur < imgTag.Length && char.IsWhiteSpace(imgTag[cur])) cur++;
+                if (cur >= imgTag.Length || imgTag[cur] != '=') continue;
+                cur++;
+                while (cur < imgTag.Length && char.IsWhiteSpace(imgTag[cur])) cur++;
+                if (cur >= imgTag.Length) return null;
+
+                char quote = imgTag[cur];
+                if (quote == '"' || quote == '\'')
+                {
+                    int end = imgTag.IndexOf(quote, cur + 1);
+                    if (end < 0) return null;
+                    return imgTag.Substring(cur + 1, end - cur - 1);
+                }
+                else
+                {
+                    int end = cur;
+                    while (end < imgTag.Length && !char.IsWhiteSpace(imgTag[end]) && imgTag[end] != '>' && imgTag[end] != '/')
+                        end++;
+                    return imgTag.Substring(cur, end - cur);
+                }
+            }
+            return null;
+        }
+
+        private static readonly string[] ImageFileExtensions =
+        {
+            ".png", ".jpg", ".jpeg", ".jfif", ".bmp", ".gif", ".ico", ".tif", ".tiff", ".webp", ".wbmp",
+        };
+
+        /// <summary>安全加载本地图片文件并当场物化像素（WebP 直走 SkiaSharp，其他格式 GDI+ 失败自动回退 SkiaSharp）。</summary>
+        public static Bitmap TryLoadImageFile(string file)
+        {
+            if (string.IsNullOrEmpty(file)) return null;
+            string ext = Path.GetExtension(file)?.ToLowerInvariant() ?? string.Empty;
+            if (Array.IndexOf(ImageFileExtensions, ext) < 0) return null;
+            if (!File.Exists(file)) return null;
+
+            if (ext is ".webp" or ".wbmp")
+            {
+                try
+                {
+                    var bmp = TryDecodeWithSkia(File.ReadAllBytes(file));
+                    if (bmp != null)
+                        AppLogger.Info($"ClipboardService.TryLoadImageFile: Skia 文件贴图 {file}（{bmp.Width}x{bmp.Height}）");
+                    return bmp;
+                }
+                catch (Exception ex)
+                {
+                    AppLogger.Warn("ClipboardService.TryLoadImageFile: Skia 加载失败 " + file + "：" + ex.Message);
+                    return null;
+                }
+            }
+
+            try
+            {
+                // 当场物化像素，防止 GDI+ 延迟解码时原文件已被删/覆盖造成访问违例
+                using var fileBacked = new Bitmap(file);
+                var bmp = DetachPixels(fileBacked);
+                AppLogger.Info($"ClipboardService.TryLoadImageFile: 文件贴图 {file}（{bmp.Width}x{bmp.Height}）");
+                return bmp;
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Warn("ClipboardService.TryLoadImageFile: GDI+ 加载失败，尝试 SkiaSharp 回退 " + file + "：" + ex.Message);
+                try
+                {
+                    return TryDecodeWithSkia(File.ReadAllBytes(file));
+                }
+                catch (Exception skEx)
+                {
+                    AppLogger.Warn("ClipboardService.TryLoadImageFile: SkiaSharp 回退失败 " + file + "：" + skEx.Message);
+                    return null;
+                }
+            }
+        }
 
         /// <summary>
         /// 剪贴板为"复制的图片文件"（如资源管理器 Ctrl+C 文件）时，加载文件列表中的首个图片为 Bitmap。
@@ -338,33 +694,8 @@ namespace ScreenCaptureTool.Core
 
                 foreach (var file in files)
                 {
-                    string ext = System.IO.Path.GetExtension(file ?? string.Empty)?.ToLowerInvariant() ?? string.Empty;
-                    if (Array.IndexOf(ImageFileExtensions, ext) < 0) continue;
-                    if (!System.IO.File.Exists(file)) continue;
-
-                    try
-                    {
-                        // GDI+ 按文件路径加载是「保住文件句柄 + 延迟解码」：位图活多久，源文件句柄就保活多久，
-                        // 像素要等到第一次真正读取时才解码。而这张位图会被多条链路长期共用——贴图窗口持有它，
-                        // 历史记录把它 Clone 后交给线程池画缩略图（CaptureHistoryStore.SaveThumbnail →
-                        // Graphics.DrawImage），OCR 与取色也读它。解码一旦被推迟到源文件已被删除/覆盖、
-                        // 句柄已失效之后，GDI+ 就拿着 INVALID_HANDLE_VALUE(-1) 继续读 → 0xC0000005 访问违例，
-                        // 且崩在 GdiPlus 内部、托管 try/catch 接不住：正式版转储正是 GdiPlus.dll 处 AV READ
-                        // 0xFFFFFFFFFFFFFFFF，Debug 转储的崩溃线程栈顶则是这条链上的 GdipDrawImageRectI。
-                        // 故在 UI 线程、句柄必然有效的当下就完成物化，让后台线程只接触自持内存。
-                        // 物化刻意走 LockBits 整块搬运而非 new Bitmap(img)/DrawImage：后两者会在
-                        // GDI+ 内部预乘格式上再做一次「预乘↔反预乘」往返，半透明像素每通道 ±1 漂移
-                        // （实测本图 202 字节不等，取色器会读出与文件不同的值）。此处直接搬已解码好的
-                        // 缓冲，像素逐字节等同当前线上行为，零回归。
-                        using var fileBacked = new Bitmap(file);
-                        var bmp = DetachPixels(fileBacked);
-                        AppLogger.Info($"ClipboardService.TryGetImageFromClipboardFile: 文件贴图 {file}（{bmp.Width}x{bmp.Height}）");
-                        return bmp;
-                    }
-                    catch (Exception ex)
-                    {
-                        AppLogger.Warn("ClipboardService.TryGetImageFromClipboardFile: 加载失败 " + file + "：" + ex.Message);
-                    }
+                    var bmp = TryLoadImageFile(file);
+                    if (bmp != null) return bmp;
                 }
                 return null;
             }
@@ -428,15 +759,21 @@ namespace ScreenCaptureTool.Core
             // BITMAPINFOHEADER 的 biSize 在前 4 字节。
             uint headerSize = BitConverter.ToUInt32(dib, 0);
             int pixelOffset = (int)headerSize; // 兜底：标准 BITMAPINFOHEADER
-            // 处理带调色板的情形。
+            // 处理 BITMAPINFOHEADER(40) + BI_BITFIELDS(12B)/BI_ALPHABITFIELDS(16B) 与调色板偏移
             if (headerSize >= 40 && dib.Length >= 36)
             {
+                uint compression = BitConverter.ToUInt32(dib, 16);
                 int bitCount = BitConverter.ToUInt16(dib, 14);
                 uint clrUsed = BitConverter.ToUInt32(dib, 32);
                 int paletteColors = clrUsed > 0 ? (int)clrUsed
                     : (bitCount <= 8 ? (1 << bitCount) : 0);
-                pixelOffset = (int)headerSize + paletteColors * 4;
+                int maskBytes = headerSize == 40
+                    ? (compression == BiBitfields ? 12 : (compression == 6u ? 16 : 0))
+                    : 0;
+                pixelOffset = (int)headerSize + maskBytes + paletteColors * 4;
             }
+            if (pixelOffset <= 0 || pixelOffset >= dib.Length)
+                throw new InvalidOperationException("DIB 像素偏移无效：" + pixelOffset);
 
             byte[] bmp = new byte[BmpFileHeaderSize + dib.Length];
             // BITMAPFILEHEADER
@@ -446,19 +783,17 @@ namespace ScreenCaptureTool.Core
             WriteUInt32LittleEndian(bmp, 10, (uint)(BmpFileHeaderSize + pixelOffset)); // bfOffBits
             Buffer.BlockCopy(dib, 0, bmp, BmpFileHeaderSize, dib.Length);
 
-            // GDI+ 的 Bitmap(Stream) 不拷贝像素，只持流引用按需解码：流一释放，位图就只剩
-            // 头信息——Width/Height 照常，但任何 DrawImage / Clone 都抛 "A generic error
-            // occurred in GDI+"（曾经导致剪贴板贴图整个失败且只留一行日志）。
-            // 因此必须在流存活期间把像素拷进自持存储的位图再返回，顺带统一成 32bppArgb。
-            using (var ms = new MemoryStream(bmp))
-            using (var decoded = new Bitmap(ms))
+            try
             {
-                var owned = new Bitmap(decoded.Width, decoded.Height, PixelFormat.Format32bppArgb);
-                using (var g = Graphics.FromImage(owned))
+                using (var ms = new MemoryStream(bmp))
+                using (var decoded = new Bitmap(ms))
                 {
-                    g.DrawImage(decoded, 0, 0, owned.Width, owned.Height);
+                    return DetachPixels(decoded);
                 }
-                return owned;
+            }
+            catch
+            {
+                return TryDecodeWithSkia(bmp);
             }
         }
 

@@ -166,6 +166,218 @@ namespace ScreenCaptureTool.Platform
             }
         }
 
+        private static readonly int[] ReadRetryDelaysMs = { 15, 20, 25, 30, 40 };
+
+        private static bool OpenClipboardWithRetry()
+        {
+            if (NativeMethods.OpenClipboard(IntPtr.Zero)) return true;
+            for (int i = 0; i < ReadRetryDelaysMs.Length; i++)
+            {
+                Thread.Sleep(ReadRetryDelaysMs[i]);
+                if (NativeMethods.OpenClipboard(IntPtr.Zero)) return true;
+            }
+            return false;
+        }
+
+        private static readonly string[] EncodedImageFormatNames =
+        {
+            "PNG", "image/png", "image/webp", "image/jpeg", "JFIF", "GIF", "image/gif", "image/bmp",
+        };
+
+        /// <summary>单次 OpenClipboard 读取出的贴图候选载荷，避免连续多次开关剪贴板撞锁。</summary>
+        public sealed class ClipboardPinSnapshot
+        {
+            public List<string>? FileDropList { get; set; }
+            public string? EncodedImageFormat { get; set; }
+            public byte[]? EncodedImageBytes { get; set; }
+            public byte[]? DibV5Bytes { get; set; }
+            public byte[]? DibBytes { get; set; }
+            public string? Html { get; set; }
+            public string? Text { get; set; }
+            public string? AvailableFormatsSummary { get; set; }
+        }
+
+        /// <summary>无锁快速探测剪贴板是否含有常见图片或文件列表格式（供提权窗口兜底判断）。</summary>
+        public static bool HasLikelyImageFormat()
+        {
+            try
+            {
+                if (NativeMethods.IsClipboardFormatAvailable(CF_HDROP)
+                    || NativeMethods.IsClipboardFormatAvailable(NativeMethods.CF_DIB)
+                    || NativeMethods.IsClipboardFormatAvailable(NativeMethods.CF_DIBV5)
+                    || NativeMethods.IsClipboardFormatAvailable(NativeMethods.CF_BITMAP))
+                    return true;
+
+                for (int i = 0; i < EncodedImageFormatNames.Length; i++)
+                {
+                    uint fmt = NativeMethods.RegisterClipboardFormatW(EncodedImageFormatNames[i]);
+                    if (fmt != 0 && NativeMethods.IsClipboardFormatAvailable(fmt))
+                        return true;
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        /// <summary>在一次 OpenClipboard 会话内按优先级读取贴图所需格式，含短退避重试。</summary>
+        public static ClipboardPinSnapshot? TryReadPinSnapshot()
+        {
+            if (!OpenClipboardWithRetry()) return null;
+            try
+            {
+                var snap = new ClipboardPinSnapshot();
+
+                if (NativeMethods.IsClipboardFormatAvailable(CF_HDROP))
+                {
+                    byte[]? rawDrop = ReadFormatBytes(CF_HDROP);
+                    if (rawDrop != null)
+                        snap.FileDropList = ParseFileDropBytes(rawDrop);
+                }
+
+                for (int i = 0; i < EncodedImageFormatNames.Length; i++)
+                {
+                    string name = EncodedImageFormatNames[i];
+                    uint fmt = NativeMethods.RegisterClipboardFormatW(name);
+                    if (fmt == 0 || !NativeMethods.IsClipboardFormatAvailable(fmt)) continue;
+                    byte[]? bytes = ReadFormatBytes(fmt);
+                    if (bytes != null && bytes.Length > 0)
+                    {
+                        snap.EncodedImageFormat = name;
+                        snap.EncodedImageBytes = bytes;
+                        break;
+                    }
+                }
+
+                if (snap.EncodedImageBytes == null && NativeMethods.IsClipboardFormatAvailable(NativeMethods.CF_DIBV5))
+                {
+                    byte[]? v5 = ReadFormatBytes(NativeMethods.CF_DIBV5);
+                    if (v5 != null && v5.Length >= 4) snap.DibV5Bytes = v5;
+                }
+
+                if (snap.EncodedImageBytes == null && snap.DibV5Bytes == null && NativeMethods.IsClipboardFormatAvailable(NativeMethods.CF_DIB))
+                {
+                    byte[]? dib = ReadFormatBytes(NativeMethods.CF_DIB);
+                    if (dib != null && dib.Length >= 4) snap.DibBytes = dib;
+                }
+
+                if (snap.EncodedImageBytes == null && snap.DibV5Bytes == null && snap.DibBytes == null)
+                {
+                    if (_htmlFormatId == 0)
+                        _htmlFormatId = NativeMethods.RegisterClipboardFormatW("HTML Format");
+                    if (_htmlFormatId != 0 && NativeMethods.IsClipboardFormatAvailable(_htmlFormatId))
+                    {
+                        byte[]? rawHtml = ReadFormatBytes(_htmlFormatId);
+                        if (rawHtml != null && rawHtml.Length > 0)
+                            snap.Html = Encoding.UTF8.GetString(rawHtml);
+                    }
+
+                    if (NativeMethods.IsClipboardFormatAvailable(NativeMethods.CF_UNICODETEXT))
+                    {
+                        byte[]? rawText = ReadFormatBytes(NativeMethods.CF_UNICODETEXT);
+                        if (rawText != null && rawText.Length >= 2)
+                            snap.Text = DecodeUnicodeTextBytes(rawText);
+                    }
+                }
+
+                bool hasCandidate = (snap.FileDropList is { Count: > 0 })
+                    || snap.EncodedImageBytes != null
+                    || snap.DibV5Bytes != null
+                    || snap.DibBytes != null
+                    || !string.IsNullOrEmpty(snap.Html)
+                    || !string.IsNullOrEmpty(snap.Text);
+                if (!hasCandidate)
+                    snap.AvailableFormatsSummary = FormatAvailableFormatsLocked();
+
+                return snap;
+            }
+            catch
+            {
+                return null;
+            }
+            finally
+            {
+                try { NativeMethods.CloseClipboard(); } catch { }
+            }
+        }
+
+        /// <summary>返回当前剪贴板中的格式名称摘要（诊断日志用）。</summary>
+        public static string DescribeAvailableFormats()
+        {
+            if (!OpenClipboardWithRetry()) return "OpenClipboard 失败";
+            try
+            {
+                return FormatAvailableFormatsLocked();
+            }
+            catch
+            {
+                return "枚举失败";
+            }
+            finally
+            {
+                try { NativeMethods.CloseClipboard(); } catch { }
+            }
+        }
+
+        private static string FormatAvailableFormatsLocked()
+        {
+            var names = new List<string>(16);
+            uint fmt = 0;
+            int guard = 0;
+            while (++guard <= 64)
+            {
+                fmt = NativeMethods.EnumClipboardFormats(fmt);
+                if (fmt == 0) break;
+                if (fmt >= NativeMethods.CF_REGISTERED)
+                {
+                    var sb = new StringBuilder(128);
+                    int len = NativeMethods.GetClipboardFormatNameW(fmt, sb, sb.Capacity);
+                    names.Add(len > 0 ? sb.ToString() : $"0x{fmt:X}");
+                }
+                else
+                {
+                    names.Add(fmt switch
+                    {
+                        1 => "CF_TEXT",
+                        2 => "CF_BITMAP",
+                        8 => "CF_DIB",
+                        13 => "CF_UNICODETEXT",
+                        15 => "CF_HDROP",
+                        17 => "CF_DIBV5",
+                        _ => $"CF_{fmt}",
+                    });
+                }
+            }
+            return names.Count > 0 ? string.Join(", ", names) : "空";
+        }
+
+        private static string? DecodeUnicodeTextBytes(byte[] raw)
+        {
+            int len = raw.Length;
+            while (len >= 2 && raw[len - 1] == 0 && raw[len - 2] == 0) len -= 2;
+            if (len < 2) return null;
+            return Encoding.Unicode.GetString(raw, 0, len);
+        }
+
+        private static List<string>? ParseFileDropBytes(byte[] raw)
+        {
+            if (raw.Length < 20) return null;
+            // DROPFILES: { DWORD pFiles; POINT pt; BOOL fNC; BOOL fWide; }
+            uint offset = BitConverter.ToUInt32(raw, 0);
+            bool isWide = BitConverter.ToInt32(raw, 16) != 0;
+            if (offset >= raw.Length) return null;
+
+            string all = isWide
+                ? Encoding.Unicode.GetString(raw, (int)offset, raw.Length - (int)offset)
+                : Encoding.Default.GetString(raw, (int)offset, raw.Length - (int)offset);
+
+            var files = new List<string>();
+            foreach (var f in all.Split('\0'))
+            {
+                if (!string.IsNullOrEmpty(f)) files.Add(f);
+            }
+            return files.Count > 0 ? files : null;
+        }
+
         /// <summary>尝试从剪贴板读取文本（CF_UNICODETEXT）。无文本返回 null。</summary>
         public static string? TryGetText()
         {
@@ -173,13 +385,7 @@ namespace ScreenCaptureTool.Platform
             {
                 byte[]? raw = GetClipboardBytes(NativeMethods.CF_UNICODETEXT);
                 if (raw == null || raw.Length < 2) return null;
-
-                // CF_UNICODETEXT 是 UTF-16LE，以 null 结尾。
-                int len = raw.Length;
-                // 去掉末尾的 \0 填充
-                while (len >= 2 && (raw[len - 1] == 0 && raw[len - 2] == 0)) len -= 2;
-                if (len < 2) return null;
-                return Encoding.Unicode.GetString(raw, 0, len);
+                return DecodeUnicodeTextBytes(raw);
             }
             catch
             {
@@ -224,23 +430,7 @@ namespace ScreenCaptureTool.Platform
             {
                 byte[]? raw = GetClipboardBytes(CF_HDROP);
                 if (raw == null || raw.Length < 20) return null;
-
-                // DROPFILES: { DWORD pFiles; POINT pt; BOOL fNC; BOOL fWide; }
-                // pFiles = 文件列表在块内的偏移；fWide = 1 表示路径为 UTF-16 编码
-                uint offset = BitConverter.ToUInt32(raw, 0);
-                bool isWide = BitConverter.ToInt32(raw, 16) != 0;
-                if (offset >= raw.Length) return null;
-
-                string all = isWide
-                    ? Encoding.Unicode.GetString(raw, (int)offset, raw.Length - (int)offset)
-                    : Encoding.Default.GetString(raw, (int)offset, raw.Length - (int)offset);
-
-                var files = new List<string>();
-                foreach (var f in all.Split('\0'))
-                {
-                    if (!string.IsNullOrEmpty(f)) files.Add(f);
-                }
-                return files.Count > 0 ? files : null;
+                return ParseFileDropBytes(raw);
             }
             catch
             {
@@ -299,7 +489,7 @@ namespace ScreenCaptureTool.Platform
         {
             var snap = new ClipboardSnapshot();
 
-            if (!NativeMethods.OpenClipboard(IntPtr.Zero))
+            if (!OpenClipboardWithRetry())
             {
                 snap.Failure = "OpenClipboard 失败，错误码：" + Marshal.GetLastWin32Error();
                 return snap;
@@ -530,7 +720,7 @@ namespace ScreenCaptureTool.Platform
         {
             if (!NativeMethods.IsClipboardFormatAvailable(format)) return null;
 
-            if (!NativeMethods.OpenClipboard(IntPtr.Zero))
+            if (!OpenClipboardWithRetry())
             {
                 // Platform 层不记日志；OpenClipboard 失败一般是别的程序占用，返回 null 让上层判断。
                 return null;

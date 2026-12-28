@@ -1373,6 +1373,12 @@ public partial class App : Application
                 return grab.Status;
 
             case Platform.SelectedTextGrabStatus.BlockedElevation:
+                if (ClipboardService.HasImageContent())
+                {
+                    AppLogger.Info("App.GrabSelectedTextThenPinAsync: 前台窗口已提权，但剪贴板存在图片，直接回落贴图");
+                    Dispatcher.UIThread.Post(PinFromClipboardContent);
+                    return Platform.SelectedTextGrabStatus.NothingChanged;
+                }
                 Dispatcher.UIThread.Post(() =>
                     Windows.StickerToastWindow.Show(grab.UserHint ?? "目标窗口权限更高，无法读取其选区"));
                 return grab.Status;
@@ -1391,13 +1397,9 @@ public partial class App : Application
     {
         try
         {
-            // 分支 b：剪贴板图片。图片文件优先——资源管理器复制图片文件时会附带一份渲染出的
-            // CF_DIB，先读 DIB 会拿到那份小图并遮蔽同一剪贴板里的全分辨率原文件。
-            System.Drawing.Bitmap? img = ClipboardService.TryGetImageFromClipboardFile();
-            if (img == null)
-            {
-                img = ClipboardService.TryGetImage();
-            }
+            // 单次 OpenClipboard（含短退避重试）按优先级读取：
+            // 图片文件 > 编码图片格式 > DIBV5 > DIB > HTML 图片 > 文本
+            ClipboardService.TryReadPinContent(out var img, out var text, out var formatsSummary);
             if (img != null)
             {
                 // 大图保护：如果图片面积超过 4000×4000（≈61MB DIB），先缩放再贴图，
@@ -1428,7 +1430,6 @@ public partial class App : Application
             }
 
             // 分支 b：剪贴板文本
-            string? text = ClipboardService.TryGetText();
             if (!string.IsNullOrEmpty(text))
             {
                 AppLogger.Info("App.HandleQuickSticker: 剪贴板文本 → 贴图，长度=" + text.Length);
@@ -1436,7 +1437,8 @@ public partial class App : Application
                 return;
             }
 
-            // 分支 c：无内容
+            // 分支 c：无内容（记录当前剪贴板实际格式，便于定位小众应用兼容问题）
+            AppLogger.Info("App.PinFromClipboardContent: 无可贴图内容，剪贴板格式=[" + (formatsSummary ?? "空") + "]");
             Windows.StickerToastWindow.Show("无可贴图内容");
         }
         catch (Exception ex)

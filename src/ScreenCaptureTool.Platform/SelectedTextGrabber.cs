@@ -64,8 +64,8 @@ namespace ScreenCaptureTool.Platform
     /// </summary>
     public static class SelectedTextGrabber
     {
-        private const int PollTotalMs = 250;
-        private const int PollStepMs = 15;
+        private const int PollTotalMs = 160;
+        private const int PollStepMs = 10;
 
         /// <summary>不该收到 Ctrl+C 的窗口类名：桌面、任务栏。给它们发按键只会惊动 explorer。</summary>
         private static readonly string[] ShellClassNames =
@@ -242,7 +242,7 @@ namespace ScreenCaptureTool.Platform
         private static void WaitForConflictingModifiersReleased()
         {
             int[] conflictingVks = { 0x12 /* VK_MENU */, 0x10 /* VK_SHIFT */, 0x5B /* VK_LWIN */, 0x5C /* VK_RWIN */ };
-            for (int waited = 0; waited < 220; waited += 15)
+            for (int waited = 0; waited < 160; waited += 10)
             {
                 bool anyPressed = false;
                 for (int i = 0; i < conflictingVks.Length; i++)
@@ -254,7 +254,7 @@ namespace ScreenCaptureTool.Platform
                     }
                 }
                 if (!anyPressed) return;
-                Thread.Sleep(15);
+                Thread.Sleep(10);
             }
         }
 
