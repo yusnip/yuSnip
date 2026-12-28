@@ -1611,7 +1611,7 @@
                                                     <StackPanel Orientation="Horizontal">
                                                         <RadioButton x:Name="RadGuidelineModeOff" GroupName="GrpGuidelineMode" Classes="segmented" Content="关闭" />
                                                         <Rectangle Classes="segmentedDivider" />
-                                                        <RadioButton x:Name="RadGuidelineModeHoldAlt" GroupName="GrpGuidelineMode" Classes="segmented" Content="开启" />
+                                                        <RadioButton x:Name="RadGuidelineModeHoldAlt" GroupName="GrpGuidelineMode" Classes="segmented" Content="按住 Alt" />
                                                         <Rectangle Classes="segmentedDivider" />
                                                         <RadioButton x:Name="RadGuidelineModeAlways" GroupName="GrpGuidelineMode" Classes="segmented" Content="始终显示" />
                                                     </StackPanel>
@@ -1628,7 +1628,7 @@
                                                     <StackPanel Orientation="Horizontal">
                                                         <RadioButton x:Name="RadCrosshairModeOff" GroupName="GrpCrosshairMode" Classes="segmented" Content="关闭" />
                                                         <Rectangle Classes="segmentedDivider" />
-                                                        <RadioButton x:Name="RadCrosshairModeHoldAlt" GroupName="GrpCrosshairMode" Classes="segmented" Content="开启" />
+                                                        <RadioButton x:Name="RadCrosshairModeHoldAlt" GroupName="GrpCrosshairMode" Classes="segmented" Content="按住 Alt" />
                                                         <Rectangle Classes="segmentedDivider" />
                                                         <RadioButton x:Name="RadCrosshairModeAlways" GroupName="GrpCrosshairMode" Classes="segmented" Content="始终显示" />
                                                     </StackPanel>

@@ -7623,7 +7623,7 @@ public partial class SettingsWindow : Window
             Category = "交互与行为",
             Title = "截图辅助线",
             Description = "截图时显示紫色参考线对齐窗口/元素，起框后改对齐选区自身。",
-            Keywords = "cankaoxian guideline zhuxian 参考线 辅助线 坐标 贯穿对齐",
+            Keywords = "cankaoxian guideline zhuxian 参考线 辅助线 坐标 贯穿对齐 alt 按住Alt",
             PrepareAction = () => SwitchTab(RadInteractTabCapture),
             GetTarget = () => RadGuidelineModeOff
         });
@@ -7634,7 +7634,7 @@ public partial class SettingsWindow : Window
             Category = "交互与行为",
             Title = "十字准星",
             Description = "全屏十字线对准正在拖动的选区角，松开鼠标后收起。",
-            Keywords = "zhunxing crosshair shizi 准星 十字线 瞄准 光标 贯穿 对齐",
+            Keywords = "zhunxing crosshair shizi 准星 十字线 瞄准 光标 贯穿 对齐 alt 按住Alt",
             PrepareAction = () => SwitchTab(RadInteractTabCapture),
             GetTarget = () => RadCrosshairModeOff
         });
