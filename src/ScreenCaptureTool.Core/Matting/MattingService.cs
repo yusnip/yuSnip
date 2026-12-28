@@ -141,7 +141,7 @@ public sealed class MattingService : IDisposable
         string modelPath = GetModelPath(type);
 
         int threads = Math.Clamp(Environment.ProcessorCount / 2, 2, 4);
-        var options = new SessionOptions
+        using var options = new SessionOptions
         {
             InterOpNumThreads = threads,
             IntraOpNumThreads = threads,
@@ -151,6 +151,7 @@ public sealed class MattingService : IDisposable
         };
 
         session = new InferenceSession(modelPath, options);
+        GC.KeepAlive(options);
         _sessions[type] = session;
         AppLogger.Info($"抠图模型 [{type}] ONNX Runtime 会话初始化成功");
         return session;

@@ -341,6 +341,20 @@ namespace ScreenCaptureTool.Core
         public double TranslationEditDrawerWidth = 200;
         /// <summary>翻译编辑窗口原文抽屉记忆高度（堆叠态，默认 96，实际由窗口按 56–240 夹取）。</summary>
         public double TranslationEditDrawerHeight = 96;
+        /// <summary>翻译结果窗口记忆的视图模式：Edit（编辑，默认）/ Reading（译文）/ Compare（对照）。</summary>
+        public string TranslationResultViewMode = "Edit";
+        /// <summary>翻译结果窗口记忆宽度（0 表示未手动调整，沿用自适应尺寸）。</summary>
+        public double TranslationResultWindowWidth = 0;
+        /// <summary>翻译结果窗口记忆高度（0 表示未手动调整，沿用自适应尺寸）。</summary>
+        public double TranslationResultWindowHeight = 0;
+
+        /// <summary>规范化翻译结果窗口视图模式（仅允许 Edit / Reading / Compare，其余回退 Edit）。</summary>
+        public static string NormalizeTranslationResultViewMode(string raw)
+        {
+            if (string.Equals(raw, "Reading", StringComparison.OrdinalIgnoreCase)) return "Reading";
+            if (string.Equals(raw, "Compare", StringComparison.OrdinalIgnoreCase)) return "Compare";
+            return "Edit";
+        }
 
         /// <summary>规范化 AI 提问极简弹窗位置代码（仅允许 FollowMouse / CenterScreen，其余回退 FollowMouse）。</summary>
         public static string NormalizeAiPromptWindowPosition(string value)
@@ -1276,6 +1290,9 @@ namespace ScreenCaptureTool.Core
             lines.Add("TranslationEditWindowHeight=" + TranslationEditWindowHeight.ToString(System.Globalization.CultureInfo.InvariantCulture));
             lines.Add("TranslationEditDrawerWidth=" + TranslationEditDrawerWidth.ToString(System.Globalization.CultureInfo.InvariantCulture));
             lines.Add("TranslationEditDrawerHeight=" + TranslationEditDrawerHeight.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            lines.Add("TranslationResultViewMode=" + NormalizeTranslationResultViewMode(TranslationResultViewMode));
+            lines.Add("TranslationResultWindowWidth=" + (TranslationResultWindowWidth > 0 ? TranslationResultWindowWidth : 0).ToString(System.Globalization.CultureInfo.InvariantCulture));
+            lines.Add("TranslationResultWindowHeight=" + (TranslationResultWindowHeight > 0 ? TranslationResultWindowHeight : 0).ToString(System.Globalization.CultureInfo.InvariantCulture));
             lines.Add("OcrOutputMode=" + NormalizeOcrOutputMode(OcrOutputMode));
             lines.Add("OcrToastPosition=" + NormalizeOcrToastPosition(OcrToastPosition));
             lines.Add("OcrToastSeconds=" + NormalizeOcrToastSeconds(OcrToastSeconds));
@@ -1587,6 +1604,9 @@ namespace ScreenCaptureTool.Core
             TranslationEditWindowHeight = other.TranslationEditWindowHeight > 0 ? other.TranslationEditWindowHeight : 520;
             TranslationEditDrawerWidth = other.TranslationEditDrawerWidth > 0 ? other.TranslationEditDrawerWidth : 200;
             TranslationEditDrawerHeight = other.TranslationEditDrawerHeight > 0 ? other.TranslationEditDrawerHeight : 96;
+            TranslationResultViewMode = NormalizeTranslationResultViewMode(other.TranslationResultViewMode);
+            TranslationResultWindowWidth = other.TranslationResultWindowWidth > 0 ? other.TranslationResultWindowWidth : 0;
+            TranslationResultWindowHeight = other.TranslationResultWindowHeight > 0 ? other.TranslationResultWindowHeight : 0;
             OcrOutputMode = NormalizeOcrOutputMode(other.OcrOutputMode);
             OcrToastPosition = NormalizeOcrToastPosition(other.OcrToastPosition);
             OcrToastSeconds = NormalizeOcrToastSeconds(other.OcrToastSeconds);
@@ -2061,6 +2081,18 @@ namespace ScreenCaptureTool.Core
             else if (string.Equals(key, "TranslationEditDrawerHeight", StringComparison.OrdinalIgnoreCase))
             {
                 double v; if (double.TryParse(value, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out v)) TranslationEditDrawerHeight = v;
+            }
+            else if (string.Equals(key, "TranslationResultViewMode", StringComparison.OrdinalIgnoreCase))
+            {
+                TranslationResultViewMode = NormalizeTranslationResultViewMode(value);
+            }
+            else if (string.Equals(key, "TranslationResultWindowWidth", StringComparison.OrdinalIgnoreCase))
+            {
+                double v; if (double.TryParse(value, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out v)) TranslationResultWindowWidth = v > 0 ? v : 0;
+            }
+            else if (string.Equals(key, "TranslationResultWindowHeight", StringComparison.OrdinalIgnoreCase))
+            {
+                double v; if (double.TryParse(value, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out v)) TranslationResultWindowHeight = v > 0 ? v : 0;
             }
             else if (string.Equals(key, "OcrOutputMode", StringComparison.OrdinalIgnoreCase)) OcrOutputMode = NormalizeOcrOutputMode(value);
             else if (string.Equals(key, "OcrToastPosition", StringComparison.OrdinalIgnoreCase)) OcrToastPosition = NormalizeOcrToastPosition(value);

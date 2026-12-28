@@ -260,7 +260,7 @@ public sealed class NeuralInpaintingService : IDisposable
             {
                 try
                 {
-                    var cachedOpt = new SessionOptions
+                    using var cachedOpt = new SessionOptions
                     {
                         IntraOpNumThreads = threads,
                         InterOpNumThreads = 1,
@@ -272,6 +272,7 @@ public sealed class NeuralInpaintingService : IDisposable
                     cachedOpt.AddSessionConfigEntry("session.intra_op.allow_spinning", "0");
                     cachedOpt.AddSessionConfigEntry("session.inter_op.allow_spinning", "0");
                     session = new InferenceSession(cachePath, cachedOpt);
+                    GC.KeepAlive(cachedOpt);
                     cacheHit = true;
                 }
                 catch
@@ -285,7 +286,7 @@ public sealed class NeuralInpaintingService : IDisposable
             {
                 try { Directory.CreateDirectory(cacheDir); } catch { }
                 string tmpCache = cachePath + ".tmp";
-                var options = new SessionOptions
+                using var options = new SessionOptions
                 {
                     IntraOpNumThreads = threads,
                     InterOpNumThreads = 1,
@@ -302,6 +303,7 @@ public sealed class NeuralInpaintingService : IDisposable
                     options.OptimizedModelFilePath = tmpCache;
                 }
                 session = new InferenceSession(path, options);
+                GC.KeepAlive(options);
                 try
                 {
                     if (File.Exists(tmpCache) && new FileInfo(tmpCache).Length > 10 * 1024 * 1024)

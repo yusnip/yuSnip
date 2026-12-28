@@ -172,6 +172,24 @@ public partial class TranslationResultWindow : Window
     private int _hoverIndex = -1;
     private int _selectedIndex = -1;
     private TextViewMode _viewMode = TextViewMode.Edit;
+    private bool _windowOpened;
+    private double _lastNormalWidth;
+    private double _lastNormalHeight;
+    private bool _userResizedWindow;
+
+    private static TextViewMode ParseSavedViewMode(string? raw)
+    {
+        if (string.Equals(raw, "Reading", StringComparison.OrdinalIgnoreCase)) return TextViewMode.Reading;
+        if (string.Equals(raw, "Compare", StringComparison.OrdinalIgnoreCase)) return TextViewMode.Compare;
+        return TextViewMode.Edit;
+    }
+
+    private static string FormatSavedViewMode(TextViewMode mode) => mode switch
+    {
+        TextViewMode.Reading => "Reading",
+        TextViewMode.Compare => "Compare",
+        _ => "Edit",
+    };
 
     // 分隔线拖拽
     private bool _splitterDragging;
@@ -277,7 +295,7 @@ public partial class TranslationResultWindow : Window
         {
             win._units = result.Units.ToList();
             win.SyncViewsFromUnits();
-            win._viewMode = TextViewMode.Edit;
+            win._viewMode = win._hasImage ? ParseSavedViewMode(AppSettings.Current.TranslationResultViewMode) : TextViewMode.Edit;
             win.SyncViewModeTabs();
             win.ApplyDefaultTranslatedImageMode();
 
@@ -330,7 +348,7 @@ public partial class TranslationResultWindow : Window
         win.RebuildAlignedLines();
         win.RebuildMergedSourceFromCurrent();
 
-        win._viewMode = TextViewMode.Edit;
+        win._viewMode = win._hasImage ? ParseSavedViewMode(AppSettings.Current.TranslationResultViewMode) : TextViewMode.Edit;
         win.SyncViewModeTabs();
         win.ApplyDefaultTranslatedImageMode();
 
@@ -631,6 +649,9 @@ public partial class TranslationResultWindow : Window
     private void OnWindowOpened(object? sender, EventArgs e)
     {
         EnsureWindowSizeWithinScreen();
+        _lastNormalWidth = Math.Round(Width);
+        _lastNormalHeight = Math.Round(Height);
+        _windowOpened = true;
         if (_hasImage)
         {
             Dispatcher.UIThread.Post(() => FitImage(), DispatcherPriority.Loaded);
@@ -644,6 +665,15 @@ public partial class TranslationResultWindow : Window
 
     private void OnWindowClosed(object? sender, EventArgs e)
     {
+        if (_userResizedWindow && _lastNormalWidth >= MinWidth && _lastNormalHeight >= MinHeight)
+        {
+            AppSettings.Current.TranslationResultWindowWidth = _lastNormalWidth;
+            AppSettings.Current.TranslationResultWindowHeight = _lastNormalHeight;
+            _settings.TranslationResultWindowWidth = _lastNormalWidth;
+            _settings.TranslationResultWindowHeight = _lastNormalHeight;
+            try { AppSettings.Current.Save(); } catch { }
+        }
+
         _cts?.Cancel();
         _cts?.Dispose();
         _cts = null;
@@ -725,6 +755,19 @@ public partial class TranslationResultWindow : Window
             Height = Math.Round(Math.Clamp(Math.Max(420.0, 310.0 + Math.Min(lineCount, 12) * 28.0), 440.0, 680.0));
         }
 
+        double savedW = AppSettings.Current.TranslationResultWindowWidth;
+        double savedH = AppSettings.Current.TranslationResultWindowHeight;
+        if (savedW >= MinWidth && savedH >= MinHeight)
+        {
+            Width = Math.Round(savedW);
+            Height = Math.Round(savedH);
+            if (_hasImage && !_isWideStrip)
+            {
+                _imageOnTop = Width < 680;
+                _splitRatio = _imageOnTop ? 0.36 : 0.44;
+            }
+        }
+
         ApplyBodyGridOrientation();
         ApplySubPaneOrientations();
         UpdateLinkageEnabledState();
@@ -796,6 +839,18 @@ public partial class TranslationResultWindow : Window
         double w = Bounds.Width;
         if (w <= 0) return;
         TxtAppTitle.IsVisible = w >= 860;
+
+        if (_windowOpened && WindowState == WindowState.Normal && Bounds.Width >= MinWidth && Bounds.Height >= MinHeight)
+        {
+            double bw = Math.Round(Bounds.Width);
+            double bh = Math.Round(Bounds.Height);
+            if (Math.Abs(bw - _lastNormalWidth) >= 2 || Math.Abs(bh - _lastNormalHeight) >= 2)
+            {
+                _lastNormalWidth = bw;
+                _lastNormalHeight = bh;
+                _userResizedWindow = true;
+            }
+        }
 
         if (!_hasImage || _isWideStrip) return;
 
@@ -2819,6 +2874,16 @@ public partial class TranslationResultWindow : Window
         if (next == _viewMode) return;
 
         _viewMode = next;
+        if (_hasImage)
+        {
+            string modeName = FormatSavedViewMode(_viewMode);
+            if (!string.Equals(AppSettings.Current.TranslationResultViewMode, modeName, StringComparison.Ordinal))
+            {
+                AppSettings.Current.TranslationResultViewMode = modeName;
+                _settings.TranslationResultViewMode = modeName;
+                try { AppSettings.Current.Save(); } catch { }
+            }
+        }
         _hoverIndex = -1;
         _selectedIndex = -1;
         HighlightOverlay.SetHoverIndices(null);

@@ -99,7 +99,7 @@ public class PaddleOcrService : IDisposable
         {
             // 限制线程数（保留 IntraOp 自旋以保住小算子 REC 峰值吞吐，顺序执行下 InterOp 固定为 1）
             int threads = Math.Clamp(Environment.ProcessorCount >= 16 ? 6 : Environment.ProcessorCount / 2, 2, 6);
-            var sessionOptions = new SessionOptions
+            using var sessionOptions = new SessionOptions
             {
                 InterOpNumThreads = 1,
                 IntraOpNumThreads = threads,
@@ -111,6 +111,7 @@ public class PaddleOcrService : IDisposable
 
             _detSession = new InferenceSession(detModelPath, sessionOptions);
             _recSession = new InferenceSession(recModelPath, sessionOptions);
+            GC.KeepAlive(sessionOptions);
 
             // 校验字典与模型输出类别数：应为 blank(1) + 字典 + 空格(1)
             // 若不匹配（例如字典缺行），识别结果会整体错位
@@ -940,6 +941,11 @@ public class PaddleOcrService : IDisposable
                         if (oy > dMaxY) dMaxY = oy;
                     }
                     if (dMaxX - dMinX < 3f || dMaxY - dMinY < 3f) continue;
+                    // 跳过整图级背景误检框（如抽象波浪壁纸被 DBNet 整片框出）
+                    if (origWidth >= 400 && origHeight >= 300
+                        && (dMaxX - dMinX) >= origWidth * 0.85f
+                        && (dMaxY - dMinY) >= origHeight * 0.85f)
+                        continue;
                     detStubs.Add(new OcrLineRegion
                     {
                         Text = string.Empty,
@@ -1061,6 +1067,10 @@ public class PaddleOcrService : IDisposable
                     if ((minY <= 0.5f || maxY >= origHeight - 0.5f) && (maxY - minY) < 7.0f && score < 0.90f)
                         continue;
 
+                    // 过滤抽象波浪/渐变背景壁纸等整图误检与弱单字噪声（Issue #140）
+                    if (IsLikelyBackgroundFalsePositive(text, score, bounds, origWidth, origHeight))
+                        continue;
+
                     results.Add(new OcrResultBox
                     {
                         Text = text,
@@ -1106,6 +1116,44 @@ public class PaddleOcrService : IDisposable
 
     private static bool IsCompactStripSize(int width, int height)
         => Math.Min(width, height) <= 280 && Math.Max(width, height) <= 1800;
+
+    /// <summary>
+    /// 过滤纯抽象背景壁纸触发的整图误检及极弱单字符噪声（Issue #140）。
+    /// </summary>
+    private static bool IsLikelyBackgroundFalsePositive(
+        string text, float score, RectangleF bounds, int origWidth, int origHeight)
+    {
+        string trimmed = text.Trim();
+        int nonSpaceChars = CountNonSpaceChars(trimmed);
+        if (nonSpaceChars == 0) return true;
+
+        // ① 整图/大背景纹理误检（如抽象波浪壁纸被 DBNet 整片框成单个字符 '2' 等）：
+        //   常规/大图（>=400x300）上真实文本行不可能同时占满 >=85% 宽与 >=85% 高，
+        //   也不可能占去 >=35% 画面面积且高度 >=220px 却只解码出 1~3 个字符。
+        if (origWidth >= 400 && origHeight >= 300)
+        {
+            float wRatio = bounds.Width / origWidth;
+            float hRatio = bounds.Height / origHeight;
+            float areaRatio = wRatio * hRatio;
+            if (wRatio >= 0.85f && hRatio >= 0.85f)
+                return true;
+            if (areaRatio >= 0.35f && bounds.Height >= 220f && nonSpaceChars <= 3)
+                return true;
+        }
+
+        // ② 极低置信度噪声与中大图孤立弱单字误检（如壁纸褶皱/图标角误识为 '，'/'1'/'V'）
+        if (score < 0.35f)
+            return true;
+        if (nonSpaceChars == 1 && (origWidth >= 200 || origHeight >= 200))
+        {
+            if (!IsMeaningfulSingleChar(trimmed[0]) && score < 0.82f)
+                return true;
+            if (score < 0.70f)
+                return true;
+        }
+
+        return false;
+    }
 
     /// <summary>
     /// Lab 色彩空间亮度通道（L）CLAHE 局部对比度增强：
