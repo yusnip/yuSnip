@@ -311,6 +311,8 @@ public partial class OcrWindow : Window
 
     private WriteableBitmap? _image;
     private System.Drawing.Bitmap? _cachedGdiBitmap;
+    private bool _reOcrBusy;
+    private bool _suppressEnhanceToggle;
     private int _imgW, _imgH;
     private double _scale = 1.0;
     private bool _fitMode = true;
@@ -702,32 +704,55 @@ public partial class OcrWindow : Window
     /// <summary>
     /// 重新识别当前原图
     /// </summary>
-    private async void OnReOcrClick(object? sender, RoutedEventArgs e)
-    {
-        if (_cachedGdiBitmap == null)
-        {
-            ShowToast("未找到可识别的原图");
-            return;
-        }
-
-        try
-        {
-            BtnReOcr.IsEnabled = false;
-            BtnReOcr.Content = "识别中...";
-
-            var sw = System.Diagnostics.Stopwatch.StartNew();
-            var ocrResult = await Task.Run(async () =>
-            {
-                return await CaptureSession.GetSharedOcrService().ExtractFullResultAsync(_cachedGdiBitmap);
-            });
-            sw.Stop();
-
+    private async void OnReOcrClick(object? sender, RoutedEventArgs e)
+    {
+        bool enhanced = TglEnhanceOcr.IsChecked == true;
+        await RunReOcrAsync(enhanced, enhanced ? "增强识别完成" : "重新识别完成");
+    }
+
+    private async void OnEnhanceOcrToggled(object? sender, RoutedEventArgs e)
+    {
+        if (_suppressEnhanceToggle || !IsLoaded) return;
+        bool enhanced = TglEnhanceOcr.IsChecked == true;
+        if (_cachedGdiBitmap == null)
+        {
+            _suppressEnhanceToggle = true;
+            try { TglEnhanceOcr.IsChecked = false; }
+            finally { _suppressEnhanceToggle = false; }
+            return;
+        }
+        await RunReOcrAsync(enhanced, enhanced ? "增强识别完成" : "已恢复标准识别");
+    }
+
+    private async Task RunReOcrAsync(bool enhancedContrast, string successToast)
+    {
+        if (_cachedGdiBitmap == null)
+        {
+            ShowToast("未找到可识别的原图");
+            return;
+        }
+        if (_reOcrBusy) return;
+
+        try
+        {
+            _reOcrBusy = true;
+            BtnReOcr.IsEnabled = false;
+            TglEnhanceOcr.IsEnabled = false;
+            BtnReOcr.Content = enhancedContrast ? "增强识别中..." : "识别中...";
+
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            var ocrResult = await Task.Run(async () =>
+            {
+                return await CaptureSession.GetSharedOcrService().ExtractFullResultAsync(_cachedGdiBitmap, enhancedContrast);
+            });
+            sw.Stop();
+
             if (ocrResult != null && !string.IsNullOrWhiteSpace(ocrResult.Text))
             {
                 UsageStatistics.RecordOcr(); // 统计：重新识别成功一次
                 var clonedBmp = new System.Drawing.Bitmap(_cachedGdiBitmap);
                 SetContent(ocrResult.Text, clonedBmp, ocrResult.Boxes, sw.Elapsed.TotalSeconds);
-                ShowToast("重新识别完成");
+                ShowToast(successToast);
             }
             else if (ocrResult != null && !string.IsNullOrWhiteSpace(ocrResult.Error))
             {
@@ -737,19 +762,21 @@ public partial class OcrWindow : Window
             {
                 ShowToast("未识别到文字");
             }
-        }
-        catch (Exception ex)
-        {
-            AppLogger.Error("重新识别异常", ex);
-            ShowToast("识别失败: " + ex.Message);
-        }
-        finally
-        {
-            BtnReOcr.IsEnabled = true;
-            BtnReOcr.Content = "重新识别";
-        }
-    }
-
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Error("重新识别异常", ex);
+            ShowToast("识别失败: " + ex.Message);
+        }
+        finally
+        {
+            _reOcrBusy = false;
+            BtnReOcr.IsEnabled = true;
+            TglEnhanceOcr.IsEnabled = true;
+            BtnReOcr.Content = "重新识别";
+        }
+    }
+
     #region 智能排版（仅 AI：决策 + 本地执行，见 Core/Ai/AiReflowService.cs）
 
     /// <summary>

@@ -582,6 +582,9 @@
                 <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                     <Button x:Name="BtnCopy" Classes="primary" Content="复制" Click="OnCopyAllClick" />
                     <Button x:Name="BtnReOcr" Classes="secondary" Content="重新识别" Click="OnReOcrClick" ToolTip.Tip="基于原图重新进行文字识别" />
+                    <ToggleButton x:Name="TglEnhanceOcr" Classes="selectBtn" Content="增强识别"
+                                  IsCheckedChanged="OnEnhanceOcrToggled"
+                                  ToolTip.Tip="对浅色水印、低对比艺术字启用对比度增强双路融合识别" />
                     <Button x:Name="BtnExport" Classes="secondary" Content="导出 ▾">
                         <Button.Flyout>
                             <MenuFlyout Placement="BottomEdgeAlignedLeft">

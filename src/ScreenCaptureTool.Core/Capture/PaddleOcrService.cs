@@ -339,6 +339,13 @@ public class PaddleOcrService : IDisposable
     /// 完整 OCR 识别：检测 → 识别 → 拼接文本 + 行级框。
     /// </summary>
     public Task<OcrResultData> ExtractFullResultAsync(Bitmap bitmap)
+        => ExtractFullResultAsync(bitmap, enhancedContrast: false);
+
+    /// <summary>
+    /// 完整 OCR 识别，可选启用对比度增强双路融合（Lab-CLAHE + 原图合并），
+    /// 提升浅色水印、低对比度艺术字的检出与识别率。
+    /// </summary>
+    public Task<OcrResultData> ExtractFullResultAsync(Bitmap bitmap, bool enhancedContrast)
     {
         return Task.Run(() =>
         {
@@ -349,7 +356,7 @@ public class PaddleOcrService : IDisposable
                 try
                 {
                     EnsureInitialized();
-                    return RunOcrPipeline(bitmap);
+                    return RunOcrPipeline(bitmap, onDetCompleted: null, enhancedContrast: enhancedContrast);
                 }
                 catch (Exception ex)
                 {
@@ -448,10 +455,14 @@ public class PaddleOcrService : IDisposable
     }
 
     public Task<List<OcrLineRegion>> ExtractLinesWithBoxesAsync(Bitmap bitmap)
-        => ExtractLinesWithBoxesAsync(bitmap, onDetCompleted: null);
+        => ExtractLinesWithBoxesAsync(bitmap, onDetCompleted: null, enhancedContrast: false);
 
     public Task<List<OcrLineRegion>> ExtractLinesWithBoxesAsync(
         Bitmap bitmap, Action<IReadOnlyList<OcrLineRegion>>? onDetCompleted)
+        => ExtractLinesWithBoxesAsync(bitmap, onDetCompleted, enhancedContrast: false);
+
+    public Task<List<OcrLineRegion>> ExtractLinesWithBoxesAsync(
+        Bitmap bitmap, Action<IReadOnlyList<OcrLineRegion>>? onDetCompleted, bool enhancedContrast)
     {
         return Task.Run(() =>
         {
@@ -462,7 +473,7 @@ public class PaddleOcrService : IDisposable
                 try
                 {
                     EnsureInitialized();
-                    var result = RunOcrPipeline(bitmap, onDetCompleted);
+                    var result = RunOcrPipeline(bitmap, onDetCompleted, enhancedContrast);
                     var lines = new List<OcrLineRegion>();
 
                     foreach (var box in result.Boxes)
@@ -611,7 +622,7 @@ public class PaddleOcrService : IDisposable
     //  核心 OCR 流水线
     // ========================================================
 
-    private OcrResultData RunOcrPipeline(Bitmap bitmap, Action<IReadOnlyList<OcrLineRegion>>? onDetCompleted = null)
+    private OcrResultData RunOcrPipeline(Bitmap bitmap, Action<IReadOnlyList<OcrLineRegion>>? onDetCompleted = null, bool enhancedContrast = false)
     {
         _activeCalls++;
         _idleTimer?.Dispose();
@@ -625,15 +636,15 @@ public class PaddleOcrService : IDisposable
             {
                 using (var whiteBg = FlattenAlpha(bitmap, Color.White))
                 {
-                    var result = RunOcrPipelineCore(whiteBg, onDetCompleted);
+                    var result = RunOcrPipelineCore(whiteBg, onDetCompleted, enhancedContrast);
                     if (result.Boxes.Count > 0) return result;
                 }
                 using (var blackBg = FlattenAlpha(bitmap, Color.Black))
                 {
-                    return RunOcrPipelineCore(blackBg, onDetCompleted);
+                    return RunOcrPipelineCore(blackBg, onDetCompleted, enhancedContrast);
                 }
             }
-            return RunOcrPipelineCore(bitmap, onDetCompleted);
+            return RunOcrPipelineCore(bitmap, onDetCompleted, enhancedContrast);
         }
         finally
         {
@@ -698,7 +709,7 @@ public class PaddleOcrService : IDisposable
         return flattened;
     }
 
-    private OcrResultData RunOcrPipelineCore(Bitmap bitmap, Action<IReadOnlyList<OcrLineRegion>>? onDetCompleted = null)
+    private OcrResultData RunOcrPipelineCore(Bitmap bitmap, Action<IReadOnlyList<OcrLineRegion>>? onDetCompleted = null, bool enhancedContrast = false)
     {
         long started = System.Diagnostics.Stopwatch.GetTimestamp();
         bool detailed = AppLogger.DetailedLoggingEnabled;
@@ -710,14 +721,14 @@ public class PaddleOcrService : IDisposable
         OcrResultData? result = null;
         try
         {
-            result = RunOcrPipelineCoreImpl(bitmap, onDetCompleted, out detMs, out recMs);
+            result = RunOcrPipelineCoreImpl(bitmap, onDetCompleted, enhancedContrast, out detMs, out recMs);
             return result;
         }
         finally
         {
             double elapsedMs = (System.Diagnostics.Stopwatch.GetTimestamp() - started) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
             AppLogger.Info($"PERF OCR.Pipeline elapsed={elapsedMs:F2}ms det={detMs:F1}ms rec={recMs:F1}ms input={bitmap.Width}x{bitmap.Height} "
-                + $"lines={result?.Boxes.Count ?? 0} success={result != null && string.IsNullOrEmpty(result.Error)}");
+                + $"lines={result?.Boxes.Count ?? 0} enhanced={enhancedContrast} success={result != null && string.IsNullOrEmpty(result.Error)}");
             if (detailed)
                 AppLogger.Debug($"PERF OCR.Allocations threadAllocated={(GC.GetAllocatedBytesForCurrentThread() - allocatedBefore) / 1048576.0:F3}MB "
                     + $"gc0={GC.CollectionCount(0) - gc0Before} gc1={GC.CollectionCount(1) - gc1Before} gc2={GC.CollectionCount(2) - gc2Before} "
@@ -725,19 +736,14 @@ public class PaddleOcrService : IDisposable
         }
     }
 
-    private OcrResultData RunOcrPipelineCoreImpl(Bitmap bitmap, Action<IReadOnlyList<OcrLineRegion>>? onDetCompleted, out double detMs, out double recMs)
+    private OcrResultData RunOcrPipelineCoreImpl(Bitmap bitmap, Action<IReadOnlyList<OcrLineRegion>>? onDetCompleted, bool enhancedContrast, out double detMs, out double recMs)
     {
         detMs = 0;
         recMs = 0;
         int origWidth = bitmap.Width;
         int origHeight = bitmap.Height;
         if (AppLogger.DetailedLoggingEnabled) AppLogger.Debug($"========== OCR 开始 ==========");
-        if (AppLogger.DetailedLoggingEnabled) AppLogger.Debug($"输入图像: {origWidth}x{origHeight}");
-
-        // --- 预处理：小图放大 + 边缘填充 ---
-        float scale = 1f;
-        int padTop, padBottom, padLeft, padRight;
-        padTop = padBottom = padLeft = padRight = 20;
+        if (AppLogger.DetailedLoggingEnabled) AppLogger.Debug($"输入图像: {origWidth}x{origHeight}, enhanced={enhancedContrast}");
 
         using (var src = BitmapToBgrMat(bitmap))
         {
@@ -747,27 +753,172 @@ public class PaddleOcrService : IDisposable
                 return new OcrResultData();
             }
 
-            using var processed = new Mat();
-            if (src.Height < 150 || src.Width < 500)
+            List<OcrResultBox> finalBoxes;
+            bool isCompactStrip = IsCompactStripSize(origWidth, origHeight);
+
+            if (!enhancedContrast)
             {
-                Cv2.Resize(src, processed, new OpenCvSharp.Size(src.Width * 2, src.Height * 2), 0, 0, InterpolationFlags.Cubic);
-                scale = 2f;
+                // --- 默认极速路径：先跑标准原图（正常截图零额外耗时） ---
+                var origBoxes = RunSingleOcrPass(
+                    src, origWidth, origHeight,
+                    applyClahe: false, claheClipLimit: 0, generousPad: false,
+                    onDetCompleted: onDetCompleted,
+                    out double det1, out double rec1, out _, out _);
+                detMs += det1;
+                recMs += rec1;
+                finalBoxes = origBoxes;
+
+                // 智能窄条/低召回自动兜底：空结果、窄条仅擦到边缘邻行残影、或极弱短碎片时，
+                // 自动触发 Lab-CLAHE 增强 + 宽留白（不 2x 放大）复检
+                if (ShouldTriggerAutoLowContrastFallback(origBoxes, origWidth, origHeight,
+                        out isCompactStrip, out bool allEdgeOnly, out bool weakTiny))
+                {
+                    var pass2Boxes = RunSingleOcrPass(
+                        src, origWidth, origHeight,
+                        applyClahe: true, claheClipLimit: 6.0, generousPad: isCompactStrip,
+                        onDetCompleted: null,
+                        out double det2, out double rec2, out _, out _);
+                    detMs += det2;
+                    recMs += rec2;
+
+                    var filtered = FilterCleanEnhancedBoxes(pass2Boxes, minMultiCharScore: 0.72f, minSingleCharScore: 0.90f);
+                    bool accept =
+                        (origBoxes.Count == 0 && filtered.Count > 0)
+                        || (allEdgeOnly && filtered.Any(b => CoversVerticalCenter(b, origHeight) && b.Score >= 0.78f))
+                        || (weakTiny && filtered.Count > 0
+                            && TotalNonSpaceChars(filtered) > TotalNonSpaceChars(origBoxes)
+                            && filtered.Average(b => b.Score) >= origBoxes.Average(b => b.Score) + 0.10f);
+
+                    if (accept)
+                    {
+                        for (int i = 0; i < filtered.Count; i++) filtered[i].LineIndex = i;
+                        finalBoxes = filtered;
+                        AppLogger.Info($"[OCR] 自动低对比兜底生效: {origWidth}x{origHeight} (orig={origBoxes.Count} -> enh={filtered.Count}, edgeOnly={allEdgeOnly}, weakTiny={weakTiny})");
+                    }
+                }
             }
             else
             {
-                src.CopyTo(processed);
+                // --- 用户主动开启「增强识别」：原图 + Lab-CLAHE 双路融合 ---
+                var origBoxes = RunSingleOcrPass(
+                    src, origWidth, origHeight,
+                    applyClahe: false, claheClipLimit: 0, generousPad: false,
+                    onDetCompleted: null,
+                    out double det1, out double rec1, out bool vert1, out bool ccw1);
+                detMs += det1;
+                recMs += rec1;
+
+                var claheBoxes = RunSingleOcrPass(
+                    src, origWidth, origHeight,
+                    applyClahe: true, claheClipLimit: isCompactStrip ? 6.0 : 8.0, generousPad: isCompactStrip,
+                    onDetCompleted: null,
+                    out double det2, out double rec2, out _, out _);
+                detMs += det2;
+                recMs += rec2;
+
+                finalBoxes = MergeEnhancedOcrBoxes(origBoxes, claheBoxes, origWidth, origHeight, isCompactStrip, vert1, ccw1);
+                AppLogger.Info($"[OCR] 增强双路融合完成: {origWidth}x{origHeight} orig={origBoxes.Count} clahe={claheBoxes.Count} merged={finalBoxes.Count}");
+
+                if (onDetCompleted != null && finalBoxes.Count > 0)
+                {
+                    var stubs = new List<OcrLineRegion>(finalBoxes.Count);
+                    for (int i = 0; i < finalBoxes.Count; i++)
+                    {
+                        var b = finalBoxes[i];
+                        stubs.Add(new OcrLineRegion
+                        {
+                            Text = string.Empty,
+                            Polygon = b.Polygon,
+                            Bounds = b.Bounds,
+                            Score = 1f,
+                            LineIndex = i,
+                        });
+                    }
+                    try { onDetCompleted(stubs); }
+                    catch (Exception ex) { AppLogger.Warn($"[OCR] DET 回调异常：{ex.Message}"); }
+                }
+            }
+
+            if (finalBoxes.Count == 0)
+                return new OcrResultData();
+
+            // 启发式自然语句流与智能段落换行：无缝合并段内自然折行，消除物理框硬切断词句
+            string fullText = OcrNaturalFlow.FormatNaturalText(finalBoxes);
+            if (AppLogger.DetailedLoggingEnabled) AppLogger.Debug($"========== OCR 完成 ==========");
+            if (AppLogger.DetailedLoggingEnabled) AppLogger.Debug($"共识别 {finalBoxes.Count} 行, 字符数={fullText.Length}");
+
+            return new OcrResultData
+            {
+                Text = fullText,
+                Boxes = finalBoxes
+            };
+        }
+    }
+
+    /// <summary>
+    /// 执行单次 OCR 推理（可选 Lab-CLAHE 局部对比度增强与窄条宽留白策略）。
+    /// 注意：CLAHE 必须在留白填充之前作用到原图上，否则常数边框会稀释局部直方图统计。
+    /// </summary>
+    private List<OcrResultBox> RunSingleOcrPass(
+        Mat src, int origWidth, int origHeight,
+        bool applyClahe, double claheClipLimit, bool generousPad,
+        Action<IReadOnlyList<OcrLineRegion>>? onDetCompleted,
+        out double detMs, out double recMs,
+        out bool verticalPageMajority, out bool pageRotatedCcw)
+    {
+        detMs = 0;
+        recMs = 0;
+        verticalPageMajority = false;
+        pageRotatedCcw = true;
+
+        Mat? enhancedMat = null;
+        try
+        {
+            Mat work = src;
+            if (applyClahe)
+            {
+                enhancedMat = ApplyLocalContrastEnhancement(src, claheClipLimit);
+                work = enhancedMat;
+            }
+
+            float scale = 1f;
+            int padTop, padBottom, padLeft, padRight;
+            Scalar borderBg;
+            using var processed = new Mat();
+
+            if (generousPad)
+            {
+                // 窄条低对比大字：不做 2x 放大（避免大字撑爆 DBNet 感受野），改用四周宽留白把大字置于正常尺度比例
+                work.CopyTo(processed);
+                padTop = padBottom = Math.Max(120, work.Height);
+                padLeft = padRight = Math.Max(80, work.Width / 6);
+                borderBg = Cv2.Mean(processed);
+            }
+            else
+            {
+                padTop = padBottom = padLeft = padRight = 20;
+                if (work.Height < 150 || work.Width < 500)
+                {
+                    Cv2.Resize(work, processed, new OpenCvSharp.Size(work.Width * 2, work.Height * 2), 0, 0, InterpolationFlags.Cubic);
+                    scale = 2f;
+                }
+                else
+                {
+                    work.CopyTo(processed);
+                }
+                borderBg = ComputeBorderBackgroundColor(processed);
             }
 
             using var padded = new Mat();
-            Scalar borderBg = ComputeBorderBackgroundColor(processed);
-            Cv2.CopyMakeBorder(processed, padded, padTop, padBottom, padLeft, padRight, BorderTypes.Constant, borderBg);
+            Cv2.CopyMakeBorder(processed, padded, padTop, padBottom, padLeft, padRight,
+                BorderTypes.Constant | BorderTypes.Isolated, borderBg);
 
             // --- 阶段1：文本检测 ---
             long detT0 = System.Diagnostics.Stopwatch.GetTimestamp();
             var detBoxes = RunDetection(padded);
             detMs = (System.Diagnostics.Stopwatch.GetTimestamp() - detT0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
             if (detBoxes == null || detBoxes.Count == 0)
-                return new OcrResultData();
+                return new List<OcrResultBox>();
 
             if (onDetCompleted != null)
             {
@@ -933,25 +1084,286 @@ public class PaddleOcrService : IDisposable
             //   逆时针旋转的裁剪胜出 → 原页面顺时针转（首行在最右）→ X 降序。
             if (verticalLines > 0 && verticalLines * 2 > totalLines && results.Count > 1)
             {
-                bool pageRotatedCcw = cwWins >= ccwWins;
-                results.Sort((a, b) => pageRotatedCcw
+                verticalPageMajority = true;
+                pageRotatedCcw = cwWins >= ccwWins;
+                bool ccw = pageRotatedCcw;
+                results.Sort((a, b) => ccw
                     ? a.Bounds.X.CompareTo(b.Bounds.X)
                     : b.Bounds.X.CompareTo(a.Bounds.X));
                 for (int i = 0; i < results.Count; i++) results[i].LineIndex = i;
                 if (AppLogger.DetailedLoggingEnabled) AppLogger.Debug($"竖排版面（{verticalLines}/{totalLines} 行竖向）→ 按 X {(pageRotatedCcw ? "升序" : "降序")} 重排阅读顺序");
             }
 
-            // 启发式自然语句流与智能段落换行：无缝合并段内自然折行，消除物理框硬切断词句
-            string fullText = OcrNaturalFlow.FormatNaturalText(results);
-            if (AppLogger.DetailedLoggingEnabled) AppLogger.Debug($"========== OCR 完成 ==========");
-            if (AppLogger.DetailedLoggingEnabled) AppLogger.Debug($"共识别 {results.Count} 行, 字符数={fullText.Length}");
-
-            return new OcrResultData
-            {
-                Text = fullText,
-                Boxes = results
-            };
+            return results;
         }
+        finally
+        {
+            enhancedMat?.Dispose();
+        }
+    }
+
+    // ── 低对比度增强与双路融合辅助 ────────────────────────────
+
+    private static bool IsCompactStripSize(int width, int height)
+        => Math.Min(width, height) <= 280 && Math.Max(width, height) <= 1800;
+
+    /// <summary>
+    /// Lab 色彩空间亮度通道（L）CLAHE 局部对比度增强：
+    /// 拉开浅色水印/渐变背景字与底色的亮度差，同时不偏移原有色相与饱和度。
+    /// </summary>
+    private static Mat ApplyLocalContrastEnhancement(Mat src, double clipLimit)
+    {
+        int gx = Math.Clamp(src.Width / 16, 2, 8);
+        int gy = Math.Clamp(src.Height / 16, 2, 8);
+        using var lab = new Mat();
+        Cv2.CvtColor(src, lab, ColorConversionCodes.BGR2Lab);
+        Mat[] chans = Cv2.Split(lab);
+        try
+        {
+            using var clahe = Cv2.CreateCLAHE(clipLimit, new OpenCvSharp.Size(gx, gy));
+            using var l2 = new Mat();
+            clahe.Apply(chans[0], l2);
+            chans[0].Dispose();
+            chans[0] = l2.Clone();
+            using var merged = new Mat();
+            Cv2.Merge(chans, merged);
+            var output = new Mat();
+            Cv2.CvtColor(merged, output, ColorConversionCodes.Lab2BGR);
+            return output;
+        }
+        finally
+        {
+            foreach (var ch in chans)
+                ch?.Dispose();
+        }
+    }
+
+    private static bool ShouldTriggerAutoLowContrastFallback(
+        List<OcrResultBox> origBoxes, int origWidth, int origHeight,
+        out bool isCompactStrip, out bool allEdgeOnly, out bool weakTiny)
+    {
+        isCompactStrip = IsCompactStripSize(origWidth, origHeight);
+        allEdgeOnly = false;
+        weakTiny = false;
+
+        if (origWidth > 2400 || origHeight > 2400) return false;
+        if (origBoxes.Count == 0) return true;
+
+        allEdgeOnly = isCompactStrip && IsAllEdgeOnly(origBoxes, origHeight);
+        weakTiny = isCompactStrip
+            && origBoxes.Count <= 2
+            && TotalNonSpaceChars(origBoxes) <= 6
+            && origBoxes.Average(b => b.Score) < 0.72f;
+        return allEdgeOnly || weakTiny;
+    }
+
+    private static bool IsAllEdgeOnly(List<OcrResultBox> boxes, int origHeight)
+    {
+        if (boxes.Count == 0 || origHeight <= 0) return false;
+        float edgeMarginY = Math.Max(6f, origHeight * 0.06f);
+        foreach (var b in boxes)
+        {
+            bool touchesEdge = b.Bounds.Top <= edgeMarginY || b.Bounds.Bottom >= origHeight - edgeMarginY;
+            bool crossesCenter = b.Bounds.Top < origHeight * 0.25f && b.Bounds.Bottom > origHeight * 0.75f;
+            if (!(touchesEdge && !crossesCenter && b.Bounds.Height < origHeight * 0.42f))
+                return false;
+        }
+        return true;
+    }
+
+    private static bool CoversVerticalCenter(OcrResultBox b, int origHeight)
+        => b.Bounds.Height >= origHeight * 0.40f
+           || (b.Bounds.Top < origHeight * 0.65f && b.Bounds.Bottom > origHeight * 0.35f);
+
+    private static int TotalNonSpaceChars(IReadOnlyList<OcrResultBox> boxes)
+    {
+        int sum = 0;
+        for (int i = 0; i < boxes.Count; i++)
+            sum += CountNonSpaceChars(boxes[i].Text);
+        return sum;
+    }
+
+    private static int CountNonSpaceChars(string text)
+    {
+        int n = 0;
+        foreach (char ch in text)
+            if (!char.IsWhiteSpace(ch)) n++;
+        return n;
+    }
+
+    private static int CountAlnumOrCjk(string text)
+    {
+        int n = 0;
+        foreach (char ch in text)
+            if (char.IsLetterOrDigit(ch) || IsCjkIdeograph(ch)) n++;
+        return n;
+    }
+
+    private static bool IsMeaningfulSingleChar(char ch)
+        => char.IsLetterOrDigit(ch) || IsCjkIdeograph(ch);
+
+    private static bool IsCjkIdeograph(char ch)
+        => (ch >= '\u4E00' && ch <= '\u9FFF') || (ch >= '\u3400' && ch <= '\u4DBF');
+
+    private static List<OcrResultBox> FilterCleanEnhancedBoxes(
+        List<OcrResultBox> boxes, float minMultiCharScore, float minSingleCharScore)
+    {
+        var result = new List<OcrResultBox>(boxes.Count);
+        foreach (var b in boxes)
+        {
+            string trimmed = b.Text.Trim();
+            if (trimmed.Length == 0) continue;
+            if (trimmed.Length == 1)
+            {
+                if (b.Score >= minSingleCharScore && IsMeaningfulSingleChar(trimmed[0]))
+                    result.Add(b);
+            }
+            else
+            {
+                if (b.Score >= minMultiCharScore && CountAlnumOrCjk(trimmed) >= 1)
+                    result.Add(b);
+            }
+        }
+        return result;
+    }
+
+    private static float ComputeIoU(RectangleF a, RectangleF b)
+    {
+        float x0 = Math.Max(a.Left, b.Left);
+        float y0 = Math.Max(a.Top, b.Top);
+        float x1 = Math.Min(a.Right, b.Right);
+        float y1 = Math.Min(a.Bottom, b.Bottom);
+        if (x1 <= x0 || y1 <= y0) return 0f;
+        float inter = (x1 - x0) * (y1 - y0);
+        float union = a.Width * a.Height + b.Width * b.Height - inter;
+        return union > 0f ? inter / union : 0f;
+    }
+
+    /// <summary>
+    /// 融合原图与 Lab-CLAHE 两路识别结果：
+    /// 1) 已有清晰框优先保留原图，防止 CLAHE 拉高纹理噪声导致错字（如 Opportunities→Cpportunities）；
+    /// 2) 仅当 CLAHE 框显著补全截断文本或救回低置信框时替换；
+    /// 3) 仅当无重叠的全新框通过严格置信度+字符门控时新增，过滤背景/图标误检。
+    /// </summary>
+    private static List<OcrResultBox> MergeEnhancedOcrBoxes(
+        List<OcrResultBox> origBoxes, List<OcrResultBox> claheBoxes,
+        int origWidth, int origHeight, bool isCompactStrip,
+        bool verticalPageMajority, bool pageRotatedCcw)
+    {
+        if (origBoxes.Count == 0)
+        {
+            var only = FilterCleanEnhancedBoxes(claheBoxes, minMultiCharScore: 0.78f, minSingleCharScore: 0.92f);
+            for (int i = 0; i < only.Count; i++) only[i].LineIndex = i;
+            return only;
+        }
+
+        if (isCompactStrip && IsAllEdgeOnly(origBoxes, origHeight))
+        {
+            var clean = FilterCleanEnhancedBoxes(claheBoxes, minMultiCharScore: 0.75f, minSingleCharScore: 0.90f);
+            if (clean.Any(b => CoversVerticalCenter(b, origHeight) && b.Score >= 0.78f))
+            {
+                for (int i = 0; i < clean.Count; i++) clean[i].LineIndex = i;
+                return clean;
+            }
+        }
+
+        var merged = new List<OcrResultBox>(origBoxes);
+        var overlapIndices = new List<int>(4);
+
+        foreach (var c in claheBoxes)
+        {
+            string trimmed = c.Text.Trim();
+            if (trimmed.Length == 0) continue;
+
+            overlapIndices.Clear();
+            float bestHOv = 0f;
+            for (int i = 0; i < merged.Count; i++)
+            {
+                var oBounds = merged[i].Bounds;
+                float hOv = Math.Min(oBounds.Right, c.Bounds.Right) - Math.Max(oBounds.Left, c.Bounds.Left);
+                float vOv = Math.Min(oBounds.Bottom, c.Bounds.Bottom) - Math.Max(oBounds.Top, c.Bounds.Top);
+                if (hOv > 0f && vOv > 0f
+                    && (vOv / Math.Max(1f, Math.Min(oBounds.Height, c.Bounds.Height)) >= 0.45f
+                        || ComputeIoU(oBounds, c.Bounds) >= 0.25f))
+                {
+                    overlapIndices.Add(i);
+                    if (hOv > bestHOv) bestHOv = hOv;
+                }
+            }
+
+            if (overlapIndices.Count > 0)
+            {
+                if (overlapIndices.Count == 1)
+                {
+                    int idx = overlapIndices[0];
+                    var o = merged[idx];
+                    int oLen = CountNonSpaceChars(o.Text);
+                    int cLen = CountNonSpaceChars(c.Text);
+                    float hCov = bestHOv / Math.Max(1f, o.Bounds.Width);
+
+                    bool expandsTruncation = c.Bounds.Width >= o.Bounds.Width * 1.20f
+                                             && cLen >= oLen + 2
+                                             && c.Score >= 0.80f
+                                             && hCov >= 0.70f;
+                    bool rescuesLowConf = o.Score < 0.70f
+                                          && c.Score >= o.Score + 0.15f
+                                          && cLen >= oLen;
+
+                    if (expandsTruncation || rescuesLowConf)
+                        merged[idx] = c;
+                }
+                continue;
+            }
+
+            // 无重叠的全新框：严格防噪门控
+            bool keepNew = trimmed.Length == 1
+                ? c.Score >= 0.92f && IsMeaningfulSingleChar(trimmed[0])
+                : c.Score >= 0.78f && CountAlnumOrCjk(trimmed) >= 2;
+            if (keepNew)
+                merged.Add(c);
+        }
+
+        if (merged.Count > 1)
+        {
+            if (verticalPageMajority)
+            {
+                bool ccw = pageRotatedCcw;
+                merged.Sort((a, b) => ccw
+                    ? a.Bounds.X.CompareTo(b.Bounds.X)
+                    : b.Bounds.X.CompareTo(a.Bounds.X));
+            }
+            else
+            {
+                var polys = new List<Point2f[]>(merged.Count);
+                var lookup = new Dictionary<Point2f[], OcrResultBox>(merged.Count);
+                foreach (var box in merged)
+                {
+                    var p = box.Polygon is { Length: >= 4 }
+                        ? new Point2f[]
+                        {
+                            new(box.Polygon[0].X, box.Polygon[0].Y),
+                            new(box.Polygon[1].X, box.Polygon[1].Y),
+                            new(box.Polygon[2].X, box.Polygon[2].Y),
+                            new(box.Polygon[3].X, box.Polygon[3].Y),
+                        }
+                        : new Point2f[]
+                        {
+                            new(box.Bounds.Left, box.Bounds.Top),
+                            new(box.Bounds.Right, box.Bounds.Top),
+                            new(box.Bounds.Right, box.Bounds.Bottom),
+                            new(box.Bounds.Left, box.Bounds.Bottom),
+                        };
+                    polys.Add(p);
+                    lookup[p] = box;
+                }
+                SortBoxesByReadingOrder(polys);
+                merged = polys.Select(p => lookup[p]).ToList();
+            }
+        }
+
+        for (int i = 0; i < merged.Count; i++)
+            merged[i].LineIndex = i;
+        return merged;
     }
 
     /// <summary>

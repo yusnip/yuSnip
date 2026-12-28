@@ -85,6 +85,11 @@ public partial class TranslationResultWindow : Window
     private bool _skipAutoPreGenOnOpen;
     private Task? _imgTranslateTask;
     private CancellationTokenSource? _imgTranslateCts;
+    private bool _enhancedOcr;
+    private bool _ocrReRunning;
+    private IReadOnlyList<OcrLineRegion>? _normalOcrLinesCache;
+    private IReadOnlyList<OcrLineRegion>? _enhancedOcrLinesCache;
+    private CancellationTokenSource? _enhanceOcrCts;
 
     // 图像拖拽平移与纯 GPU 矩阵变换缩放（零布局重排、零滚轮冲突、零闪烁）
     private readonly Avalonia.Media.MatrixTransform _imgTransform = new();
@@ -260,6 +265,8 @@ public partial class TranslationResultWindow : Window
         win._sourceImagePng = result.SourceImagePng;
         win._translatedImagePng = result.TranslatedImagePng;
         win._ocrLines = result.OcrLines;
+        win._normalOcrLinesCache = result.OcrLines;
+        win.BtnEnhanceOcr.IsChecked = false;
         win.LoadSourceImageIfPresent();
 
         win._lineSourceText = result.SourceText ?? string.Empty;
@@ -458,6 +465,20 @@ public partial class TranslationResultWindow : Window
             catch { }
         }
 
+        RebuildOverlayBoxesFromOcrLines();
+
+        if (_hasImage)
+        {
+            ImgContainer.Width = _imgPixelW;
+            ImgContainer.Height = _imgPixelH;
+            HighlightOverlay.Scale = 1.0;
+        }
+        ImgPreview.Source = _origAvaloniaBitmap;
+    }
+
+    private void RebuildOverlayBoxesFromOcrLines()
+    {
+        _overlayBoxes.Clear();
         if (_hasImage && _ocrLines != null)
         {
             for (int i = 0; i < _ocrLines.Count; i++)
@@ -488,14 +509,123 @@ public partial class TranslationResultWindow : Window
         {
             HighlightOverlay.SetBoxes(null);
         }
+    }
 
-        if (_hasImage)
+    private async void OnEnhanceOcrClick(object? sender, RoutedEventArgs e)
+    {
+        if (_sourceImagePng == null || _ocrReRunning)
         {
-            ImgContainer.Width = _imgPixelW;
-            ImgContainer.Height = _imgPixelH;
-            HighlightOverlay.Scale = 1.0;
+            BtnEnhanceOcr.IsChecked = _enhancedOcr;
+            return;
         }
-        ImgPreview.Source = _origAvaloniaBitmap;
+
+        bool targetEnhanced = BtnEnhanceOcr.IsChecked == true;
+        bool wasShowingTranslatedImg = _showingTranslatedImage || _wantTranslatedImage;
+
+        _cts?.Cancel();
+        _cts?.Dispose();
+        _cts = null;
+        _imgTranslateCts?.Cancel();
+        _imgTranslateCts?.Dispose();
+        _imgTranslateCts = null;
+        _imgTranslateTask = null;
+        _autoRefreshTranslatedImageAfterText = false;
+
+        _enhanceOcrCts?.Cancel();
+        _enhanceOcrCts?.Dispose();
+        var localCts = new CancellationTokenSource();
+        _enhanceOcrCts = localCts;
+
+        _ocrReRunning = true;
+        BtnEnhanceOcr.IsEnabled = false;
+        StatusDot.Classes.Set("busy", true);
+        SetStatus(targetEnhanced ? "正在增强识别…" : "正在恢复标准识别…");
+
+        try
+        {
+            List<OcrLineRegion>? lines = null;
+            if (targetEnhanced && _enhancedOcrLinesCache != null)
+            {
+                lines = _enhancedOcrLinesCache.ToList();
+            }
+            else if (!targetEnhanced && _normalOcrLinesCache != null)
+            {
+                lines = _normalOcrLinesCache.ToList();
+            }
+            else
+            {
+                byte[] png = _sourceImagePng;
+                lines = await Task.Run(async () =>
+                {
+                    using var ms = new MemoryStream(png);
+                    using var bmp = new Bitmap(ms);
+                    return await CaptureSession.GetSharedOcrService()
+                        .ExtractLinesWithBoxesAsync(bmp, onDetCompleted: null, enhancedContrast: targetEnhanced)
+                        .ConfigureAwait(false);
+                });
+            }
+
+            if (localCts.IsCancellationRequested || !ReferenceEquals(localCts, _enhanceOcrCts))
+                return;
+
+            if (targetEnhanced) _enhancedOcrLinesCache = lines;
+            else _normalOcrLinesCache = lines;
+
+            _enhancedOcr = targetEnhanced;
+            _ocrLines = lines;
+            RebuildOverlayBoxesFromOcrLines();
+
+            _lineSourceText = TranslationFlow.JoinOcrLines(lines);
+            _lineTargetText = string.Empty;
+            _mergedTargetText = string.Empty;
+            _mergedTargetParas.Clear();
+            _units.Clear();
+            _sentencePairs = Array.Empty<TranslationTextPair>();
+            _mergedSourceEdited = false;
+            _engineCache.Clear();
+
+            InvalidateTranslatedImageCache(preserveTranslatedTab: wasShowingTranslatedImg);
+            RebuildAlignedLines();
+            RebuildMergedSourceFromCurrent();
+            SetMergedSourceTextQuiet(_mergedSourceText);
+            TxtTarget.Text = string.Empty;
+            RebuildViews();
+            UpdateEmptyState();
+
+            if (string.IsNullOrWhiteSpace(_lineSourceText))
+            {
+                StatusDot.Classes.Set("busy", false);
+                SetStatus("未识别到文字", isWarning: true);
+                return;
+            }
+
+            if (wasShowingTranslatedImg && _hasImage)
+            {
+                _autoRefreshTranslatedImageAfterText = true;
+                _wantTranslatedImage = true;
+                BeginVeilSweep("正在感知版面…");
+            }
+
+            _ = DoTranslateAsync();
+        }
+        catch (Exception ex)
+        {
+            if (!localCts.IsCancellationRequested && ReferenceEquals(localCts, _enhanceOcrCts))
+            {
+                StatusDot.Classes.Set("busy", false);
+                SetStatus("识别失败：" + ex.Message, isWarning: true);
+                AppLogger.Warn("TranslationResultWindow: 增强识别失败: " + ex.Message);
+            }
+        }
+        finally
+        {
+            if (ReferenceEquals(localCts, _enhanceOcrCts))
+            {
+                _ocrReRunning = false;
+                BtnEnhanceOcr.IsEnabled = true;
+                BtnEnhanceOcr.IsChecked = _enhancedOcr;
+            }
+        }
     }
 
     private void OnWindowOpened(object? sender, EventArgs e)
@@ -521,6 +651,10 @@ public partial class TranslationResultWindow : Window
         _imgTranslateCts?.Cancel();
         _imgTranslateCts?.Dispose();
         _imgTranslateCts = null;
+
+        _enhanceOcrCts?.Cancel();
+        _enhanceOcrCts?.Dispose();
+        _enhanceOcrCts = null;
 
         _zoomAnimTimer?.Stop();
         _zoomAnimTimer = null;

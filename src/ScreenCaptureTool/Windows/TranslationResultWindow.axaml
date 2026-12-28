@@ -74,6 +74,36 @@
             <Setter Property="Foreground" Value="{DynamicResource SctTextPrimaryBrush}" />
         </Style>
 
+        <!-- 栏头轻量切换按钮（如「增强识别」） -->
+        <Style Selector="ToggleButton.trGhostToggle">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderBrush" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Foreground" Value="{DynamicResource SctTextMutedBrush}" />
+            <Setter Property="Padding" Value="7,3" />
+            <Setter Property="MinHeight" Value="22" />
+            <Setter Property="FontSize" Value="11.5" />
+            <Setter Property="CornerRadius" Value="{DynamicResource SctRadiusSmall}" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style Selector="ToggleButton.trGhostToggle:pointerover /template/ ContentPresenter#PART_ContinuousPresenter">
+            <Setter Property="Background" Value="{DynamicResource SctRowHoverBgBrush}" />
+            <Setter Property="Foreground" Value="{DynamicResource SctTextPrimaryBrush}" />
+        </Style>
+        <Style Selector="ToggleButton.trGhostToggle:checked /template/ ContentPresenter#PART_ContinuousPresenter">
+            <Setter Property="Background" Value="{DynamicResource SctBadgeBgBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource SctAccentBrush}" />
+            <Setter Property="Foreground" Value="{DynamicResource SctAccentBrush}" />
+        </Style>
+        <Style Selector="ToggleButton.trGhostToggle:checked">
+            <Setter Property="Foreground" Value="{DynamicResource SctAccentBrush}" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+        </Style>
+        <Style Selector="ToggleButton.trGhostToggle:disabled">
+            <Setter Property="Opacity" Value="0.45" />
+        </Style>
+
         <!-- 底部缩放工具栏图标按钮 -->
         <Style Selector="Button.trZoomBtn">
             <Setter Property="Background" Value="Transparent" />
@@ -366,8 +396,13 @@
                             </controls:ContinuousBorder>
                             <TextBlock Grid.Column="1" x:Name="TxtImgHeaderHint" Classes="trLab" FontSize="11"
                                        Margin="8,0,0,0" IsVisible="False" />
-                            <Button Grid.Column="2" Classes="trGhost" Content="复制图"
-                                    ToolTip.Tip="复制当前预览图像到剪贴板" Click="OnCopyImageClick" />
+                            <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                                <ToggleButton x:Name="BtnEnhanceOcr" Classes="trGhostToggle" Content="增强识别"
+                                              ToolTip.Tip="针对浅色水印、低对比度艺术字启用对比度增强双路识别，并自动重新翻译"
+                                              Click="OnEnhanceOcrClick" />
+                                <Button Classes="trGhost" Content="复制图"
+                                        ToolTip.Tip="复制当前预览图像到剪贴板" Click="OnCopyImageClick" />
+                            </StackPanel>
                         </Grid>
                         <!-- 栏头底部 2px 极细品牌紫进度条 -->
                         <Border x:Name="ImgHeadProgressTrack"
