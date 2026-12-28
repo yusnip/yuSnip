@@ -13,6 +13,7 @@
         SystemDecorations="None"
         CanResize="False"
         ShowInTaskbar="False"
+        Topmost="True"
         Background="Transparent"
         TransparencyLevelHint="Transparent"
         FontFamily="Microsoft YaHei UI"

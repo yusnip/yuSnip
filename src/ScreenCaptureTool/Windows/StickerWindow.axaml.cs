@@ -8686,6 +8686,7 @@ private void OnTranslateClick(object? sender, RoutedEventArgs e)
                         restoredHideCheckerboard: _hideAlphaCheckerboard,
                         restoredShadowPadPx: _bakedShadowPadPx);
                     _isShowingTranslation = false;
+                    UpdateContextMenuState();
                     StickerToastWindow.ShowAtTop("已恢复原图");
                 }
                 else
@@ -8700,6 +8701,7 @@ private void OnTranslateClick(object? sender, RoutedEventArgs e)
                         restoredHideCheckerboard: _hideAlphaCheckerboard,
                         restoredShadowPadPx: _bakedShadowPadPx);
                     _isShowingTranslation = true;
+                    UpdateContextMenuState();
                     StickerToastWindow.ShowAtTop("已显示译文");
                 }
                 return;
@@ -8726,171 +8728,157 @@ private void OnTranslateClick(object? sender, RoutedEventArgs e)
                 return;
             }
 
-            // 否则走图片翻译
+            // 图片贴图固定走「图片到图片」原地替换（不随全局 TranslateMode 退化为文字浮窗，避免被置顶贴图遮挡，
+            // 并与上方「翻译」菜单再次点击切换原图 / 译文图的交互保持一致）。
             if (_bitmap != null)
             {
-                if (config.Mode == TranslationMode.ImageToImage)
-                {
-                    if (!TryBeginTranslate())
-                    {
-                        AppLogger.Info("[翻译] 贴图入口拒绝重入：该贴图已有进行中的流水线");
-                        StickerToastWindow.ShowAtTop("正在翻译中，请稍候…");
-                        return;
-                    }
-                    // 图片到图片：产商接口一次完成识别、擦除与译文绘制 → 直接替换贴图，不弹窗。
-                    // 用贴图内的进行态提示而非 toast：进度就在贴图上，与截图翻译体验一致；
-                    // 该提示不拦鼠标，等待期间仍可拖动/缩放本贴图。
-                    ShowTranslatingOverlay("翻译中…");
-                    _ = Task.Run(async () =>
-                    {
-                        System.Drawing.Bitmap? srcBitmap = null;
-                        try
-                        {
-                            // 复制一份供后台编码使用，并作为原图备份
-                            srcBitmap = new System.Drawing.Bitmap(_bitmap);
-                            
-                            // 备份原图（用于 Toggle）：如果还没备份过，则保存
-                            if (_originalBeforeTranslate == null)
-                            {
-                                _originalBeforeTranslate = new System.Drawing.Bitmap(srcBitmap);
-                            }
-
-                            // ① 原图编 PNG 字节（产商只收 base64，容器格式由门面内部按需转 JPEG）。
-                            //    寄出去之前先把"壳"剥掉：外圈那圈烘焙阴影带＋描边环＋圆角缺口是素材的
-                            //    边界而不是内容，产商只认不透明图——透明区被它填成白/黑纯色，回传的 JPG
-                            //    又没有 alpha，于是"圆角＋阴影"的贴图翻译完就成了一张直角白底图
-                            //    （2026-10-01 用户报）。只寄内容矩形，回来再把原来那张壳套回去。
-                            var contentRect = SelectionEffects.ContentRectOf(srcBitmap, _bakedCardGeometry);
-                            bool cropped = contentRect.X > 0 || contentRect.Y > 0
-                                || contentRect.Width < srcBitmap.Width || contentRect.Height < srcBitmap.Height;
-                            // 有壳＝画布外缘不全是内容：要么裁掉了一圈壳，要么图里本来就有透明/半透明像素
-                            bool hasShell = cropped || HasTransparentPixels(srcBitmap);
-                            AppLogger.Info($"StickerWindow: 翻译剥壳 画布{srcBitmap.Width}x{srcBitmap.Height} " +
-                                $"内容矩形({contentRect.X},{contentRect.Y},{contentRect.Width},{contentRect.Height}) " +
-                                $"裁壳={cropped} 有壳={hasShell}");
-
-                            byte[] pngBytes;
-                            using (var ms = new MemoryStream())
-                            {
-                                if (cropped)
-                                {
-                                    using var crop = srcBitmap.Clone(contentRect,
-                                        System.Drawing.Imaging.PixelFormat.Format32bppArgb);
-                                    crop.Save(ms, ImageFormat.Png);
-                                }
-                                else
-                                {
-                                    srcBitmap.Save(ms, ImageFormat.Png);
-                                }
-                                pngBytes = ms.ToArray();
-                            }
-
-                            // ② 产商图片翻译。走无语言参数重载：产商回传的图上文字语种
-                            //    与目标语言同族时自动改翻次级目标语言
-                            var translator = new TranslationService(config);
-                // 仅在尚未译完时重启（供组件下载重试成功或设置切换引擎后自动续跑）
-                var result = await TranslationFlow.TranslateImageAsync(
-                    translator,
-                    pngBytes,
-                    ownerSticker: this,
-                    onStageStatus: msg => Dispatcher.UIThread.Post(() => ShowTranslatingOverlay(msg)),
-                    onProgressiveFrame: frame => UpdateProgressiveTranslationPreview(frame, hasShell ? contentRect : null)).ConfigureAwait(false);
-
-                            if (!result.Success || result.ImageBytes == null)
-                            {
-                                string message = result.UserMessage;
-                                Dispatcher.UIThread.Post(() =>
-                                {
-                                    HideTranslatingOverlay();
-                                    StickerToastWindow.ShowAtTop(message);
-                                });
-                                return;
-                            }
-
-                            UsageStatistics.RecordTranslate(); // 统计：翻译成功一次
-
-                            // ③ 成品图字节 → 位图。GDI+ 的 Image 依附于解码流，流一关便不可再绘制，
-                            //    故读完立刻拷一份独立 Bitmap 再释放两者。
-                            System.Drawing.Bitmap renderedBitmap;
-                            using (var decoded = new MemoryStream(result.ImageBytes))
-                            using (var image = System.Drawing.Image.FromStream(decoded))
-                            {
-                                renderedBitmap = new System.Drawing.Bitmap(image);
-                            }
-
-                            // ③′ 套壳：把译文贴回原来那张壳。内容矩形以外一个字节都不碰，矩形内只换
-                            //     完全不透明的像素——阴影带、描边环与圆角弧的抗锯齿边缘逐字节保持原样，
-                            //     成品画布尺寸也与原图相同（贴图的位置、缩放、窗体阴影几何因此都不用重算）。
-                            bool shellRetained = false;
-                            if (hasShell)
-                            {
-                                var wrapped = SelectionEffects.WrapContentIntoShell(srcBitmap, renderedBitmap, contentRect);
-                                if (wrapped != null)
-                                {
-                                    renderedBitmap.Dispose();
-                                    renderedBitmap = wrapped;
-                                    shellRetained = true;
-                                }
-                                else
-                                {
-                                    AppLogger.Warn("StickerWindow: 译文套回原图外壳失败，本次按产商原样直角图落地");
-                                }
-                            }
-                            
-                            AppLogger.Info("StickerWindow: 译文套壳 " + (hasShell
-                                ? (shellRetained
-                                    ? $"成功，成品 {renderedBitmap.Width}x{renderedBitmap.Height}（与原图同画布）"
-                                    : "失败，本次按产商直角图落地")
-                                : "跳过（该图无外壳）"));
-
-                            // 备份译文（用于 Toggle）
-                            try { _translatedImage?.Dispose(); } catch { }
-                            _translatedImage = new System.Drawing.Bitmap(renderedBitmap);
-                            _isShowingTranslation = true;
-
-                            // ④ UI 线程替换贴图
-                            Dispatcher.UIThread.Post(() =>
-                            {
-                                // 套壳成功＝这张位图的外缘还是原来那圈烘焙效果 ⇒ 三项声明继续成立、
-                                // 边距按当前值原样交回，禁止走 ReplaceImage 的归零分支（归零会让窗体
-                                // 阴影带着旧内缩坐在译文后面、阴影带下的垫底消失）。
-                                ReplaceImage(renderedBitmap,
-                                    isCutout: _isCutout,
-                                    restoredBakedCard: shellRetained ? _bakedCardGeometry : null,
-                                    restoredHasBakedShadow: shellRetained ? _hasBakedShadow : null,
-                                    restoredHideCheckerboard: shellRetained ? _hideAlphaCheckerboard : null,
-                                    restoredShadowPadPx: shellRetained ? _bakedShadowPadPx : null);
-                                StickerToastWindow.ShowAtTop(result.UserMessage + "（再次点击可切换原文/译文）");
-                            });
-                        }
-                        catch (Exception ex)
-                        {
-                            AppLogger.Error("贴图图片到图片翻译异常", ex);
-                            Dispatcher.UIThread.Post(() =>
-                            {
-                                HideTranslatingOverlay();
-                                StickerToastWindow.ShowAtTop("翻译失败: " + ex.Message);
-                            });
-                        }
-                        finally
-                        {
-                            EndTranslate(); // 闸门必须在所有退出点归还，否则该贴图此后永久拒绝翻译
-                            try { srcBitmap?.Dispose(); } catch { }
-                        }
-                    });
-                    return;
-                }
-
-                // 图片到文本：OCR 出原文后分流——短文本出极简浮窗（锚定贴图），长文本直接开编辑窗口
+                config.Mode = TranslationMode.ImageToImage;
                 if (!TryBeginTranslate())
                 {
-                    AppLogger.Info("[翻译] 贴图入口拒绝重入（图片到文本）：该贴图已有进行中的流水线");
+                    AppLogger.Info("[翻译] 贴图入口拒绝重入：该贴图已有进行中的流水线");
                     StickerToastWindow.ShowAtTop("正在翻译中，请稍候…");
                     return;
                 }
-                StickerToastWindow.ShowAtTop("识别中…");
-                var ocrFlowTask = TranslationFlow.RunOcrAndDispatchAsync(_bitmap, settings, GetScreenRect());
-                _ = ocrFlowTask.ContinueWith(_ => EndTranslate(), System.Threading.Tasks.TaskScheduler.Default);
+                // 图片到图片：识别、擦除与译文绘制完成后直接替换贴图，不弹窗。
+                // 用贴图内的进行态提示而非 toast：进度就在贴图上，与截图翻译体验一致；
+                // 该提示不拦鼠标，等待期间仍可拖动/缩放本贴图。
+                ShowTranslatingOverlay("翻译中…");
+                _ = Task.Run(async () =>
+                {
+                    System.Drawing.Bitmap? srcBitmap = null;
+                    try
+                    {
+                        // 复制一份供后台编码使用，并作为原图备份
+                        srcBitmap = new System.Drawing.Bitmap(_bitmap);
+
+                        // 备份原图（用于 Toggle）：如果还没备份过，则保存
+                        if (_originalBeforeTranslate == null)
+                        {
+                            _originalBeforeTranslate = new System.Drawing.Bitmap(srcBitmap);
+                        }
+
+                        // ① 原图编 PNG 字节（产商只收 base64，容器格式由门面内部按需转 JPEG）。
+                        //    寄出去之前先把"壳"剥掉：外圈那圈烘焙阴影带＋描边环＋圆角缺口是素材的
+                        //    边界而不是内容，产商只认不透明图——透明区被它填成白/黑纯色，回传的 JPG
+                        //    又没有 alpha，于是"圆角＋阴影"的贴图翻译完就成了一张直角白底图
+                        //    （2026-10-01 用户报）。只寄内容矩形，回来再把原来那张壳套回去。
+                        var contentRect = SelectionEffects.ContentRectOf(srcBitmap, _bakedCardGeometry);
+                        bool cropped = contentRect.X > 0 || contentRect.Y > 0
+                            || contentRect.Width < srcBitmap.Width || contentRect.Height < srcBitmap.Height;
+                        // 有壳＝画布外缘不全是内容：要么裁掉了一圈壳，要么图里本来就有透明/半透明像素
+                        bool hasShell = cropped || HasTransparentPixels(srcBitmap);
+                        AppLogger.Info($"StickerWindow: 翻译剥壳 画布{srcBitmap.Width}x{srcBitmap.Height} " +
+                            $"内容矩形({contentRect.X},{contentRect.Y},{contentRect.Width},{contentRect.Height}) " +
+                            $"裁壳={cropped} 有壳={hasShell}");
+
+                        byte[] pngBytes;
+                        using (var ms = new MemoryStream())
+                        {
+                            if (cropped)
+                            {
+                                using var crop = srcBitmap.Clone(contentRect,
+                                    System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+                                crop.Save(ms, ImageFormat.Png);
+                            }
+                            else
+                            {
+                                srcBitmap.Save(ms, ImageFormat.Png);
+                            }
+                            pngBytes = ms.ToArray();
+                        }
+
+                        // ② 图片翻译。走无语言参数重载：图上文字语种与目标语言同族时自动改翻次级目标语言
+                        var translator = new TranslationService(config);
+                        var result = await TranslationFlow.TranslateImageAsync(
+                            translator,
+                            pngBytes,
+                            ownerSticker: this,
+                            onStageStatus: msg => Dispatcher.UIThread.Post(() => ShowTranslatingOverlay(msg)),
+                            onProgressiveFrame: frame => UpdateProgressiveTranslationPreview(frame, hasShell ? contentRect : null)).ConfigureAwait(false);
+
+                        if (!result.Success || result.ImageBytes == null)
+                        {
+                            string message = result.UserMessage;
+                            Dispatcher.UIThread.Post(() =>
+                            {
+                                HideTranslatingOverlay();
+                                StickerToastWindow.ShowAtTop(message);
+                            });
+                            return;
+                        }
+
+                        UsageStatistics.RecordTranslate(); // 统计：翻译成功一次
+
+                        // ③ 成品图字节 → 位图。GDI+ 的 Image 依附于解码流，流一关便不可再绘制，
+                        //    故读完立刻拷一份独立 Bitmap 再释放两者。
+                        System.Drawing.Bitmap renderedBitmap;
+                        using (var decoded = new MemoryStream(result.ImageBytes))
+                        using (var image = System.Drawing.Image.FromStream(decoded))
+                        {
+                            renderedBitmap = new System.Drawing.Bitmap(image);
+                        }
+
+                        // ③′ 套壳：把译文贴回原来那张壳。内容矩形以外一个字节都不碰，矩形内只换
+                        //     完全不透明的像素——阴影带、描边环与圆角弧的抗锯齿边缘逐字节保持原样，
+                        //     成品画布尺寸也与原图相同（贴图的位置、缩放、窗体阴影几何因此都不用重算）。
+                        bool shellRetained = false;
+                        if (hasShell)
+                        {
+                            var wrapped = SelectionEffects.WrapContentIntoShell(srcBitmap, renderedBitmap, contentRect);
+                            if (wrapped != null)
+                            {
+                                renderedBitmap.Dispose();
+                                renderedBitmap = wrapped;
+                                shellRetained = true;
+                            }
+                            else
+                            {
+                                AppLogger.Warn("StickerWindow: 译文套回原图外壳失败，本次按产商原样直角图落地");
+                            }
+                        }
+
+                        AppLogger.Info("StickerWindow: 译文套壳 " + (hasShell
+                            ? (shellRetained
+                                ? $"成功，成品 {renderedBitmap.Width}x{renderedBitmap.Height}（与原图同画布）"
+                                : "失败，本次按产商直角图落地")
+                            : "跳过（该图无外壳）"));
+
+                        // 备份译文（用于 Toggle）
+                        try { _translatedImage?.Dispose(); } catch { }
+                        _translatedImage = new System.Drawing.Bitmap(renderedBitmap);
+                        _isShowingTranslation = true;
+
+                        // ④ UI 线程替换贴图
+                        Dispatcher.UIThread.Post(() =>
+                        {
+                            // 套壳成功＝这张位图的外缘还是原来那圈烘焙效果 ⇒ 三项声明继续成立、
+                            // 边距按当前值原样交回，禁止走 ReplaceImage 的归零分支（归零会让窗体
+                            // 阴影带着旧内缩坐在译文后面、阴影带下的垫底消失）。
+                            ReplaceImage(renderedBitmap,
+                                isCutout: _isCutout,
+                                restoredBakedCard: shellRetained ? _bakedCardGeometry : null,
+                                restoredHasBakedShadow: shellRetained ? _hasBakedShadow : null,
+                                restoredHideCheckerboard: shellRetained ? _hideAlphaCheckerboard : null,
+                                restoredShadowPadPx: shellRetained ? _bakedShadowPadPx : null);
+                            UpdateContextMenuState();
+                            StickerToastWindow.ShowAtTop(result.UserMessage + "（再次点击可切换原文/译文）");
+                        });
+                    }
+                    catch (Exception ex)
+                    {
+                        AppLogger.Error("贴图图片到图片翻译异常", ex);
+                        Dispatcher.UIThread.Post(() =>
+                        {
+                            HideTranslatingOverlay();
+                            StickerToastWindow.ShowAtTop("翻译失败: " + ex.Message);
+                        });
+                    }
+                    finally
+                    {
+                        EndTranslate(); // 闸门必须在所有退出点归还，否则该贴图此后永久拒绝翻译
+                        try { srcBitmap?.Dispose(); } catch { }
+                    }
+                });
                 return;
             }
 

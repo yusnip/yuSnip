@@ -24,7 +24,7 @@ namespace ScreenCaptureTool.Windows;
 /// 翻译极简浮窗：默认保留译文优先的单区便签，按需开启流式后逐段显示原译文对照。
 /// 宽度固定 444（含四周 26px 透明缓冲，保证阴影不被裁），高度贴合内容，超上限由译文区内部滚动。
 /// 结果出来即自动写剪贴板，用户不必开窗就能粘贴；双击便签空白处或点右上角图标升级到 <see cref="TranslationResultWindow"/>。
-/// 不提供缩小/放大/关闭按钮，也不置顶；是否在失去焦点时自动退场由设置项 <c>TranslateMiniWindowAutoClose</c> 决定。
+/// 不提供缩小/放大/关闭按钮，置顶显示（避免被贴图遮挡）；是否在失去焦点时自动退场由设置项 <c>TranslateMiniWindowAutoClose</c> 决定。
 /// 常驻单例：重复翻译复用同一个窗口刷新内容。
 /// </summary>
 public partial class TranslateMiniWindow : Window
@@ -157,6 +157,8 @@ public partial class TranslateMiniWindow : Window
         DispatcherTimer.RunOnce(() => Opacity = 1, TimeSpan.FromMilliseconds(60));
 
         PositionNearAnchor();
+        Topmost = true;
+        Activate();
         StartTranslation();
     }
 
