@@ -595,6 +595,7 @@ public partial class SettingsWindow : Window
         RadTranslateStreamOff.IsChecked = !s.TranslateStreamEnabled;
 
         string miniPos = AppSettings.NormalizeTranslateMiniWindowPosition(s.TranslateMiniWindowPosition);
+        if (RadTranslateMiniPosOff != null) RadTranslateMiniPosOff.IsChecked = miniPos == AppSettings.TranslateMiniWindowPosDisabled;
         RadTranslateMiniPosFollow.IsChecked = miniPos == "FollowSelection";
         RadTranslateMiniPosCenter.IsChecked = miniPos == "CenterScreen";
         RadTranslateMiniPosBottomCenter.IsChecked = miniPos == "BottomCenter";
@@ -934,9 +935,10 @@ public partial class SettingsWindow : Window
         RadTranslateImageToText.IsCheckedChanged += (_, _) => { AutoSaveSettings(); UpdateTranslateTextOnlyRows(); };
         RadTranslateImageToImage.IsCheckedChanged += (_, _) => { AutoSaveSettings(); UpdateTranslateTextOnlyRows(); };
 
-        RadTranslateMiniPosFollow.IsCheckedChanged += (_, _) => AutoSaveSettings();
-        RadTranslateMiniPosCenter.IsCheckedChanged += (_, _) => AutoSaveSettings();
-        RadTranslateMiniPosBottomCenter.IsCheckedChanged += (_, _) => AutoSaveSettings();
+        if (RadTranslateMiniPosOff != null) RadTranslateMiniPosOff.IsCheckedChanged += (_, _) => { AutoSaveSettings(); UpdateTranslateTextOnlyRows(); };
+        RadTranslateMiniPosFollow.IsCheckedChanged += (_, _) => { AutoSaveSettings(); UpdateTranslateTextOnlyRows(); };
+        RadTranslateMiniPosCenter.IsCheckedChanged += (_, _) => { AutoSaveSettings(); UpdateTranslateTextOnlyRows(); };
+        RadTranslateMiniPosBottomCenter.IsCheckedChanged += (_, _) => { AutoSaveSettings(); UpdateTranslateTextOnlyRows(); };
 
         RadTranslateMiniAutoCloseOff.IsCheckedChanged += (_, _) => AutoSaveSettings();
         RadTranslateMiniAutoCloseOn.IsCheckedChanged += (_, _) => AutoSaveSettings();
@@ -1161,7 +1163,9 @@ public partial class SettingsWindow : Window
             _settings.TranslateUseCloudImageApi = RadTranslateImgEngineCloud?.IsChecked == true;
             if (RadTranslateStreamOn != null) _settings.TranslateStreamEnabled = RadTranslateStreamOn.IsChecked == true;
 
-            if (RadTranslateMiniPosCenter?.IsChecked == true)
+            if (RadTranslateMiniPosOff?.IsChecked == true)
+                _settings.TranslateMiniWindowPosition = AppSettings.TranslateMiniWindowPosDisabled;
+            else if (RadTranslateMiniPosCenter?.IsChecked == true)
                 _settings.TranslateMiniWindowPosition = "CenterScreen";
             else if (RadTranslateMiniPosBottomCenter?.IsChecked == true)
                 _settings.TranslateMiniWindowPosition = "BottomCenter";
@@ -2473,6 +2477,8 @@ public partial class SettingsWindow : Window
         bool isImageMode = RadTranslateImageToImage?.IsChecked == true;
         if (PnlTranslateTextOnly != null)
             PnlTranslateTextOnly.IsVisible = isTextMode;
+        if (PnlTranslateMiniOptions != null)
+            PnlTranslateMiniOptions.IsVisible = isTextMode && RadTranslateMiniPosOff?.IsChecked != true;
 
         if (PnlTranslateImageOnly != null)
         {
@@ -8032,9 +8038,9 @@ public partial class SettingsWindow : Window
             Page = SettingsPage.Translate,
             Category = "OCR与翻译",
             Title = "极简翻译小窗位置与行为",
-            Description = "快捷翻译浮层小窗的停靠位置（跟随选区 / 屏幕居中）、自动关闭与自动复制选项。",
-            Keywords = "xiaochuang mini 极简浮窗 跟随选区 居中 自动关闭 自动复制 翻译小窗",
-            GetTarget = () => RadTranslateMiniPosFollow
+            Description = "快捷翻译浮层小窗的停靠位置（关闭 / 跟随鼠标 / 屏幕居中 / 中下）、自动关闭与自动复制选项；关闭后直接打开完整翻译窗口。",
+            Keywords = "xiaochuang mini 极简浮窗 关闭 禁用 跟随鼠标 跟随选区 居中 中下 自动关闭 自动复制 翻译小窗 完整翻译窗口",
+            GetTarget = () => RadTranslateMiniPosOff ?? RadTranslateMiniPosFollow
         });
 
         // 5. AI 模型

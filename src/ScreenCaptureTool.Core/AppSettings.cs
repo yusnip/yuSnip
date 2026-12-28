@@ -286,7 +286,9 @@ namespace ScreenCaptureTool.Core
         public string ModelIdleLocalMt = "Follow";
         /// <summary>图片到文本按段流式翻译，逐段展示原译文对照（默认关闭，旧配置缺键也关闭）。</summary>
         public bool TranslateStreamEnabled = false;
-        /// <summary>极简翻译浮窗位置：FollowSelection（跟随鼠标，在光标右下角弹出，默认）/ CenterScreen（屏幕居中）。值名沿用旧配置不改。</summary>
+        /// <summary>极简翻译浮窗位置值：关闭（跳过浮窗，直接打开完整翻译窗口）。</summary>
+        public const string TranslateMiniWindowPosDisabled = "Disabled";
+        /// <summary>极简翻译浮窗位置：FollowSelection（跟随鼠标，在光标右下角弹出，默认）/ CenterScreen（屏幕居中）/ BottomCenter（中下）/ Disabled（关闭，直接打开完整翻译窗口）。值名沿用旧配置不改。</summary>
         public string TranslateMiniWindowPosition = "FollowSelection";
         /// <summary>极简翻译浮窗是否在失去焦点后自动关闭（默认 true）。关掉后便签常驻，直到按 Esc 或升级到编辑窗。</summary>
         public bool TranslateMiniWindowAutoClose = true;
@@ -364,9 +366,14 @@ namespace ScreenCaptureTool.Core
             return "FollowMouse";
         }
 
-        /// <summary>规范化极简翻译浮窗位置代码（仅允许 FollowSelection / CenterScreen / BottomCenter，其余回退 FollowSelection）。</summary>
+        /// <summary>规范化极简翻译浮窗位置代码（仅允许 FollowSelection / CenterScreen / BottomCenter / Disabled，其余回退 FollowSelection）。</summary>
         public static string NormalizeTranslateMiniWindowPosition(string value)
         {
+            if (string.Equals(value, TranslateMiniWindowPosDisabled, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(value, "Off", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(value, "None", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(value, "关闭", StringComparison.OrdinalIgnoreCase))
+                return TranslateMiniWindowPosDisabled;
             if (string.Equals(value, "CenterScreen", StringComparison.OrdinalIgnoreCase))
                 return "CenterScreen";
             if (string.Equals(value, "BottomCenter", StringComparison.OrdinalIgnoreCase))

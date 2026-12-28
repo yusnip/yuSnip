@@ -357,6 +357,15 @@ public static class TranslationFlow
                 return;
             }
 
+            if (string.Equals(
+                    AppSettings.NormalizeTranslateMiniWindowPosition(settings.TranslateMiniWindowPosition),
+                    AppSettings.TranslateMiniWindowPosDisabled,
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                OpenEditor(sourceText, settings, sourceImagePng, ocrLines);
+                return;
+            }
+
             TranslateMiniWindow.ShowForText(sourceText, settings, anchor, sourceImagePng, ocrLines);
         }
         catch (Exception ex)
@@ -366,9 +375,33 @@ public static class TranslationFlow
         }
     }
 
-    /// <summary>直接打开编辑窗口并翻译（长文本，或有原文无译文的升级场景）。</summary>
-    public static void OpenEditor(string sourceText, AppSettings settings)
+    /// <summary>直接打开编辑窗口并翻译（长文本、关闭极简浮窗，或有原文无译文的升级场景）。</summary>
+    public static void OpenEditor(string sourceText, AppSettings settings,
+        byte[]? sourceImagePng = null,
+        System.Collections.Generic.IReadOnlyList<OcrLineRegion>? ocrLines = null)
     {
+        if (sourceImagePng is { Length: > 0 } || ocrLines is { Count: > 0 })
+        {
+            var config = settings.ToTranslationConfig();
+            var (_, effTgt, switched, detected) = LanguageDetector.ResolveLanguages(
+                sourceText, config.SourceLanguage, config.TargetLanguage, config.SecondaryTargetLanguage);
+            var initial = new TranslationResult
+            {
+                SourceText = sourceText,
+                TargetText = string.Empty,
+                SourceLanguage = config.SourceLanguage,
+                TargetLanguage = switched ? effTgt : config.TargetLanguage,
+                DetectedSourceLanguage = detected == TranslationLanguage.Auto ? null : detected,
+                Engine = GetEngineName(config),
+                SourceImagePng = sourceImagePng,
+                OcrLines = ocrLines,
+            };
+            var editor = TranslationResultWindow.FromResult(initial, settings);
+            editor.Show();
+            editor.Activate();
+            return;
+        }
+
         var win = TranslationResultWindow.ForText(sourceText, settings);
         win.Show();
         win.Activate();

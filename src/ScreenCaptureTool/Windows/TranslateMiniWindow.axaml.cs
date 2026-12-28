@@ -94,6 +94,10 @@ public partial class TranslateMiniWindow : Window
 
         // 快捷键走隧道预览：焦点在可选中文字上时 Esc / Ctrl+C 也能收到
         AddHandler(KeyDownEvent, OnPreviewKeyDown, RoutingStrategies.Tunnel, true);
+
+        // 在原文/译文框之间切换焦点时清掉另一框的残留选区，确保 Ctrl+C 永远复制当前所选内容
+        TxtSource.GotFocus += (_, _) => TxtTarget.ClearSelection();
+        TxtTarget.GotFocus += (_, _) => TxtSource.ClearSelection();
     }
 
     // ── 工厂入口 ──────────────────────────────────────────────
@@ -147,6 +151,8 @@ public partial class TranslateMiniWindow : Window
         _sourceImagePng = sourceImagePng;
         _ocrLines = ocrLines;
         _retryCount = 0;
+        TxtSource.ClearSelection();
+        TxtTarget.ClearSelection();
         TxtSource.Text = _sourceText;
 
         ApplyLanguagePair();
@@ -607,8 +613,16 @@ public partial class TranslateMiniWindow : Window
             var target = new SelectableTextBlock { Text = "等待翻译…", Classes = { "miniStreamTarget" } };
             foreach (var text in new[] { original, target })
             {
+                text.GotFocus += (_, _) => ClearOtherStreamSelections(text);
                 var selected = new MenuItem { Header = "复制选中内容" };
-                selected.Click += (_, _) => { if (!string.IsNullOrEmpty(text.SelectedText)) ClipboardService.SetText(text.SelectedText); };
+                selected.Click += (_, _) =>
+                {
+                    if (!string.IsNullOrEmpty(text.SelectedText))
+                    {
+                        ClipboardService.SetText(text.SelectedText);
+                        ShowCopiedFeedback("选中内容");
+                    }
+                };
                 var full = new MenuItem { Header = ReferenceEquals(text, original) ? "复制完整原文" : "复制完整译文" };
                 full.Click += (_, _) => { if (ReferenceEquals(text, original)) CopySource(); else CopyTarget(); };
                 text.ContextMenu = new ContextMenu { Items = { selected, full } };
@@ -617,6 +631,66 @@ public partial class TranslateMiniWindow : Window
             _streamTargets.Add(target);
             StreamPairs.Children.Add(new StackPanel { Spacing = 2, Children = { original, target } });
         }
+    }
+
+    private void ClearOtherStreamSelections(SelectableTextBlock active)
+    {
+        foreach (var tb in _streamTexts)
+        {
+            if (!ReferenceEquals(tb, active) && tb.SelectionStart != tb.SelectionEnd)
+                tb.ClearSelection();
+        }
+    }
+
+    private bool TryGetSelectedText(object? eventSource, out string selectedText, out string label)
+    {
+        selectedText = string.Empty;
+        label = "选中内容";
+
+        if (_streaming)
+        {
+            if (eventSource is SelectableTextBlock srcTb && srcTb.IsVisible && !string.IsNullOrEmpty(srcTb.SelectedText))
+            {
+                selectedText = srcTb.SelectedText;
+                return true;
+            }
+            if (FocusManager?.GetFocusedElement() is SelectableTextBlock focusedTb && focusedTb.IsVisible && !string.IsNullOrEmpty(focusedTb.SelectedText))
+            {
+                selectedText = focusedTb.SelectedText;
+                return true;
+            }
+            foreach (var tb in _streamTexts)
+            {
+                if (tb.IsVisible && !string.IsNullOrEmpty(tb.SelectedText))
+                {
+                    selectedText = tb.SelectedText;
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        if (eventSource is SelectableTextBlock nonStreamSrc && nonStreamSrc.IsVisible && !string.IsNullOrEmpty(nonStreamSrc.SelectedText))
+        {
+            selectedText = nonStreamSrc.SelectedText;
+            return true;
+        }
+        if (FocusManager?.GetFocusedElement() is SelectableTextBlock nonStreamFocused && nonStreamFocused.IsVisible && !string.IsNullOrEmpty(nonStreamFocused.SelectedText))
+        {
+            selectedText = nonStreamFocused.SelectedText;
+            return true;
+        }
+        if (TxtSource.IsVisible && !string.IsNullOrEmpty(TxtSource.SelectedText))
+        {
+            selectedText = TxtSource.SelectedText;
+            return true;
+        }
+        if (TxtTarget.IsVisible && !string.IsNullOrEmpty(TxtTarget.SelectedText))
+        {
+            selectedText = TxtTarget.SelectedText;
+            return true;
+        }
+        return false;
     }
 
     private void ShowDocumentStream(string source, TextTranslationResult snapshot)
@@ -653,6 +727,8 @@ public partial class TranslateMiniWindow : Window
         SkeletonPanel.IsVisible = !_streaming;
         StreamScroll.IsVisible = _streaming;
         TxtSource.IsVisible = SourceDivider.IsVisible = !_streaming;
+        TxtSource.ClearSelection();
+        TxtTarget.ClearSelection();
         BtnOpenEditor.IsEnabled = true;
         TxtTarget.IsVisible = false;
         ErrorPanel.IsVisible = false;
@@ -821,7 +897,7 @@ public partial class TranslateMiniWindow : Window
         if (!string.IsNullOrEmpty(sel))
         {
             ClipboardService.SetText(sel);
-            ShowCopiedFeedback("原文");
+            ShowCopiedFeedback("选中内容");
         }
         else
         {
@@ -835,7 +911,7 @@ public partial class TranslateMiniWindow : Window
         if (!string.IsNullOrEmpty(sel))
         {
             ClipboardService.SetText(sel);
-            ShowCopiedFeedback("译文");
+            ShowCopiedFeedback("选中内容");
         }
         else
         {
@@ -845,7 +921,19 @@ public partial class TranslateMiniWindow : Window
 
     private void CopyTarget()
     {
-        if (_streaming && _translating) _targetText = _streamText.ToString();
+        if (_streaming && _translating)
+        {
+            if (_streamText.Length > 0)
+            {
+                _targetText = _streamText.ToString();
+            }
+            else if (_streamTargets.Count > 0)
+            {
+                _targetText = string.Join("\n\n", _streamTargets
+                    .Select(t => t.Text)
+                    .Where(t => !string.IsNullOrEmpty(t) && t != "等待翻译…" && t != "尚未翻译"));
+            }
+        }
         if (string.IsNullOrEmpty(_targetText)) return;
         ClipboardService.SetText(_targetText);
         ShowCopiedFeedback("译文");
@@ -926,15 +1014,10 @@ public partial class TranslateMiniWindow : Window
             {
                 CopySource();
             }
-            else if (!string.IsNullOrEmpty(TxtSource.SelectedText))
+            else if (TryGetSelectedText(e.Source, out string selectedText, out string label))
             {
-                ClipboardService.SetText(TxtSource.SelectedText);
-                ShowCopiedFeedback("原文");
-            }
-            else if (!string.IsNullOrEmpty(TxtTarget.SelectedText))
-            {
-                ClipboardService.SetText(TxtTarget.SelectedText);
-                ShowCopiedFeedback("译文");
+                ClipboardService.SetText(selectedText);
+                ShowCopiedFeedback(label);
             }
             else
             {

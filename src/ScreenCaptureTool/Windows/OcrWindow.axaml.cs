@@ -4343,47 +4343,22 @@ public partial class OcrWindow : Window
     #region 图片预览缩放与平移
 
     /// <summary>
-    /// 按图片宽高比自适应主体分栏（每次内容更新均完整重应用，幂等）：
-    /// 宽 &gt; 高×1.5（明显横图）→ 上下分栏（原图在上、文本在下，原图高度占比按图比例自适应 45%~60%，图越扁占比越小）；
-    /// 其余（竖图 / 方图 / 轻横图）→ 左右分栏（原图左 47%、文本右 53%）。
+    /// 统一使用左右分栏（原图左 47%、文本右 53%），幂等。
     /// </summary>
     private void ApplyAdaptiveLayout()
     {
         if (_imgW <= 0 || _imgH <= 0) return;
 
-        // 仅明显横图（宽比高多 50% 以上）才转上下分栏，接近方形的图保持左右分栏
-        bool portrait = _imgW <= _imgH * 1.5;
-
-        if (portrait)
-        {
-            // 竖图/方图/轻横图：左右分栏（XAML 默认布局）
-            BodyGrid.ColumnDefinitions = new ColumnDefinitions("4.7*,1,5.3*");
-            BodyGrid.RowDefinitions.Clear();
-            Grid.SetRow(ImgPane, 0);
-            Grid.SetColumn(ImgPane, 0);
-            Grid.SetRow(BodySplitter, 0);
-            Grid.SetColumn(BodySplitter, 1);
-            Grid.SetRow(TxtPane, 0);
-            Grid.SetColumn(TxtPane, 2);
-            BodySplitter.Width = 1;
-            BodySplitter.Height = double.NaN;
-        }
-        else
-        {
-            // 明显横图：上下分栏，原图高度占比 = 0.6 × 高宽比，限制 45%~60%
-            double frac = Math.Clamp(0.6 * _imgH / _imgW, 0.45, 0.60);
-            int top = (int)Math.Round(frac * 100);
-            BodyGrid.RowDefinitions = new RowDefinitions($"{top}*,1,{100 - top}*");
-            BodyGrid.ColumnDefinitions.Clear();
-            Grid.SetRow(ImgPane, 0);
-            Grid.SetColumn(ImgPane, 0);
-            Grid.SetRow(BodySplitter, 1);
-            Grid.SetColumn(BodySplitter, 0);
-            Grid.SetRow(TxtPane, 2);
-            Grid.SetColumn(TxtPane, 0);
-            BodySplitter.Height = 1;
-            BodySplitter.Width = double.NaN;
-        }
+        BodyGrid.ColumnDefinitions = new ColumnDefinitions("4.7*,1,5.3*");
+        BodyGrid.RowDefinitions.Clear();
+        Grid.SetRow(ImgPane, 0);
+        Grid.SetColumn(ImgPane, 0);
+        Grid.SetRow(BodySplitter, 0);
+        Grid.SetColumn(BodySplitter, 1);
+        Grid.SetRow(TxtPane, 0);
+        Grid.SetColumn(TxtPane, 2);
+        BodySplitter.Width = 1;
+        BodySplitter.Height = double.NaN;
 
         // 分栏变化后重新自适应图片缩放
         if (_fitMode && _image != null)

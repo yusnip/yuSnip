@@ -2554,25 +2554,14 @@
                                         <StackPanel x:Name="PnlTranslateTextOnly" Spacing="12" IsVisible="False">
                                             <controls:ContinuousBorder Classes="softDivider" />
                                             <Grid Classes="fieldRow" ColumnDefinitions="*,Auto">
-                                                <StackPanel Classes="fieldInfo" Grid.Column="0" VerticalAlignment="Center">
-                                                    <TextBlock Text="流式翻译" Classes="fieldLabel" />
-                                                    <TextBlock Text="整段一次送译，返回后本地整理双语；支持的服务边收边显示" Classes="fieldHint" />
-                                                </StackPanel>
-                                                <controls:ContinuousBorder Grid.Column="1" Classes="segmentedGroup">
-                                                    <StackPanel Orientation="Horizontal">
-                                                        <RadioButton x:Name="RadTranslateStreamOff" GroupName="GrpTranslateStream" Classes="segmented" Content="关闭" />
-                                                        <RadioButton x:Name="RadTranslateStreamOn" GroupName="GrpTranslateStream" Classes="segmented" Content="开启" />
-                                                    </StackPanel>
-                                                </controls:ContinuousBorder>
-                                            </Grid>
-                                            <controls:ContinuousBorder Classes="softDivider" />
-                                            <Grid Classes="fieldRow" ColumnDefinitions="*,Auto">
-                                                <StackPanel Classes="fieldInfo" Grid.Column="0" VerticalAlignment="Center">
+                                                <StackPanel Classes="fieldInfo" Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
                                                     <TextBlock Text="极简浮窗位置" Classes="fieldLabel" />
-                                                    <TextBlock Text="译文浮窗弹出在鼠标旁、屏幕正中还是中下位置" Classes="fieldHint" />
+                                                    <TextBlock Text="译文浮窗的弹出位置；选「关闭」后跳过浮窗，直接打开完整翻译窗口。" Classes="fieldHint" TextWrapping="Wrap" />
                                                 </StackPanel>
                                                 <controls:ContinuousBorder Grid.Column="1" Classes="segmentedGroup">
                                                     <StackPanel Orientation="Horizontal">
+                                                        <RadioButton x:Name="RadTranslateMiniPosOff" GroupName="GrpTranslateMiniPos" Classes="segmented" Content="关闭" ToolTip.Tip="不弹出极简浮窗，直接打开完整翻译结果窗口" />
+                                                        <Rectangle Classes="segmentedDivider" />
                                                         <RadioButton x:Name="RadTranslateMiniPosFollow" GroupName="GrpTranslateMiniPos" Classes="segmented" Content="跟随鼠标" ToolTip.Tip="在鼠标光标右下角弹出，越界时自动翻到光标左侧或上方" />
                                                         <Rectangle Classes="segmentedDivider" />
                                                         <RadioButton x:Name="RadTranslateMiniPosCenter" GroupName="GrpTranslateMiniPos" Classes="segmented" Content="屏幕居中" ToolTip.Tip="在当前屏幕工作区正中央弹出" />
@@ -2581,33 +2570,48 @@
                                                     </StackPanel>
                                                 </controls:ContinuousBorder>
                                             </Grid>
-                                            <controls:ContinuousBorder Classes="softDivider" />
-                                            <Grid Classes="fieldRow" ColumnDefinitions="*,Auto">
-                                                <StackPanel Classes="fieldInfo" Grid.Column="0" VerticalAlignment="Center">
-                                                    <TextBlock Text="失去焦点后自动关闭" Classes="fieldLabel" />
-                                                    <TextBlock Text="关闭后译文便签常驻，直到按 Esc 或双击进入编辑窗" Classes="fieldHint" />
-                                                </StackPanel>
-                                                <controls:ContinuousBorder Grid.Column="1" Classes="segmentedGroup">
-                                                    <StackPanel Orientation="Horizontal">
-                                                        <RadioButton x:Name="RadTranslateMiniAutoCloseOff" GroupName="GrpTranslateMiniAutoClose" Classes="segmented" Content="关闭" />
-                                                        <RadioButton x:Name="RadTranslateMiniAutoCloseOn" GroupName="GrpTranslateMiniAutoClose" Classes="segmented" Content="开启" />
+                                            <StackPanel x:Name="PnlTranslateMiniOptions" Spacing="12">
+                                                <controls:ContinuousBorder Classes="softDivider" />
+                                                <Grid Classes="fieldRow" ColumnDefinitions="*,Auto">
+                                                    <StackPanel Classes="fieldInfo" Grid.Column="0" VerticalAlignment="Center">
+                                                        <TextBlock Text="流式翻译" Classes="fieldLabel" />
+                                                        <TextBlock Text="整段一次送译，返回后本地整理双语；支持的服务边收边显示" Classes="fieldHint" />
                                                     </StackPanel>
-                                                </controls:ContinuousBorder>
-                                            </Grid>
-                                            <controls:ContinuousBorder Classes="softDivider" />
-                                            <Grid Classes="fieldRow" ColumnDefinitions="*,Auto">
-                                                <StackPanel Classes="fieldInfo" Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
-                                                    <TextBlock Text="翻译后写入剪贴板" Classes="fieldLabel" />
-                                                    <TextBlock Text="全部翻译完成后自动复制，会覆盖剪贴板原有内容；关闭则需手动复制。"
-                                                               Classes="fieldHint" TextWrapping="Wrap" />
-                                                </StackPanel>
-                                                <controls:ContinuousBorder Grid.Column="1" Classes="segmentedGroup">
-                                                    <StackPanel Orientation="Horizontal">
-                                                        <RadioButton x:Name="RadTranslateMiniCopyOff" GroupName="GrpTranslateMiniCopy" Classes="segmented" Content="关闭" />
-                                                        <RadioButton x:Name="RadTranslateMiniCopyOn" GroupName="GrpTranslateMiniCopy" Classes="segmented" Content="开启" />
+                                                    <controls:ContinuousBorder Grid.Column="1" Classes="segmentedGroup">
+                                                        <StackPanel Orientation="Horizontal">
+                                                            <RadioButton x:Name="RadTranslateStreamOff" GroupName="GrpTranslateStream" Classes="segmented" Content="关闭" />
+                                                            <RadioButton x:Name="RadTranslateStreamOn" GroupName="GrpTranslateStream" Classes="segmented" Content="开启" />
+                                                        </StackPanel>
+                                                    </controls:ContinuousBorder>
+                                                </Grid>
+                                                <controls:ContinuousBorder Classes="softDivider" />
+                                                <Grid Classes="fieldRow" ColumnDefinitions="*,Auto">
+                                                    <StackPanel Classes="fieldInfo" Grid.Column="0" VerticalAlignment="Center">
+                                                        <TextBlock Text="失去焦点后自动关闭" Classes="fieldLabel" />
+                                                        <TextBlock Text="关闭后译文便签常驻，直到按 Esc 或双击进入编辑窗" Classes="fieldHint" />
                                                     </StackPanel>
-                                                </controls:ContinuousBorder>
-                                            </Grid>
+                                                    <controls:ContinuousBorder Grid.Column="1" Classes="segmentedGroup">
+                                                        <StackPanel Orientation="Horizontal">
+                                                            <RadioButton x:Name="RadTranslateMiniAutoCloseOff" GroupName="GrpTranslateMiniAutoClose" Classes="segmented" Content="关闭" />
+                                                            <RadioButton x:Name="RadTranslateMiniAutoCloseOn" GroupName="GrpTranslateMiniAutoClose" Classes="segmented" Content="开启" />
+                                                        </StackPanel>
+                                                    </controls:ContinuousBorder>
+                                                </Grid>
+                                                <controls:ContinuousBorder Classes="softDivider" />
+                                                <Grid Classes="fieldRow" ColumnDefinitions="*,Auto">
+                                                    <StackPanel Classes="fieldInfo" Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
+                                                        <TextBlock Text="翻译后写入剪贴板" Classes="fieldLabel" />
+                                                        <TextBlock Text="全部翻译完成后自动复制，会覆盖剪贴板原有内容；关闭则需手动复制。"
+                                                                   Classes="fieldHint" TextWrapping="Wrap" />
+                                                    </StackPanel>
+                                                    <controls:ContinuousBorder Grid.Column="1" Classes="segmentedGroup">
+                                                        <StackPanel Orientation="Horizontal">
+                                                            <RadioButton x:Name="RadTranslateMiniCopyOff" GroupName="GrpTranslateMiniCopy" Classes="segmented" Content="关闭" />
+                                                            <RadioButton x:Name="RadTranslateMiniCopyOn" GroupName="GrpTranslateMiniCopy" Classes="segmented" Content="开启" />
+                                                        </StackPanel>
+                                                    </controls:ContinuousBorder>
+                                                </Grid>
+                                            </StackPanel>
                                         </StackPanel>
                                         <!-- 仅「图片到图片」模式下显示：百度/有道可选「本机合成 / 云端原厂」；使用本机背景修复时显示「背景修复精度」 -->
                                         <StackPanel x:Name="PnlTranslateImageOnly" Spacing="12" IsVisible="False">
