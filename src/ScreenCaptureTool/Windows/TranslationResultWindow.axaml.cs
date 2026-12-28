@@ -723,44 +723,41 @@ public partial class TranslationResultWindow : Window
         _isTallImage = _hasImage && aspect <= 0.4;
         _imageOnTop = _isWideStrip || (_hasImage && Bounds.Width > 0 && Bounds.Width < 680);
 
-        int lineCount = Math.Max(1, _alignedLines.Count);
-        double avgSrcLen = ComputeAverageSourceLength();
-        int totalChars = _lineSourceText.Length;
+        var (waW, waH) = GetActiveWorkAreaDip();
+        double maxW = Math.Max(MinWidth, waW - 40);
+        double maxH = Math.Max(MinHeight, waH - 40);
 
         if (!_hasImage)
         {
-            double targetW = Math.Clamp(580 + Math.Min(totalChars, 600) * 0.42, 600, 860);
-            double targetH = Math.Clamp(340 + lineCount * 24, 390, 580);
-            Width = Math.Round(targetW);
-            Height = Math.Round(targetH);
+            double targetW = Math.Clamp(waW * 0.46, 720, 1040);
+            double targetH = Math.Clamp(waH * 0.60, 480, 720);
+            Width = Math.Round(Math.Min(targetW, maxW));
+            Height = Math.Round(Math.Min(targetH, maxH));
         }
         else if (_imageOnTop)
         {
-            double targetW = Math.Clamp(Math.Max(_imgPixelW + 100, avgSrcLen < 20 ? 600 : 720), 600, 960);
-            double stripH = Math.Clamp(_imgPixelH + 84, 126, 210);
-            double textRows = avgSrcLen < 20 ? Math.Ceiling(lineCount / 2.5) : lineCount;
-            double textH = Math.Clamp(textRows * 50 + 96, 250, 420);
-            double totalH = Math.Clamp(80 + 25 + 1 + stripH + textH, 420, 650);
-            _splitRatio = Math.Clamp(stripH / Math.Max(1, totalH - 106), 0.24, 0.50);
-            Width = Math.Round(targetW);
-            Height = Math.Round(totalH);
+            double targetW = Math.Clamp(Math.Max(_imgPixelW + 100, waW * 0.56), 820, 1280);
+            double targetH = Math.Clamp(waH * 0.66, 520, 800);
+            double stripH = Math.Clamp(_imgPixelH + 84, 140, 240);
+            _splitRatio = Math.Clamp(stripH / Math.Max(1, targetH - 106), 0.24, 0.48);
+            Width = Math.Round(Math.Min(targetW, maxW));
+            Height = Math.Round(Math.Min(targetH, maxH));
         }
         else
         {
-            double imgColW = Math.Clamp(260 + Math.Min(_imgPixelW, 560) * 0.30, 290, 440);
-            double txtColW = Math.Clamp(360 + Math.Min(avgSrcLen, 50) * 3.6 + (aspect < 0.9 ? 40 : 0), 380, 560);
-            double totalW = Math.Clamp(imgColW + txtColW + 1, 720, 1040);
-            _splitRatio = Math.Clamp(imgColW / Math.Max(1, totalW - 1), 0.34, 0.52);
-            Width = Math.Round(totalW);
-            Height = Math.Round(Math.Clamp(Math.Max(420.0, 310.0 + Math.Min(lineCount, 12) * 28.0), 440.0, 680.0));
+            double targetW = Math.Clamp(waW * 0.62, 920, 1440);
+            double targetH = Math.Clamp(waH * 0.72, 580, 920);
+            _splitRatio = aspect < 0.85 ? 0.42 : 0.46;
+            Width = Math.Round(Math.Min(targetW, maxW));
+            Height = Math.Round(Math.Min(targetH, maxH));
         }
 
         double savedW = AppSettings.Current.TranslationResultWindowWidth;
         double savedH = AppSettings.Current.TranslationResultWindowHeight;
         if (savedW >= MinWidth && savedH >= MinHeight)
         {
-            Width = Math.Round(savedW);
-            Height = Math.Round(savedH);
+            Width = Math.Round(Math.Min(savedW, maxW));
+            Height = Math.Round(Math.Min(savedH, maxH));
             if (_hasImage && !_isWideStrip)
             {
                 _imageOnTop = Width < 680;
@@ -910,17 +907,32 @@ public partial class TranslationResultWindow : Window
         Grid.SetRow(child, row);
     }
 
+    private (double WaW, double WaH) GetActiveWorkAreaDip()
+    {
+        try
+        {
+            Avalonia.Platform.Screen? screen = null;
+            if (ScreenCaptureTool.Platform.NativeMethods.GetCursorPos(out var pt))
+                screen = Screens.ScreenFromPoint(new PixelPoint(pt.X, pt.Y));
+            screen ??= Screens.Primary ?? Screens.All.FirstOrDefault();
+            if (screen != null)
+            {
+                double scale = screen.Scaling > 0 ? screen.Scaling : 1.0;
+                double waW = screen.WorkingArea.Width / scale;
+                double waH = screen.WorkingArea.Height / scale;
+                if (waW > 0 && waH > 0)
+                    return (waW, waH);
+            }
+        }
+        catch { }
+        return (1920, 1040);
+    }
+
     private void EnsureWindowSizeWithinScreen()
     {
         try
         {
-            var screen = Screens.Primary ?? Screens.All.FirstOrDefault();
-            if (screen == null) return;
-            double scale = screen.Scaling > 0 ? screen.Scaling : 1.0;
-            double waW = screen.WorkingArea.Width / scale;
-            double waH = screen.WorkingArea.Height / scale;
-            if (waW <= 0 || waH <= 0) return;
-
+            var (waW, waH) = GetActiveWorkAreaDip();
             if (Width > waW - 40) Width = Math.Max(MinWidth, waW - 40);
             if (Height > waH - 40) Height = Math.Max(MinHeight, waH - 40);
         }
