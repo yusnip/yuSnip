@@ -1753,14 +1753,20 @@
                                             <controls:ContinuousBorder Classes="softDivider" />
 
                                             <Grid Classes="fieldRow" ColumnDefinitions="*,Auto">
-                                                <StackPanel Classes="fieldInfo" Grid.Column="0" VerticalAlignment="Center">
-                                                    <TextBlock Text="贴图内文本可选择" Classes="fieldLabel" />
-                                                    <TextBlock Text="开启后，允许在贴图上直接拖拽选中并复制文字。" Classes="fieldHint" />
+                                                <StackPanel Classes="fieldInfo" Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
+                                                    <TextBlock Text="贴图文字识别" Classes="fieldLabel" />
+                                                    <TextBlock Text="按需识别仅在按住 Alt、右键选字或荧光笔时识别；后台预热打开后空闲静默准备；直接可选打开即允许拖选复制。" Classes="fieldHint" TextWrapping="Wrap" />
                                                 </StackPanel>
-                                                <controls:ContinuousBorder Grid.Column="1" Classes="segmentedGroup">
+                                                <controls:ContinuousBorder Grid.Column="1" Classes="segmentedGroup" VerticalAlignment="Center">
                                                     <StackPanel Orientation="Horizontal">
-                                                        <RadioButton x:Name="RadStickerTextSelectableOff" GroupName="GrpStickerTextSelectable" Classes="segmented" Content="关闭" />
-                                                        <RadioButton x:Name="RadStickerTextSelectableOn" GroupName="GrpStickerTextSelectable" Classes="segmented" Content="开启" />
+                                                        <RadioButton x:Name="RadStickerOcrOnDemand" GroupName="GrpStickerOcrMode" Classes="segmented" Content="按需识别"
+                                                                     ToolTip.Tip="打开贴图时不自动运行 OCR，零后台占用；按住 Alt 选词、右键「文本可选择」或使用荧光笔时再按需识别" />
+                                                        <Rectangle Classes="segmentedDivider" />
+                                                        <RadioButton x:Name="RadStickerOcrPrewarm" GroupName="GrpStickerOcrMode" Classes="segmented" Content="后台预热"
+                                                                     ToolTip.Tip="打开贴图静置片刻后在后台低优先级预热 OCR（拖动与缩放期间自动延后），按住 Alt 即可快速选词" />
+                                                        <Rectangle Classes="segmentedDivider" />
+                                                        <RadioButton x:Name="RadStickerOcrDirectSelect" GroupName="GrpStickerOcrMode" Classes="segmented" Content="直接可选"
+                                                                     ToolTip.Tip="打开贴图即直接进入文本可选择状态，无需按住 Alt 即可拖拽选字复制" />
                                                     </StackPanel>
                                                 </controls:ContinuousBorder>
                                             </Grid>
@@ -2262,84 +2268,82 @@
                             </StackPanel>
 
 
-                            <!-- ============ OCR与翻译 ============ -->
+                            <!-- ============ OCR 与翻译 ============ -->
                             <StackPanel x:Name="PanelTranslate" Spacing="24" IsVisible="False">
                                 <StackPanel Spacing="8" Margin="0,0,0,4">
-                                    <TextBlock Text="OCR与翻译" Classes="pageTitle" />
-                                        <TextBlock Text="配置文字识别结果与翻译服务（微软翻译 / AI 模型 / 本地离线模型 / 百度 / 有道）。" Classes="pageDescription" />
+                                    <TextBlock Text="OCR 与翻译" Classes="pageTitle" />
+                                    <TextBlock Text="配置文字识别结果与翻译服务（微软翻译 / AI 模型 / 本地离线模型 / 百度 / 有道）。" Classes="pageDescription" />
                                 </StackPanel>
 
-                                <!-- OCR 设置 -->
+                                <!-- 卡片 1：文字识别（OCR） -->
                                 <controls:ContinuousBorder Classes="card">
-                                    <StackPanel Spacing="12">
-                                        <Grid ColumnDefinitions="*,Auto">
-                                            <TextBlock Grid.Column="0" Text="OCR 结果处理" Classes="fieldLabel" VerticalAlignment="Center" />
-                                            <controls:ContinuousBorder Grid.Column="1" Classes="segmentedGroup">
+                                    <StackPanel Spacing="14">
+                                        <TextBlock Text="文字识别（OCR）" Classes="sectionTitle" />
+
+                                        <Grid Classes="fieldRow" ColumnDefinitions="*,Auto">
+                                            <StackPanel Classes="fieldInfo" Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
+                                                <TextBlock Text="OCR 结果处理" Classes="fieldLabel" />
+                                                <TextBlock Text="静默复制将直接把结果写入剪贴板并短暂提示，不弹出编辑窗口。" Classes="fieldHint" TextWrapping="Wrap" />
+                                            </StackPanel>
+                                            <controls:ContinuousBorder Grid.Column="1" Classes="segmentedGroup" VerticalAlignment="Center">
                                                 <StackPanel Orientation="Horizontal">
                                                     <RadioButton x:Name="RadOcrOutputWindow" GroupName="GrpOcrOutput" Classes="segmented" Content="打开编辑窗口" />
+                                                    <Rectangle Classes="segmentedDivider" />
                                                     <RadioButton x:Name="RadOcrOutputClipboard" GroupName="GrpOcrOutput" Classes="segmented" Content="静默复制" />
                                                 </StackPanel>
                                             </controls:ContinuousBorder>
                                         </Grid>
-                                        <TextBlock Text="识别完怎么处理。静默复制＝不开窗口，结果直接进剪贴板并短暂提示。" Classes="fieldHint" TextWrapping="Wrap" />
 
-                                        <controls:ContinuousBorder Classes="softDivider" />
+                                        <StackPanel x:Name="PnlOcrToastOptions" Spacing="12" IsVisible="False">
+                                            <controls:ContinuousBorder Classes="softDivider" />
 
-                                        <Grid Classes="fieldRow" ColumnDefinitions="*,Auto">
-                                            <StackPanel Classes="fieldInfo" Grid.Column="0" VerticalAlignment="Center">
-                                                <TextBlock Text="提示窗位置" Classes="fieldLabel" />
-                                                <TextBlock Text="静默复制成功时在屏幕上弹出的提示卡片位置。" Classes="fieldHint" />
-                                            </StackPanel>
-                                            <controls:ContinuousBorder Grid.Column="1" Classes="segmentedGroup">
-                                                <StackPanel Orientation="Horizontal">
-                                                    <RadioButton x:Name="RadOcrToastPosTopCenter" GroupName="GrpOcrToastPos" Classes="segmented" Content="中上" />
-                                                    <Rectangle Classes="segmentedDivider" />
-                                                    <RadioButton x:Name="RadOcrToastPosBottomCenter" GroupName="GrpOcrToastPos" Classes="segmented" Content="中下" />
-                                                    <Rectangle Classes="segmentedDivider" />
-                                                    <RadioButton x:Name="RadOcrToastPosTopRight" GroupName="GrpOcrToastPos" Classes="segmented" Content="右上" />
-                                                    <Rectangle Classes="segmentedDivider" />
-                                                    <RadioButton x:Name="RadOcrToastPosBottomRight" GroupName="GrpOcrToastPos" Classes="segmented" Content="右下" />
-                                                    <Rectangle Classes="segmentedDivider" />
-                                                    <RadioButton x:Name="RadOcrToastPosNone" GroupName="GrpOcrToastPos" Classes="segmented" Content="无" />
+                                            <Grid Classes="fieldRow" ColumnDefinitions="*,Auto">
+                                                <StackPanel Classes="fieldInfo" Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
+                                                    <TextBlock Text="提示窗位置" Classes="fieldLabel" />
+                                                    <TextBlock Text="静默复制成功时在屏幕上弹出的提示卡片位置。" Classes="fieldHint" TextWrapping="Wrap" />
                                                 </StackPanel>
-                                            </controls:ContinuousBorder>
-                                        </Grid>
+                                                <controls:ContinuousBorder Grid.Column="1" Classes="segmentedGroup" VerticalAlignment="Center">
+                                                    <StackPanel Orientation="Horizontal">
+                                                        <RadioButton x:Name="RadOcrToastPosTopCenter" GroupName="GrpOcrToastPos" Classes="segmented" Content="中上" />
+                                                        <Rectangle Classes="segmentedDivider" />
+                                                        <RadioButton x:Name="RadOcrToastPosBottomCenter" GroupName="GrpOcrToastPos" Classes="segmented" Content="中下" />
+                                                        <Rectangle Classes="segmentedDivider" />
+                                                        <RadioButton x:Name="RadOcrToastPosTopRight" GroupName="GrpOcrToastPos" Classes="segmented" Content="右上" />
+                                                        <Rectangle Classes="segmentedDivider" />
+                                                        <RadioButton x:Name="RadOcrToastPosBottomRight" GroupName="GrpOcrToastPos" Classes="segmented" Content="右下" />
+                                                        <Rectangle Classes="segmentedDivider" />
+                                                        <RadioButton x:Name="RadOcrToastPosNone" GroupName="GrpOcrToastPos" Classes="segmented" Content="无" />
+                                                    </StackPanel>
+                                                </controls:ContinuousBorder>
+                                            </Grid>
 
-                                        <Grid Classes="fieldRow" ColumnDefinitions="*,Auto">
-                                            <StackPanel Classes="fieldInfo" Grid.Column="0" VerticalAlignment="Center">
-                                                <TextBlock Text="提示窗等待时间" Classes="fieldLabel" />
-                                                <TextBlock Text="提示卡片自动消失前的停留时长，鼠标悬停期间暂停计时。" Classes="fieldHint" />
+                                            <StackPanel x:Name="PnlOcrToastSeconds" Spacing="12">
+                                                <controls:ContinuousBorder Classes="softDivider" />
+
+                                                <Grid Classes="fieldRow" ColumnDefinitions="*,Auto">
+                                                    <StackPanel Classes="fieldInfo" Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
+                                                        <TextBlock Text="提示窗等待时间" Classes="fieldLabel" />
+                                                        <TextBlock Text="提示卡片自动消失前的停留时长，鼠标悬停期间暂停计时。" Classes="fieldHint" TextWrapping="Wrap" />
+                                                    </StackPanel>
+                                                    <controls:ContinuousBorder Grid.Column="1" Classes="segmentedGroup" VerticalAlignment="Center">
+                                                        <StackPanel Orientation="Horizontal">
+                                                            <RadioButton x:Name="RadOcrToastSec3" GroupName="GrpOcrToastSec" Classes="segmented" Content="3秒" />
+                                                            <Rectangle Classes="segmentedDivider" />
+                                                            <RadioButton x:Name="RadOcrToastSec5" GroupName="GrpOcrToastSec" Classes="segmented" Content="5秒" />
+                                                            <Rectangle Classes="segmentedDivider" />
+                                                            <RadioButton x:Name="RadOcrToastSec10" GroupName="GrpOcrToastSec" Classes="segmented" Content="10秒" />
+                                                        </StackPanel>
+                                                    </controls:ContinuousBorder>
+                                                </Grid>
                                             </StackPanel>
-                                            <controls:ContinuousBorder Grid.Column="1" Classes="segmentedGroup">
-                                                <StackPanel Orientation="Horizontal">
-                                                    <RadioButton x:Name="RadOcrToastSec3" GroupName="GrpOcrToastSec" Classes="segmented" Content="3秒" />
-                                                    <Rectangle Classes="segmentedDivider" />
-                                                    <RadioButton x:Name="RadOcrToastSec5" GroupName="GrpOcrToastSec" Classes="segmented" Content="5秒" />
-                                                    <Rectangle Classes="segmentedDivider" />
-                                                    <RadioButton x:Name="RadOcrToastSec10" GroupName="GrpOcrToastSec" Classes="segmented" Content="10秒" />
-                                                </StackPanel>
-                                            </controls:ContinuousBorder>
-                                        </Grid>
+                                        </StackPanel>
                                     </StackPanel>
                                 </controls:ContinuousBorder>
 
+                                <!-- 卡片 2：翻译引擎（含所选引擎专属配置） -->
                                 <controls:ContinuousBorder Classes="card">
-                                    <StackPanel Spacing="12">
-                                        <Grid Classes="fieldRow" ColumnDefinitions="*,Auto">
-                                            <StackPanel Classes="fieldInfo" Grid.Column="0" VerticalAlignment="Center">
-                                                <TextBlock Text="启用翻译" Classes="fieldLabel" />
-                                                <TextBlock Text="关闭后隐藏截图工具栏与右键菜单的翻译入口。" Classes="fieldHint" />
-                                            </StackPanel>
-                                            <controls:ContinuousBorder Grid.Column="1" Classes="segmentedGroup" VerticalAlignment="Center">
-                                                <StackPanel Orientation="Horizontal">
-                                                    <RadioButton x:Name="RadTranslateOff" GroupName="GrpTranslateEnabled" Classes="segmented" Content="关闭" IsCheckedChanged="OnTranslateEnabledChanged" />
-                                                    <Rectangle Classes="segmentedDivider" />
-                                                    <RadioButton x:Name="RadTranslateOn" GroupName="GrpTranslateEnabled" Classes="segmented" Content="开启" IsCheckedChanged="OnTranslateEnabledChanged" />
-                                                </StackPanel>
-                                            </controls:ContinuousBorder>
-                                        </Grid>
-
-                                        <controls:ContinuousBorder x:Name="DividerTranslateEngine" Classes="softDivider" />
+                                    <StackPanel Spacing="14">
+                                        <TextBlock Text="翻译引擎" Classes="sectionTitle" />
 
                                         <Grid x:Name="RowTranslateEngine" Classes="fieldRow" ColumnDefinitions="*,Auto">
                                             <StackPanel Classes="fieldInfo" Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
@@ -2359,161 +2363,166 @@
                                                               ToolTip.Tip="需配置有道智云应用 ID 与应用密钥，支持云端文本与图片翻译，稳定性高。" />
                                             </ComboBox>
                                         </Grid>
+
+                                        <!-- AI 模型翻译专属配置 -->
+                                        <StackPanel x:Name="AiTranslateCard" Spacing="12" IsVisible="False">
+                                            <controls:ContinuousBorder Classes="softDivider" />
+
+                                            <Grid Classes="fieldRow" ColumnDefinitions="*,Auto">
+                                                <StackPanel Classes="fieldInfo" Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
+                                                    <TextBlock Text="翻译模型" Classes="fieldLabel" />
+                                                    <TextBlock x:Name="TxtTranslateAiModelHint" Text="选择「AI 模型」板块中已启用的服务商与模型；默认跟随「AI 模型」当前生效配置。" Classes="fieldHint" TextWrapping="Wrap" />
+                                                </StackPanel>
+                                                <ComboBox x:Name="CmbTranslateAiModel" Grid.Column="1" MinWidth="240" MaxWidth="340" VerticalAlignment="Center" SelectionChanged="OnTranslateAiModelSelectionChanged" />
+                                            </Grid>
+
+                                            <controls:ContinuousBorder Classes="softDivider" />
+
+                                            <Grid Classes="fieldRow" ColumnDefinitions="*,Auto">
+                                                <StackPanel Classes="fieldInfo" Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
+                                                    <TextBlock Text="深度思考" Classes="fieldLabel" />
+                                                    <TextBlock Text="翻译场景默认关闭思考，直接输出结果、响应更快；如需推理模型深度润色可手动开启。" Classes="fieldHint" TextWrapping="Wrap" />
+                                                </StackPanel>
+                                                <controls:ContinuousBorder Grid.Column="1" Classes="segmentedGroup" VerticalAlignment="Center">
+                                                    <StackPanel Orientation="Horizontal">
+                                                        <RadioButton x:Name="RadTranslateAiThinkingOff" GroupName="GrpTranslateAiThinking" Classes="segmented" Content="关闭"
+                                                                     IsCheckedChanged="OnTranslateAiThinkingChanged"
+                                                                     ToolTip.Tip="请求上游跳过思考直接输出译文（不认该参数的服务商会自动回退为正常请求）" />
+                                                        <Rectangle Classes="segmentedDivider" />
+                                                        <RadioButton x:Name="RadTranslateAiThinkingOn" GroupName="GrpTranslateAiThinking" Classes="segmented" Content="开启"
+                                                                     IsCheckedChanged="OnTranslateAiThinkingChanged"
+                                                                     ToolTip.Tip="保留推理模型自身的思考行为（翻译更慢且消耗更多 Token）" />
+                                                    </StackPanel>
+                                                </controls:ContinuousBorder>
+                                            </Grid>
+
+                                            <controls:ContinuousBorder Classes="softDivider" />
+
+                                            <Grid ColumnDefinitions="Auto,*,Auto">
+                                                <Button Grid.Column="0" x:Name="BtnTranslateGotoAi" Classes="apiKeyEntry" Click="OnGotoAiModelSettingsClick">
+                                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                                        <Path Classes="apiKeyEntryIcon" Data="{x:Static win:OcrIconGeometry.OpenInNew}" />
+                                                        <TextBlock Text="管理 AI 模型与接口" VerticalAlignment="Center" />
+                                                    </StackPanel>
+                                                </Button>
+                                                <StackPanel Grid.Column="1" x:Name="AiTranslateValidateStatus" Classes="translateStatus" Orientation="Horizontal" Spacing="6"
+                                                            HorizontalAlignment="Right" VerticalAlignment="Center" Margin="14,0,14,0" IsVisible="False">
+                                                    <Path x:Name="AiTranslateValidateStatusOkIcon" Data="{x:Static win:OcrIconGeometry.CheckCircle}" />
+                                                    <Path x:Name="AiTranslateValidateStatusErrIcon" Data="{x:Static win:OcrIconGeometry.ErrorCircle}" IsVisible="False" />
+                                                    <TextBlock x:Name="AiTranslateValidateStatusText" TextTrimming="CharacterEllipsis"
+                                                               ToolTip.Tip="{Binding RelativeSource={RelativeSource Self}, Path=Text}" />
+                                                </StackPanel>
+                                                <Button Grid.Column="2" x:Name="BtnTranslateAiValidate" Content="测试翻译" Click="OnTranslateAiValidateClick" Classes="primary" MinWidth="96" VerticalAlignment="Center" />
+                                            </Grid>
+                                        </StackPanel>
+
+                                        <!-- 本地离线模型专属配置 -->
+                                        <StackPanel x:Name="LocalMtCard" Spacing="12" IsVisible="False">
+                                            <controls:ContinuousBorder Classes="softDivider" />
+
+                                            <Grid x:Name="RowLocalMtTier" Classes="fieldRow" ColumnDefinitions="*,Auto">
+                                                <StackPanel Classes="fieldInfo" Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
+                                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                                        <TextBlock Text="本地模型版本" Classes="fieldLabel" />
+                                                        <controls:ContinuousBorder x:Name="PillLocalMtStatus" Classes="statusPill">
+                                                            <TextBlock x:Name="TxtLocalMtStatus" Text="首次使用时下载" />
+                                                        </controls:ContinuousBorder>
+                                                    </StackPanel>
+                                                    <TextBlock x:Name="TxtLocalMtTierHint" Text="腾讯混元 Hy-MT3 · 102 语种，约 574 MB（含修复）" Classes="fieldHint" TextWrapping="Wrap" />
+                                                </StackPanel>
+                                                <controls:ContinuousBorder Grid.Column="1" Classes="segmentedGroup" VerticalAlignment="Center">
+                                                    <StackPanel Orientation="Horizontal">
+                                                        <RadioButton x:Name="RadLocalMtLite" GroupName="GrpLocalMtTier" Classes="segmented" Content="Mozilla Bergamot" />
+                                                        <Rectangle Classes="segmentedDivider" />
+                                                        <RadioButton x:Name="RadLocalMtPro" GroupName="GrpLocalMtTier" Classes="segmented" Content="混元 Hy-MT3" />
+                                                    </StackPanel>
+                                                </controls:ContinuousBorder>
+                                            </Grid>
+                                        </StackPanel>
+
+                                        <!-- 百度翻译 API 专属配置 -->
+                                        <StackPanel x:Name="BaiduKeyCard" Spacing="12" IsVisible="False">
+                                            <controls:ContinuousBorder Classes="softDivider" />
+
+                                            <StackPanel Spacing="6">
+                                                <TextBlock Text="APP ID (百度翻译)" Classes="secondary" />
+                                                <TextBox x:Name="TxtBaiduAppId" Watermark="输入百度翻译 APP ID (来自开发者信息)" />
+                                            </StackPanel>
+                                            <StackPanel Spacing="6">
+                                                <TextBlock Text="API Key (百度翻译)" Classes="secondary" />
+                                                <Grid>
+                                                    <TextBox x:Name="TxtBaiduSecretKey" Watermark="输入百度翻译 API Key (来自 API Key 管理)" PasswordChar="*" Padding="10,6,36,6" />
+                                                    <Button Classes="eyeToggle" HorizontalAlignment="Right" Margin="0,0,4,0" Click="OnTogglePasswordVisibility">
+                                                        <Panel>
+                                                            <Path Classes="eyeIcon" Data="M12,4.5C7,4.5 2.73,7.61 1,12c1.73,4.39 6,7.5 11,7.5s9.27,-3.11 11,-7.5c-1.73,-4.39 -6,-7.5 -11,-7.5zM12,17c-2.76,0 -5,-2.24 -5,-5s2.24,-5 5,-5 5,2.24 5,5 -2.24,5 -5,5zM12,9c-1.66,0 -3,1.34 -3,3s1.34,3 3,3 3,-1.34 3,-3 -1.34,-3 -3,-3z" />
+                                                            <Path Classes="eyeOffIcon" Data="M12,7c2.76,0 5,2.24 5,5 0,0.65 -0.13,1.26 -0.36,1.83l2.92,2.92c1.51,-1.26 2.7,-2.89 3.43,-4.75 -1.73,-4.39 -6,-7.5 -11,-7.5 -1.4,0 -2.74,0.25 -3.98,0.7l2.16,2.16C10.74,7.13 11.35,7 12,7zM2,4.27l2.28,2.28 0.46,0.46C3.08,8.3 1.78,10.02 1,12c1.73,4.39 6,7.5 11,7.5 1.55,0 3.03,-0.3 4.38,-0.84l0.42,0.42L19.73,22 21,20.73 3.27,3 2,4.27zM7.53,9.8l1.55,1.55c-0.05,0.21 -0.08,0.43 -0.08,0.65 0,1.66 1.34,3 3,3 0.22,0 0.44,-0.03 0.65,-0.08l1.55,1.55c-0.67,0.33 -1.41,0.53 -2.2,0.53 -2.76,0 -5,-2.24 -5,-5 0,-0.79 0.2,-1.53 0.53,-2.2z" IsVisible="False" />
+                                                        </Panel>
+                                                    </Button>
+                                                </Grid>
+                                            </StackPanel>
+                                            <Grid ColumnDefinitions="Auto,*,Auto">
+                                                <Button Grid.Column="0" x:Name="BtnTranslateBaiduLink" Classes="apiKeyEntry" Click="OnBaiduLinkClick">
+                                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                                        <Path Classes="apiKeyEntryIcon" Data="{x:Static win:OcrIconGeometry.OpenInNew}" />
+                                                        <TextBlock Text="获取 API Key (百度翻译开放平台)" VerticalAlignment="Center" />
+                                                    </StackPanel>
+                                                </Button>
+                                                <StackPanel Grid.Column="1" x:Name="BaiduValidateStatus" Classes="translateStatus" Orientation="Horizontal" Spacing="6"
+                                                            HorizontalAlignment="Right" VerticalAlignment="Center" Margin="14,0,14,0" IsVisible="False">
+                                                    <Path x:Name="BaiduValidateStatusOkIcon" Data="{x:Static win:OcrIconGeometry.CheckCircle}" />
+                                                    <Path x:Name="BaiduValidateStatusErrIcon" Data="{x:Static win:OcrIconGeometry.ErrorCircle}" IsVisible="False" />
+                                                    <TextBlock x:Name="BaiduValidateStatusText" TextTrimming="CharacterEllipsis"
+                                                               ToolTip.Tip="{Binding RelativeSource={RelativeSource Self}, Path=Text}" />
+                                                </StackPanel>
+                                                <Button Grid.Column="2" x:Name="BtnTranslateBaiduValidate" Content="验证凭证" Click="OnTranslateValidateClick" Classes="primary" MinWidth="96" VerticalAlignment="Center" />
+                                            </Grid>
+                                        </StackPanel>
+
+                                        <!-- 有道智云 API 专属配置 -->
+                                        <StackPanel x:Name="YoudaoKeyCard" Spacing="12" IsVisible="False">
+                                            <controls:ContinuousBorder Classes="softDivider" />
+
+                                            <StackPanel Spacing="6">
+                                                <TextBlock Text="应用 ID (有道智云)" Classes="secondary" />
+                                                <TextBox x:Name="TxtYoudaoAppId" Watermark="输入有道智云应用 ID" />
+                                            </StackPanel>
+                                            <StackPanel Spacing="6">
+                                                <TextBlock Text="应用密钥 (有道智云)" Classes="secondary" />
+                                                <Grid>
+                                                    <TextBox x:Name="TxtYoudaoSecretKey" Watermark="输入有道智云应用密钥" PasswordChar="*" Padding="10,6,36,6" />
+                                                    <Button Classes="eyeToggle" HorizontalAlignment="Right" Margin="0,0,4,0" Click="OnTogglePasswordVisibility">
+                                                        <Panel>
+                                                            <Path Classes="eyeIcon" Data="M12,4.5C7,4.5 2.73,7.61 1,12c1.73,4.39 6,7.5 11,7.5s9.27,-3.11 11,-7.5c-1.73,-4.39 -6,-7.5 -11,-7.5zM12,17c-2.76,0 -5,-2.24 -5,-5s2.24,-5 5,-5 5,2.24 5,5 -2.24,5 -5,5zM12,9c-1.66,0 -3,1.34 -3,3s1.34,3 3,3 3,-1.34 3,-3 -1.34,-3 -3,-3z" />
+                                                            <Path Classes="eyeOffIcon" Data="M12,7c2.76,0 5,2.24 5,5 0,0.65 -0.13,1.26 -0.36,1.83l2.92,2.92c1.51,-1.26 2.7,-2.89 3.43,-4.75 -1.73,-4.39 -6,-7.5 -11,-7.5 -1.4,0 -2.74,0.25 -3.98,0.7l2.16,2.16C10.74,7.13 11.35,7 12,7zM2,4.27l2.28,2.28 0.46,0.46C3.08,8.3 1.78,10.02 1,12c1.73,4.39 6,7.5 11,7.5 1.55,0 3.03,-0.3 4.38,-0.84l0.42,0.42L19.73,22 21,20.73 3.27,3 2,4.27zM7.53,9.8l1.55,1.55c-0.05,0.21 -0.08,0.43 -0.08,0.65 0,1.66 1.34,3 3,3 0.22,0 0.44,-0.03 0.65,-0.08l1.55,1.55c-0.67,0.33 -1.41,0.53 -2.2,0.53 -2.76,0 -5,-2.24 -5,-5 0,-0.79 0.2,-1.53 0.53,-2.2z" IsVisible="False" />
+                                                        </Panel>
+                                                    </Button>
+                                                </Grid>
+                                            </StackPanel>
+                                            <Grid ColumnDefinitions="Auto,*,Auto">
+                                                <Button Grid.Column="0" x:Name="BtnTranslateYoudaoLink" Classes="apiKeyEntry" Click="OnYoudaoLinkClick">
+                                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                                        <Path Classes="apiKeyEntryIcon" Data="{x:Static win:OcrIconGeometry.OpenInNew}" />
+                                                        <TextBlock Text="获取 API 密钥 (有道智云)" VerticalAlignment="Center" />
+                                                    </StackPanel>
+                                                </Button>
+                                                <StackPanel Grid.Column="1" x:Name="YoudaoValidateStatus" Classes="translateStatus" Orientation="Horizontal" Spacing="6"
+                                                            HorizontalAlignment="Right" VerticalAlignment="Center" Margin="14,0,14,0" IsVisible="False">
+                                                    <Path x:Name="YoudaoValidateStatusOkIcon" Data="{x:Static win:OcrIconGeometry.CheckCircle}" />
+                                                    <Path x:Name="YoudaoValidateStatusErrIcon" Data="{x:Static win:OcrIconGeometry.ErrorCircle}" IsVisible="False" />
+                                                    <TextBlock x:Name="YoudaoValidateStatusText" TextTrimming="CharacterEllipsis"
+                                                               ToolTip.Tip="{Binding RelativeSource={RelativeSource Self}, Path=Text}" />
+                                                </StackPanel>
+                                                <Button Grid.Column="2" x:Name="BtnTranslateYoudaoValidate" Content="验证密钥" Click="OnTranslateValidateClick" Classes="primary" MinWidth="96" VerticalAlignment="Center" />
+                                            </Grid>
+                                        </StackPanel>
                                     </StackPanel>
                                 </controls:ContinuousBorder>
 
-                                <!-- AI 模型翻译专属配置卡 -->
-                                <controls:ContinuousBorder Classes="card" x:Name="AiTranslateCard" IsVisible="False">
-                                    <StackPanel Spacing="12">
-                                        <Grid Classes="fieldRow" ColumnDefinitions="*,Auto">
-                                            <StackPanel Classes="fieldInfo" Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
-                                                <TextBlock Text="翻译模型" Classes="fieldLabel" />
-                                                <TextBlock x:Name="TxtTranslateAiModelHint" Text="选择「AI 模型」板块中已启用的服务商与模型；默认跟随「AI 模型」当前生效配置。" Classes="fieldHint" TextWrapping="Wrap" />
-                                            </StackPanel>
-                                            <ComboBox x:Name="CmbTranslateAiModel" Grid.Column="1" MinWidth="240" MaxWidth="340" VerticalAlignment="Center" SelectionChanged="OnTranslateAiModelSelectionChanged" />
-                                        </Grid>
+                                <!-- 卡片 3：翻译语言 -->
+                                <controls:ContinuousBorder Classes="card">
+                                    <StackPanel Spacing="14">
+                                        <TextBlock Text="翻译语言" Classes="sectionTitle" />
 
-                                        <controls:ContinuousBorder Classes="softDivider" />
-
-                                        <Grid Classes="fieldRow" ColumnDefinitions="*,Auto">
-                                            <StackPanel Classes="fieldInfo" Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
-                                                <TextBlock Text="深度思考" Classes="fieldLabel" />
-                                                <TextBlock Text="翻译场景默认关闭思考，直接输出结果、响应更快；如需推理模型深度润色可手动开启。" Classes="fieldHint" TextWrapping="Wrap" />
-                                            </StackPanel>
-                                            <controls:ContinuousBorder Grid.Column="1" Classes="segmentedGroup" VerticalAlignment="Center">
-                                                <StackPanel Orientation="Horizontal">
-                                                    <RadioButton x:Name="RadTranslateAiThinkingOff" GroupName="GrpTranslateAiThinking" Classes="segmented" Content="关闭"
-                                                                 IsCheckedChanged="OnTranslateAiThinkingChanged"
-                                                                 ToolTip.Tip="请求上游跳过思考直接输出译文（不认该参数的服务商会自动回退为正常请求）" />
-                                                    <Rectangle Classes="segmentedDivider" />
-                                                    <RadioButton x:Name="RadTranslateAiThinkingOn" GroupName="GrpTranslateAiThinking" Classes="segmented" Content="开启"
-                                                                 IsCheckedChanged="OnTranslateAiThinkingChanged"
-                                                                 ToolTip.Tip="保留推理模型自身的思考行为（翻译更慢且消耗更多 Token）" />
-                                                </StackPanel>
-                                            </controls:ContinuousBorder>
-                                        </Grid>
-
-                                        <controls:ContinuousBorder Classes="softDivider" />
-
-                                        <Grid ColumnDefinitions="Auto,*,Auto">
-                                            <Button Grid.Column="0" x:Name="BtnTranslateGotoAi" Classes="apiKeyEntry" Click="OnGotoAiModelSettingsClick">
-                                                <StackPanel Orientation="Horizontal" Spacing="6">
-                                                    <Path Classes="apiKeyEntryIcon" Data="{x:Static win:OcrIconGeometry.OpenInNew}" />
-                                                    <TextBlock Text="管理 AI 模型与接口" VerticalAlignment="Center" />
-                                                </StackPanel>
-                                            </Button>
-                                            <StackPanel Grid.Column="1" x:Name="AiTranslateValidateStatus" Classes="translateStatus" Orientation="Horizontal" Spacing="6"
-                                                        HorizontalAlignment="Right" VerticalAlignment="Center" Margin="14,0,14,0" IsVisible="False">
-                                                <Path x:Name="AiTranslateValidateStatusOkIcon" Data="{x:Static win:OcrIconGeometry.CheckCircle}" />
-                                                <Path x:Name="AiTranslateValidateStatusErrIcon" Data="{x:Static win:OcrIconGeometry.ErrorCircle}" IsVisible="False" />
-                                                <TextBlock x:Name="AiTranslateValidateStatusText" TextTrimming="CharacterEllipsis"
-                                                           ToolTip.Tip="{Binding RelativeSource={RelativeSource Self}, Path=Text}" />
-                                            </StackPanel>
-                                            <Button Grid.Column="2" x:Name="BtnTranslateAiValidate" Content="测试翻译" Click="OnTranslateAiValidateClick" Classes="primary" MinWidth="96" VerticalAlignment="Center" />
-                                        </Grid>
-                                    </StackPanel>
-                                </controls:ContinuousBorder>
-
-                                <!-- 本地离线模型专属配置卡 -->
-                                <controls:ContinuousBorder Classes="card" x:Name="LocalMtCard" IsVisible="False">
-                                    <StackPanel Spacing="12">
-                                        <Grid x:Name="RowLocalMtTier" Classes="fieldRow" ColumnDefinitions="*,Auto">
-                                            <StackPanel Classes="fieldInfo" Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
-                                                <StackPanel Orientation="Horizontal" Spacing="8">
-                                                    <TextBlock Text="本地模型版本" Classes="fieldLabel" />
-                                                    <controls:ContinuousBorder x:Name="PillLocalMtStatus" Classes="statusPill">
-                                                        <TextBlock x:Name="TxtLocalMtStatus" Text="首次使用时下载" />
-                                                    </controls:ContinuousBorder>
-                                                </StackPanel>
-                                                <TextBlock x:Name="TxtLocalMtTierHint" Text="腾讯混元 Hy-MT3 · 102 语种，约 574 MB（含修复）" Classes="fieldHint" TextWrapping="Wrap" />
-                                            </StackPanel>
-                                            <controls:ContinuousBorder Grid.Column="1" Classes="segmentedGroup" VerticalAlignment="Center">
-                                                <StackPanel Orientation="Horizontal">
-                                                    <RadioButton x:Name="RadLocalMtLite" GroupName="GrpLocalMtTier" Classes="segmented" Content="Mozilla Bergamot" />
-                                                    <Rectangle Classes="segmentedDivider" />
-                                                    <RadioButton x:Name="RadLocalMtPro" GroupName="GrpLocalMtTier" Classes="segmented" Content="混元 Hy-MT3" />
-                                                </StackPanel>
-                                            </controls:ContinuousBorder>
-                                        </Grid>
-                                    </StackPanel>
-                                </controls:ContinuousBorder>
-
-<controls:ContinuousBorder Classes="card" x:Name="BaiduKeyCard">
-<StackPanel Spacing="12">
-<StackPanel Spacing="6">
-<TextBlock Text="APP ID (百度翻译)" Classes="secondary" />
-<TextBox x:Name="TxtBaiduAppId" Watermark="输入百度翻译 APP ID (来自开发者信息)" />
-</StackPanel>
-<StackPanel Spacing="6">
-<TextBlock Text="API Key (百度翻译)" Classes="secondary" />
-<Grid>
-<TextBox x:Name="TxtBaiduSecretKey" Watermark="输入百度翻译 API Key (来自 API Key 管理)" PasswordChar="*" Padding="10,6,36,6" />
-<Button Classes="eyeToggle" HorizontalAlignment="Right" Margin="0,0,4,0" Click="OnTogglePasswordVisibility">
-<Panel>
-<Path Classes="eyeIcon" Data="M12,4.5C7,4.5 2.73,7.61 1,12c1.73,4.39 6,7.5 11,7.5s9.27,-3.11 11,-7.5c-1.73,-4.39 -6,-7.5 -11,-7.5zM12,17c-2.76,0 -5,-2.24 -5,-5s2.24,-5 5,-5 5,2.24 5,5 -2.24,5 -5,5zM12,9c-1.66,0 -3,1.34 -3,3s1.34,3 3,3 3,-1.34 3,-3 -1.34,-3 -3,-3z" />
-<Path Classes="eyeOffIcon" Data="M12,7c2.76,0 5,2.24 5,5 0,0.65 -0.13,1.26 -0.36,1.83l2.92,2.92c1.51,-1.26 2.7,-2.89 3.43,-4.75 -1.73,-4.39 -6,-7.5 -11,-7.5 -1.4,0 -2.74,0.25 -3.98,0.7l2.16,2.16C10.74,7.13 11.35,7 12,7zM2,4.27l2.28,2.28 0.46,0.46C3.08,8.3 1.78,10.02 1,12c1.73,4.39 6,7.5 11,7.5 1.55,0 3.03,-0.3 4.38,-0.84l0.42,0.42L19.73,22 21,20.73 3.27,3 2,4.27zM7.53,9.8l1.55,1.55c-0.05,0.21 -0.08,0.43 -0.08,0.65 0,1.66 1.34,3 3,3 0.22,0 0.44,-0.03 0.65,-0.08l1.55,1.55c-0.67,0.33 -1.41,0.53 -2.2,0.53 -2.76,0 -5,-2.24 -5,-5 0,-0.79 0.2,-1.53 0.53,-2.2z" IsVisible="False" />
-</Panel>
-</Button>
-</Grid>
-</StackPanel>
-<Grid ColumnDefinitions="Auto,*,Auto">
-    <Button Grid.Column="0" x:Name="BtnTranslateBaiduLink" Classes="apiKeyEntry" Click="OnBaiduLinkClick">
-        <StackPanel Orientation="Horizontal" Spacing="6">
-            <Path Classes="apiKeyEntryIcon" Data="{x:Static win:OcrIconGeometry.OpenInNew}" />
-            <TextBlock Text="获取 API Key (百度翻译开放平台)" VerticalAlignment="Center" />
-        </StackPanel>
-    </Button>
-    <StackPanel Grid.Column="1" x:Name="BaiduValidateStatus" Classes="translateStatus" Orientation="Horizontal" Spacing="6"
-                HorizontalAlignment="Right" VerticalAlignment="Center" Margin="14,0,14,0" IsVisible="False">
-        <Path x:Name="BaiduValidateStatusOkIcon" Data="{x:Static win:OcrIconGeometry.CheckCircle}" />
-        <Path x:Name="BaiduValidateStatusErrIcon" Data="{x:Static win:OcrIconGeometry.ErrorCircle}" IsVisible="False" />
-        <TextBlock x:Name="BaiduValidateStatusText" TextTrimming="CharacterEllipsis"
-                   ToolTip.Tip="{Binding RelativeSource={RelativeSource Self}, Path=Text}" />
-    </StackPanel>
-    <Button Grid.Column="2" x:Name="BtnTranslateBaiduValidate" Content="验证凭证" Click="OnTranslateValidateClick" Classes="primary" MinWidth="96" VerticalAlignment="Center" />
-</Grid>
-</StackPanel>
-</controls:ContinuousBorder>
-
-<controls:ContinuousBorder Classes="card" x:Name="YoudaoKeyCard">
-<StackPanel Spacing="12">
-<StackPanel Spacing="6">
-<TextBlock Text="应用 ID (有道智云)" Classes="secondary" />
-<TextBox x:Name="TxtYoudaoAppId" Watermark="输入有道智云应用 ID" />
-</StackPanel>
-<StackPanel Spacing="6">
-<TextBlock Text="应用密钥 (有道智云)" Classes="secondary" />
-<Grid>
-<TextBox x:Name="TxtYoudaoSecretKey" Watermark="输入有道智云应用密钥" PasswordChar="*" Padding="10,6,36,6" />
-<Button Classes="eyeToggle" HorizontalAlignment="Right" Margin="0,0,4,0" Click="OnTogglePasswordVisibility">
-<Panel>
-<Path Classes="eyeIcon" Data="M12,4.5C7,4.5 2.73,7.61 1,12c1.73,4.39 6,7.5 11,7.5s9.27,-3.11 11,-7.5c-1.73,-4.39 -6,-7.5 -11,-7.5zM12,17c-2.76,0 -5,-2.24 -5,-5s2.24,-5 5,-5 5,2.24 5,5 -2.24,5 -5,5zM12,9c-1.66,0 -3,1.34 -3,3s1.34,3 3,3 3,-1.34 3,-3 -1.34,-3 -3,-3z" />
-<Path Classes="eyeOffIcon" Data="M12,7c2.76,0 5,2.24 5,5 0,0.65 -0.13,1.26 -0.36,1.83l2.92,2.92c1.51,-1.26 2.7,-2.89 3.43,-4.75 -1.73,-4.39 -6,-7.5 -11,-7.5 -1.4,0 -2.74,0.25 -3.98,0.7l2.16,2.16C10.74,7.13 11.35,7 12,7zM2,4.27l2.28,2.28 0.46,0.46C3.08,8.3 1.78,10.02 1,12c1.73,4.39 6,7.5 11,7.5 1.55,0 3.03,-0.3 4.38,-0.84l0.42,0.42L19.73,22 21,20.73 3.27,3 2,4.27zM7.53,9.8l1.55,1.55c-0.05,0.21 -0.08,0.43 -0.08,0.65 0,1.66 1.34,3 3,3 0.22,0 0.44,-0.03 0.65,-0.08l1.55,1.55c-0.67,0.33 -1.41,0.53 -2.2,0.53 -2.76,0 -5,-2.24 -5,-5 0,-0.79 0.2,-1.53 0.53,-2.2z" IsVisible="False" />
-</Panel>
-</Button>
-</Grid>
-</StackPanel>
-<Grid ColumnDefinitions="Auto,*,Auto">
-    <Button Grid.Column="0" x:Name="BtnTranslateYoudaoLink" Classes="apiKeyEntry" Click="OnYoudaoLinkClick">
-        <StackPanel Orientation="Horizontal" Spacing="6">
-            <Path Classes="apiKeyEntryIcon" Data="{x:Static win:OcrIconGeometry.OpenInNew}" />
-            <TextBlock Text="获取 API 密钥 (有道智云)" VerticalAlignment="Center" />
-        </StackPanel>
-    </Button>
-    <StackPanel Grid.Column="1" x:Name="YoudaoValidateStatus" Classes="translateStatus" Orientation="Horizontal" Spacing="6"
-                HorizontalAlignment="Right" VerticalAlignment="Center" Margin="14,0,14,0" IsVisible="False">
-        <Path x:Name="YoudaoValidateStatusOkIcon" Data="{x:Static win:OcrIconGeometry.CheckCircle}" />
-        <Path x:Name="YoudaoValidateStatusErrIcon" Data="{x:Static win:OcrIconGeometry.ErrorCircle}" IsVisible="False" />
-        <TextBlock x:Name="YoudaoValidateStatusText" TextTrimming="CharacterEllipsis"
-                   ToolTip.Tip="{Binding RelativeSource={RelativeSource Self}, Path=Text}" />
-    </StackPanel>
-    <Button Grid.Column="2" x:Name="BtnTranslateYoudaoValidate" Content="验证密钥" Click="OnTranslateValidateClick" Classes="primary" MinWidth="96" VerticalAlignment="Center" />
-</Grid>
-</StackPanel>
-</controls:ContinuousBorder>
-
-                                <controls:ContinuousBorder Classes="card" x:Name="TranslateOptionsCard" IsVisible="False">
-                                    <StackPanel Spacing="12">
                                         <Grid Classes="fieldRow" ColumnDefinitions="*,Auto">
                                             <StackPanel Classes="fieldInfo" Grid.Column="0" VerticalAlignment="Center">
                                                 <TextBlock Text="源语言" Classes="fieldLabel" />
@@ -2537,15 +2546,23 @@
                                             </StackPanel>
                                             <ComboBox x:Name="CmbTranslateSecondaryTargetLang" Grid.Column="1" MinWidth="140" />
                                         </Grid>
-                                        <controls:ContinuousBorder Classes="softDivider" />
+                                    </StackPanel>
+                                </controls:ContinuousBorder>
+
+                                <!-- 卡片 4：翻译模式与呈现 -->
+                                <controls:ContinuousBorder Classes="card" x:Name="TranslateOptionsCard">
+                                    <StackPanel Spacing="14">
+                                        <TextBlock Text="翻译模式与呈现" Classes="sectionTitle" />
+
                                         <Grid Classes="fieldRow" ColumnDefinitions="*,Auto">
-                                            <StackPanel Classes="fieldInfo" Grid.Column="0" VerticalAlignment="Center">
+                                            <StackPanel Classes="fieldInfo" Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
                                                 <TextBlock Text="翻译模式" Classes="fieldLabel" />
-                                                <TextBlock x:Name="TxtTranslateModeHint" Text="图片到文本：OCR 识别后翻译为纯文本；图片到图片：将译文覆盖回原图对应位置。" Classes="fieldHint" />
+                                                <TextBlock x:Name="TxtTranslateModeHint" Text="图片到文本：OCR 识别后翻译为纯文本；图片到图片：将译文覆盖回原图对应位置。" Classes="fieldHint" TextWrapping="Wrap" />
                                             </StackPanel>
-                                            <controls:ContinuousBorder Grid.Column="1" Classes="segmentedGroup">
+                                            <controls:ContinuousBorder Grid.Column="1" Classes="segmentedGroup" VerticalAlignment="Center">
                                                 <StackPanel Orientation="Horizontal">
                                                     <RadioButton x:Name="RadTranslateImageToText" GroupName="GrpTranslateMode" Classes="segmented" Content="图片到文本" />
+                                                    <Rectangle Classes="segmentedDivider" />
                                                     <RadioButton x:Name="RadTranslateImageToImage" GroupName="GrpTranslateMode" Classes="segmented" Content="图片到图片" />
                                                 </StackPanel>
                                             </controls:ContinuousBorder>
@@ -2558,7 +2575,7 @@
                                                     <TextBlock Text="极简浮窗位置" Classes="fieldLabel" />
                                                     <TextBlock Text="译文浮窗的弹出位置；选「关闭」后跳过浮窗，直接打开完整翻译窗口。" Classes="fieldHint" TextWrapping="Wrap" />
                                                 </StackPanel>
-                                                <controls:ContinuousBorder Grid.Column="1" Classes="segmentedGroup">
+                                                <controls:ContinuousBorder Grid.Column="1" Classes="segmentedGroup" VerticalAlignment="Center">
                                                     <StackPanel Orientation="Horizontal">
                                                         <RadioButton x:Name="RadTranslateMiniPosOff" GroupName="GrpTranslateMiniPos" Classes="segmented" Content="关闭" ToolTip.Tip="不弹出极简浮窗，直接打开完整翻译结果窗口" />
                                                         <Rectangle Classes="segmentedDivider" />
@@ -2577,9 +2594,10 @@
                                                         <TextBlock Text="流式翻译" Classes="fieldLabel" />
                                                         <TextBlock Text="整段一次送译，返回后本地整理双语；支持的服务边收边显示" Classes="fieldHint" />
                                                     </StackPanel>
-                                                    <controls:ContinuousBorder Grid.Column="1" Classes="segmentedGroup">
+                                                    <controls:ContinuousBorder Grid.Column="1" Classes="segmentedGroup" VerticalAlignment="Center">
                                                         <StackPanel Orientation="Horizontal">
                                                             <RadioButton x:Name="RadTranslateStreamOff" GroupName="GrpTranslateStream" Classes="segmented" Content="关闭" />
+                                                            <Rectangle Classes="segmentedDivider" />
                                                             <RadioButton x:Name="RadTranslateStreamOn" GroupName="GrpTranslateStream" Classes="segmented" Content="开启" />
                                                         </StackPanel>
                                                     </controls:ContinuousBorder>
@@ -2590,9 +2608,10 @@
                                                         <TextBlock Text="失去焦点后自动关闭" Classes="fieldLabel" />
                                                         <TextBlock Text="关闭后译文便签常驻，直到按 Esc 或双击进入编辑窗" Classes="fieldHint" />
                                                     </StackPanel>
-                                                    <controls:ContinuousBorder Grid.Column="1" Classes="segmentedGroup">
+                                                    <controls:ContinuousBorder Grid.Column="1" Classes="segmentedGroup" VerticalAlignment="Center">
                                                         <StackPanel Orientation="Horizontal">
                                                             <RadioButton x:Name="RadTranslateMiniAutoCloseOff" GroupName="GrpTranslateMiniAutoClose" Classes="segmented" Content="关闭" />
+                                                            <Rectangle Classes="segmentedDivider" />
                                                             <RadioButton x:Name="RadTranslateMiniAutoCloseOn" GroupName="GrpTranslateMiniAutoClose" Classes="segmented" Content="开启" />
                                                         </StackPanel>
                                                     </controls:ContinuousBorder>
@@ -2604,9 +2623,10 @@
                                                         <TextBlock Text="全部翻译完成后自动复制，会覆盖剪贴板原有内容；关闭则需手动复制。"
                                                                    Classes="fieldHint" TextWrapping="Wrap" />
                                                     </StackPanel>
-                                                    <controls:ContinuousBorder Grid.Column="1" Classes="segmentedGroup">
+                                                    <controls:ContinuousBorder Grid.Column="1" Classes="segmentedGroup" VerticalAlignment="Center">
                                                         <StackPanel Orientation="Horizontal">
                                                             <RadioButton x:Name="RadTranslateMiniCopyOff" GroupName="GrpTranslateMiniCopy" Classes="segmented" Content="关闭" />
+                                                            <Rectangle Classes="segmentedDivider" />
                                                             <RadioButton x:Name="RadTranslateMiniCopyOn" GroupName="GrpTranslateMiniCopy" Classes="segmented" Content="开启" />
                                                         </StackPanel>
                                                     </controls:ContinuousBorder>

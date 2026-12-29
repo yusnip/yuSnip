@@ -128,7 +128,7 @@ internal static class CaptureAutoOcrService
                 else
                 {
                     // 普通截图：直接走行框接口（与旧 ExtractTextAsync 同一遍推理），文字与框一次拿全
-                    var lines = await ocr.ExtractLinesWithBoxesAsync(bmp).ConfigureAwait(false);
+                    var lines = await ocr.ExtractLinesWithBoxesAsync(bmp, onDetCompleted: null, enhancedContrast: false, lowPriority: true, callerTag: "CaptureAutoOcr").ConfigureAwait(false);
                     boxes = lines;
                     var sb = new StringBuilder();
                     foreach (var line in lines)
@@ -194,7 +194,7 @@ internal static class CaptureAutoOcrService
             strips++;
 
             using var strip = full.Clone(new Rectangle(0, top, full.Width, h), PixelFormat.Format32bppArgb);
-            var lines = await ocr.ExtractLinesWithBoxesAsync(strip).ConfigureAwait(false);
+            var lines = await ocr.ExtractLinesWithBoxesAsync(strip, onDetCompleted: null, enhancedContrast: false, lowPriority: true, callerTag: "CaptureAutoOcr").ConfigureAwait(false);
 
             int zoneEnd = top + stride;
             int added = 0;

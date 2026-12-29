@@ -178,7 +178,7 @@ internal sealed class ActionWorkflowContext : IDisposable
             case "translateresult":
                 ActionCaptureOptions.TryParseKeyValues(args, 3, out var trKv);
                 string? providerOverride = trKv.TryGetValue("provider", out var pv)
-                    && pv.ToLowerInvariant() is "bing" or "local" or "baidu" or "youdao"
+                    && pv.ToLowerInvariant() is "bing" or "ai" or "local" or "baidu" or "youdao"
                     ? pv.ToLowerInvariant() : null;
                 string? targetLang = trKv.TryGetValue("to", out var tl) && tl.ToLowerInvariant() is "zh" or "en" or "ja" or "ko"
                     ? tl.ToLowerInvariant() : null;
@@ -260,6 +260,11 @@ internal sealed class ActionWorkflowContext : IDisposable
                     && !string.IsNullOrWhiteSpace(customPromptRaw))
                 {
                     prompt = ActionModuleRegistry.UnescapeArgValue(customPromptRaw);
+                }
+                else if (args[0].Equals("Direct", StringComparison.OrdinalIgnoreCase))
+                {
+                    // 动作显式指定「直接识图」：单次覆盖全局设置，跳过提问弹窗直接用默认提示词分析
+                    prompt = null;
                 }
                 else if (args[0].Equals("Prompt", StringComparison.OrdinalIgnoreCase) || !AppSettings.Current.AiUseDefaultPrompt)
                 {
@@ -462,7 +467,7 @@ internal sealed class ActionWorkflowContext : IDisposable
         var settings = AppSettings.Current;
         var config = BuildTranslationConfig(settings, providerOverride, targetLangOverride);
         var translator = new TranslationService(config);
-        if (!translator.IsAvailable) throw new InvalidOperationException("请先在设置中开启翻译服务，或在翻译步骤中指定引擎。");
+        if (!translator.IsAvailable) throw new InvalidOperationException("当前翻译引擎尚未完成配置，请在「设置 → OCR 与翻译」中检查配置，或在翻译步骤中指定引擎。");
         if (format.Equals("Image", StringComparison.OrdinalIgnoreCase))
         {
             using var pending = new PendingNotice("正在翻译本次图片...");

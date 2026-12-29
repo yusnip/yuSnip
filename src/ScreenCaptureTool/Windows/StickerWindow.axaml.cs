@@ -1505,6 +1505,7 @@ private bool _needsMarkdownHeightCapture;
     public void EnsureHistoryRecorded()
     {
         if (_isClosed || HistoryId != null) return;
+        long histT0 = System.Diagnostics.Stopwatch.GetTimestamp();
         try
         {
             // 位图贴图（非颜色贴图）直接用现成的 _bitmap：它归本窗口持有，既不能重拍也不能释放。
@@ -1536,6 +1537,12 @@ private bool _needsMarkdownHeightCapture;
         catch (Exception ex)
         {
             AppLogger.Warn("StickerWindow: 贴图补录历史失败（不影响贴图使用）。" + ex.Message);
+        }
+        finally
+        {
+            double histMs = System.Diagnostics.Stopwatch.GetElapsedTime(histT0).TotalMilliseconds;
+            if (histMs >= 15.0)
+                AppLogger.Warn($"[卡顿诊断] EnsureHistoryRecorded 耗时={histMs:F1}ms kind={StickerKindTag} img={_sourcePixelWidth}x{_sourcePixelHeight}");
         }
     }
 
@@ -2815,13 +2822,16 @@ _sourcePixelHeight = _bitmap.Height;
         }
         catch { }
 
+        long openT0 = System.Diagnostics.Stopwatch.GetTimestamp();
         // 加载贴图默认设置
         var settings = AppSettings.Load();
         // ⚠ 手动覆盖位已置（存档回灌把用户 Shift+Y 的选择带回来了）时**不许覆写** `_shadowVisible`
         // ——否则恢复出来的贴图阴影一律跳回全局默认，用户的手动选择当场丢失（2026-10-01，issue #50）。
         // 非回灌路径（新建贴图）该位恒 false，行为与改版前逐位相同。
         if (!_shadowManualOverride) _shadowVisible = settings.StickerDefaultShadow;
-        SetTextSelectable(settings.StickerTextSelectable);
+        string stickerOcrMode = AppSettings.NormalizeStickerOcrMode(settings.StickerOcrMode);
+        _openedStickerOcrMode = stickerOcrMode;
+        SetTextSelectable(stickerOcrMode == AppSettings.StickerOcrModeDirectSelect);
 
         // 打开后窗口句柄已创建，DesktopScaling 可靠；按截图原始物理像素尺寸还原贴图，
         // 使其与屏幕上原截图区域完全重合（贴在原位置、保持同样大小）。
@@ -2865,12 +2875,21 @@ _sourcePixelHeight = _bitmap.Height;
         // 贴图是长期驻留窗口，必须从 Alt+Tab 列表里摘掉，否则贴图越多、切窗口越难
         HideFromAltTab();
 
-        // 图片贴图打开即在后台静默预热 OCR（无提示），Alt 快速选词零等待
-        PreWarmStickerOcr();
+        // 图片贴图仅在「后台预热」策略下延迟静默预热 OCR（拖动/缩放自动延后、低优先级后台线程）
+        if (stickerOcrMode == AppSettings.StickerOcrModePrewarm)
+            SchedulePreWarmStickerOcr();
 
         // 分层呈现（StickerStyling.LayeredPinSurface）：几何此刻已定稿，挂订阅并提交首帧
+        long pinT0 = System.Diagnostics.Stopwatch.GetTimestamp();
         InitLayeredPinSurface();
+        double pinMs = System.Diagnostics.Stopwatch.GetElapsedTime(pinT0).TotalMilliseconds;
         BringStickerToFront();
+
+        double openMs = System.Diagnostics.Stopwatch.GetElapsedTime(openT0).TotalMilliseconds;
+        AppLogger.Info($"[贴图诊断] 开窗完成 kind={StickerKindTag} img={_sourcePixelWidth}x{_sourcePixelHeight} "
+            + $"dpi={DesktopScaling:F2} screens={Screens?.All?.Count ?? 0} open={openMs:F1}ms initPin={pinMs:F1}ms "
+            + $"layered={PinLayeredActive}(unsupported={_pinUnsupported}) ocrMode={stickerOcrMode} "
+            + $"cpu={Environment.ProcessorCount} ocrNow={PaddleOcrService.ActiveOcrSummary}");
 
         Avalonia.Threading.Dispatcher.UIThread.Post(() => SaveArchiveSnapshot(), Avalonia.Threading.DispatcherPriority.Background);
     }
@@ -4910,10 +4929,11 @@ _sourcePixelHeight = _bitmap.Height;
         {
             long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
             // 分层呈现在位：交互窗与呈现窗同一批 DeferWindowPos 只改位置，呈现窗不重画
-            if (!TryMoveWithPin(dxPx, dyPx, dxPx - before.X, dyPx - before.Y))
+            bool usedPin = TryMoveWithPin(dxPx, dyPx, dxPx - before.X, dyPx - before.Y);
+            if (!usedPin)
                 ScreenCaptureTool.Platform.NativeMethods.SetWindowPos(hwnd, IntPtr.Zero,
                     dxPx, dyPx, 0, 0, 0x0015);
-            SampleDragWindowMove(System.Diagnostics.Stopwatch.GetElapsedTime(t0).TotalMilliseconds);
+            SampleDragWindowMove(System.Diagnostics.Stopwatch.GetElapsedTime(t0).TotalMilliseconds, usedPin);
             // 系统可能在激活/Z序事务中吞掉移动请求；簿记必须跟回读的真实位置，不能跟请求值走。
             if (!ScreenCaptureTool.Platform.NativeMethods.GetWindowRect(hwnd, out var landed))
             {
@@ -5523,6 +5543,11 @@ _sourcePixelHeight = _bitmap.Height;
         _wheelLastNotchStamp = nowStamp;
         _wheelShadowSample = shadowNow;
         _wheelGc2Sample = gc2Now;
+        if (!_wheelSawOcrActive && PaddleOcrService.IsAnyOcrActive)
+        {
+            _wheelSawOcrActive = true;
+            _wheelOcrSource = PaddleOcrService.ActiveOcrSummary;
+        }
 
         if (fallback)
         {
@@ -5562,6 +5587,8 @@ _sourcePixelHeight = _bitmap.Height;
     private long _wheelLastNotchStamp, _wheelShadowSample = -1;
     private int _wheelGc2Sample = -1, _wheelGc2Delta, _wheelGapOver25ms;
     private double _wheelGapMsTotal, _wheelGapMsMax;
+    private bool _wheelSawOcrActive;
+    private string _wheelOcrSource = "";
     /// <summary>补帧循环自己的**每帧节奏**采证（2026-09-23 加，"抖＝掉拍"这条判据的直接证据）。
     /// 为什么不能用"格间隔"：它量的是相邻两格滚轮的间隔＝**用户转滚轮的速度**，与掉帧无关（本文件已
     /// 因此废掉一个指标）。补帧的 RAF 回调由合成器出帧驱动 ⇒ **两次回调之间的 dt 就是这一帧的真实
@@ -5586,6 +5613,7 @@ _sourcePixelHeight = _bitmap.Height;
                   + $"｜改窗={_fitResizes}次 SetWindowPos均值={(_fitResizes > 0 ? _fitSetPosMsTotal / _fitResizes : 0):F2}ms 最大={_fitSetPosMsMax:F2}ms 累计={_fitSetPosMsTotal:F1}ms "
                   + $"｜终态图片={StickerImage.Width:F0}x{StickerImage.Height:F0} "
                   + $"真排版={_wheelRelayouts}次/{_wheelFrameCount}格 终态倍率={_gestureV:F3}"
+                  + $"｜分层={PinLayeredActive} OCR并发={(_wheelSawOcrActive ? _wheelOcrSource : "无")}"
                   + TakePinStats());
         _wheelFrameCount = 0;
         _wheelFrameMsTotal = 0;
@@ -5604,6 +5632,8 @@ _sourcePixelHeight = _bitmap.Height;
         _wheelGc2Delta = _wheelGapOver25ms = 0;
         _wheelGapMsTotal = 0;
         _wheelGapMsMax = 0;
+        _wheelSawOcrActive = false;
+        _wheelOcrSource = "";
     }
 
     /// <summary>兜底（Markdown 高度捕获期）：逐格原子 resize + cloak。合帧后每渲染帧至多一次，
@@ -6962,7 +6992,12 @@ _sourcePixelHeight = _bitmap.Height;
     private double _dragEventGapMsTotal, _dragEventGapMsMax;
     private double _dragWindowMsTotal, _dragWindowMsMax;
     private double _dragPanMsTotal, _dragPanMsMax, _dragPanGapMsTotal;
-    private long _dragLastEventStamp, _dragLastPanStamp;
+    private long _dragLastEventStamp, _dragLastPanStamp, _dragFirstEventStamp;
+    private int _dragSlowGapCount, _dragSlowMoveCount, _dragPinMoveCount, _dragSwpMoveCount;
+    private int _dragGc0Start, _dragGc1Start, _dragGc2Start;
+    private bool _dragSawOcrActive;
+    private string _dragOcrSource = "";
+    private string _openedStickerOcrMode = AppSettings.StickerOcrModePrewarm;
 
     private int _fitResizes;
     private double _fitSetPosMsTotal, _fitSetPosMsMax;
@@ -6971,20 +7006,36 @@ _sourcePixelHeight = _bitmap.Height;
     private void SampleDragEvent()
     {
         long now = System.Diagnostics.Stopwatch.GetTimestamp();
+        if (_dragEvents == 0)
+        {
+            _dragFirstEventStamp = now;
+            _dragGc0Start = GC.CollectionCount(0);
+            _dragGc1Start = GC.CollectionCount(1);
+            _dragGc2Start = GC.CollectionCount(2);
+        }
         if (_dragLastEventStamp != 0)
         {
             double gap = System.Diagnostics.Stopwatch.GetElapsedTime(_dragLastEventStamp, now).TotalMilliseconds;
             _dragEventGapMsTotal += gap;
             if (gap > _dragEventGapMsMax) _dragEventGapMsMax = gap;
+            if (gap >= 33.0) _dragSlowGapCount++;
+        }
+        if (!_dragSawOcrActive && PaddleOcrService.IsAnyOcrActive)
+        {
+            _dragSawOcrActive = true;
+            _dragOcrSource = PaddleOcrService.ActiveOcrSummary;
         }
         _dragLastEventStamp = now;
         _dragEvents++;
     }
 
-    /// <summary>"挪窗"分支：一次 move-only <c>SetWindowPos</c> 的同步耗时。</summary>
-    private void SampleDragWindowMove(double ms)
+    /// <summary>"挪窗"分支：一次 move-only <c>SetWindowPos</c> 或同批 <c>DeferWindowPos</c> 的同步耗时。</summary>
+    private void SampleDragWindowMove(double ms, bool usedPin)
     {
         _dragWindowMoves++;
+        if (usedPin) _dragPinMoveCount++;
+        else _dragSwpMoveCount++;
+        if (ms >= 10.0) _dragSlowMoveCount++;
         _dragWindowMsTotal += ms;
         if (ms > _dragWindowMsMax) _dragWindowMsMax = ms;
     }
@@ -7009,17 +7060,34 @@ _sourcePixelHeight = _bitmap.Height;
         double winAvg = _dragWindowMoves > 0 ? _dragWindowMsTotal / _dragWindowMoves : 0;
         double panAvg = _dragPanFrames > 0 ? _dragPanMsTotal / _dragPanFrames : 0;
         double panGap = _dragPanFrames > 1 ? _dragPanGapMsTotal / (_dragPanFrames - 1) : 0;
+        double durMs = _dragFirstEventStamp != 0 && _dragLastEventStamp > _dragFirstEventStamp
+            ? System.Diagnostics.Stopwatch.GetElapsedTime(_dragFirstEventStamp, _dragLastEventStamp).TotalMilliseconds
+            : 0;
+        double estHz = durMs > 1 && _dragEvents > 1 ? (_dragEvents - 1) * 1000.0 / durMs : 0;
+        int gc0 = GC.CollectionCount(0) - _dragGc0Start;
+        int gc1 = GC.CollectionCount(1) - _dragGc1Start;
+        int gc2 = GC.CollectionCount(2) - _dragGc2Start;
+        string movePath = _dragPanFrames > 0 ? "Pan"
+            : _dragPinMoveCount > 0 && _dragSwpMoveCount == 0 ? "DeferPin"
+            : _dragSwpMoveCount > 0 && _dragPinMoveCount == 0 ? "SetWindowPos"
+            : "Mixed";
         WheelDiag($"拖拽段采证[{reason}]：事件={_dragEvents} 事件间隔均值={evAvg:F1}ms 最大={_dragEventGapMsMax:F1}ms "
                   + $"｜挪窗={_dragWindowMoves}次 均值={winAvg:F3}ms 最大={_dragWindowMsMax:F2}ms "
                   + $"｜挪内容={_dragPanFrames}帧 均值={panAvg:F3}ms 最大={_dragPanMsMax:F2}ms 帧间隔均值={panGap:F1}ms "
                   + $"｜画面={StickerImage.Width * SafeScaling:F0}x{StickerImage.Height * SafeScaling:F0}px "
                   + $"视口={_wheelEnvW:F0}x{_wheelEnvH:F0}px"
+                  + $"｜时长={durMs:F0}ms 估算回报率={estHz:F0}Hz 卡顿帧(>33ms)={_dragSlowGapCount} 慢挪窗(>10ms)={_dragSlowMoveCount} "
+                  + $"路径={movePath}(pin={_dragPinMoveCount}/swp={_dragSwpMoveCount}) 分层={PinLayeredActive} "
+                  + $"OCR并发={(_dragSawOcrActive ? _dragOcrSource : "无")} GC={gc0}/{gc1}/{gc2} ocrMode={_openedStickerOcrMode}"
                   + TakePinStats());
         _dragEvents = 0; _dragWindowMoves = 0; _dragPanFrames = 0;
         _dragEventGapMsTotal = 0; _dragEventGapMsMax = 0;
         _dragWindowMsTotal = 0; _dragWindowMsMax = 0;
         _dragPanMsTotal = 0; _dragPanMsMax = 0; _dragPanGapMsTotal = 0;
-        _dragLastEventStamp = 0; _dragLastPanStamp = 0;
+        _dragLastEventStamp = 0; _dragLastPanStamp = 0; _dragFirstEventStamp = 0;
+        _dragSlowGapCount = 0; _dragSlowMoveCount = 0; _dragPinMoveCount = 0; _dragSwpMoveCount = 0;
+        _dragGc0Start = 0; _dragGc1Start = 0; _dragGc2Start = 0;
+        _dragSawOcrActive = false; _dragOcrSource = "";
     }
 
     private long _wheelCloakStamp;   // cloak 挂起时刻（Stopwatch 时间戳）；0＝当前未 cloak
@@ -8715,7 +8783,7 @@ private void OnTranslateClick(object? sender, RoutedEventArgs e)
             var config = settings.ToTranslationConfig();
             if (!config.IsValid)
             {
-                StickerToastWindow.ShowAtTop("请在设置中开启翻译服务，或配置百度/有道 API 密钥");
+                StickerToastWindow.ShowAtTop("当前翻译引擎尚未完成配置，请在「设置 → OCR 与翻译」中检查引擎与密钥配置");
                 return;
             }
 
@@ -9383,6 +9451,9 @@ private void OnTranslateClick(object? sender, RoutedEventArgs e)
         }
         ClearWordOverlay();
         _wordContentVersion++;
+        _inFlightStickerOcrTask = null;
+        _inFlightStickerOcrVersion = -1;
+        CancelScheduledPreWarmStickerOcr();
         _selectedWordIndices.Clear();
 
         // 释放旧资源
@@ -10053,13 +10124,100 @@ private void OnTranslateClick(object? sender, RoutedEventArgs e)
                    .Select(g => string.Concat(g.OrderBy(r => r.Bounds.Left).Select(r => r.Text))));
     }
 
+    private System.Threading.CancellationTokenSource? _ocrPrewarmCts;
+
+    private void CancelScheduledPreWarmStickerOcr()
+    {
+        try { _ocrPrewarmCts?.Cancel(); } catch { }
+        try { _ocrPrewarmCts?.Dispose(); } catch { }
+        _ocrPrewarmCts = null;
+    }
+
+    private bool IsStickerBusyForOcrPrewarm()
+        => _isDragging || _isDraggingThumbCorner || _isResizing || _wheelGestureActive || _isPanningContent || _isThumbnailMode;
+
     /// <summary>
-    /// 静默预热贴图 OCR：打开贴图后即在后台识别并缓存字级区域，
+    /// 在贴图打开并静置片刻后调度低优先级后台 OCR 预热；若期间正在拖动/缩放则自动延后。
+    /// </summary>
+    private void SchedulePreWarmStickerOcr()
+    {
+        if (_isClosed || _isTextSelectable || _wordRegions != null || IsTranslateInFlight) return;
+        if (!Core.Deps.DependencyManager.IsReady(Core.Deps.DepIds.Ocr)) return;
+
+        CancelScheduledPreWarmStickerOcr();
+        var cts = new System.Threading.CancellationTokenSource();
+        _ocrPrewarmCts = cts;
+        var ct = cts.Token;
+        int version = _wordContentVersion;
+
+        Dispatcher.UIThread.Post(async () =>
+        {
+            long schedT0 = System.Diagnostics.Stopwatch.GetTimestamp();
+            int deferCount = 0;
+            try
+            {
+                await System.Threading.Tasks.Task.Delay(1000, ct);
+                bool wasBusy = false;
+                while (true)
+                {
+                    if (ct.IsCancellationRequested || _isClosed || _isTextSelectable || _wordRegions != null
+                        || IsTranslateInFlight || version != _wordContentVersion)
+                        return;
+                    if (StickerImage == null || !StickerImage.IsVisible)
+                        return;
+
+                    if (IsStickerBusyForOcrPrewarm())
+                    {
+                        wasBusy = true;
+                        deferCount++;
+                        await System.Threading.Tasks.Task.Delay(400, ct);
+                        continue;
+                    }
+
+                    if (wasBusy)
+                    {
+                        wasBusy = false;
+                        await System.Threading.Tasks.Task.Delay(400, ct);
+                        continue;
+                    }
+
+                    break;
+                }
+
+                if (ct.IsCancellationRequested || _isClosed || _isTextSelectable || _wordRegions != null
+                    || IsTranslateInFlight || version != _wordContentVersion)
+                    return;
+                if (!Core.Deps.DependencyManager.IsReady(Core.Deps.DepIds.Ocr))
+                    return;
+
+                double waitedMs = System.Diagnostics.Stopwatch.GetElapsedTime(schedT0).TotalMilliseconds;
+                AppLogger.Info($"[贴图OCR] 预热启动 mode={_openedStickerOcrMode} wait={waitedMs:F0}ms defer={deferCount} "
+                    + $"img={_sourcePixelWidth}x{_sourcePixelHeight} lowPrio=True");
+                PreWarmStickerOcr(lowPriority: true);
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception ex)
+            {
+                AppLogger.Warn("StickerWindow: 调度贴图 OCR 预热异常: " + ex.Message);
+            }
+            finally
+            {
+                if (ReferenceEquals(_ocrPrewarmCts, cts))
+                {
+                    _ocrPrewarmCts = null;
+                    try { cts.Dispose(); } catch { }
+                }
+            }
+        }, Avalonia.Threading.DispatcherPriority.Background);
+    }
+
+    /// <summary>
+    /// 静默预热贴图 OCR：在后台识别并缓存字级区域，
     /// 不做任何提示、不改变交互状态。Alt 快速选词与"文本可选择"
     /// 开启时直接复用缓存，按下即可拖选、零等待。
     /// 仅图片贴图需要（文本/Markdown/颜色贴图各有原生选择机制）。
     /// </summary>
-    private void PreWarmStickerOcr()
+    private void PreWarmStickerOcr(bool lowPriority = false)
     {
         // 持久"文本可选择"模式已自行触发识别（含提示流程），无需预热
         if (_isTextSelectable) return;
@@ -10067,6 +10225,8 @@ private void OnTranslateClick(object? sender, RoutedEventArgs e)
         if (_wordRegions != null) return;
         // 正在进行图片翻译时跳过预热，避免与翻译流水线的 OCR 重复执行并争用锁
         if (IsTranslateInFlight) return;
+        // 组件未就绪时静默跳过，避免后台触发下载或报错
+        if (!Core.Deps.DependencyManager.IsReady(Core.Deps.DepIds.Ocr)) return;
 
         Dispatcher.UIThread.Post(async () =>
         {
@@ -10076,14 +10236,22 @@ private void OnTranslateClick(object? sender, RoutedEventArgs e)
                 if (StickerImage == null || !StickerImage.IsVisible) return;
 
                 int version = _wordContentVersion;
-                var lines = await RecognizeWordRegionsAsync();
-
-                // 期间窗口已关闭，或持久模式/Alt 选词已填充缓存：放弃本次结果
-                if (_isClosed || version != _wordContentVersion || _wordRegions != null) return;
-                _wordRegions = lines ?? new List<OcrWordRegion>();
-                if (_wordRegions.Count > 0)
+                if (!_isCanvasMode || _canvasView == null)
                 {
-                    _textContent = BuildTextFromWordRegions(_wordRegions);
+                    var pkg = await RecognizeStickerOcrAsync(lowPriority);
+                    // 期间窗口已关闭，或持久模式/Alt 选词已填充缓存：放弃本次结果
+                    if (_isClosed || version != _wordContentVersion || _wordRegions != null) return;
+                    _wordRegions = pkg?.Words ?? new List<OcrWordRegion>();
+                    if (_wordRegions.Count > 0 && pkg != null)
+                        _textContent = pkg.FullText;
+                }
+                else
+                {
+                    var lines = await RecognizeWordRegionsAsync(lowPriority);
+                    if (_isClosed || version != _wordContentVersion || _wordRegions != null) return;
+                    _wordRegions = lines ?? new List<OcrWordRegion>();
+                    if (_wordRegions.Count > 0)
+                        _textContent = BuildTextFromWordRegions(_wordRegions);
                 }
                 if (_isAnnotating && _activeAnnotationTool == ToolMode.Brush)
                     UpdateStickerHighlighterOcrStatus();
@@ -10770,6 +10938,7 @@ private void OnTranslateClick(object? sender, RoutedEventArgs e)
     public void SaveArchiveSnapshot()
     {
         if (_isClosed) return;
+        long archT0 = System.Diagnostics.Stopwatch.GetTimestamp();
         if (HistoryId == null) EnsureHistoryRecorded();
         if (string.IsNullOrEmpty(HistoryId)) return;
         try
@@ -10785,6 +10954,12 @@ private void OnTranslateClick(object? sender, RoutedEventArgs e)
         catch (Exception ex)
         {
             AppLogger.Warn("StickerWindow.SaveArchiveSnapshot 失败: " + ex.Message);
+        }
+        finally
+        {
+            double archMs = System.Diagnostics.Stopwatch.GetElapsedTime(archT0).TotalMilliseconds;
+            if (archMs >= 15.0)
+                AppLogger.Warn($"[卡顿诊断] SaveArchiveSnapshot 耗时={archMs:F1}ms historyId={HistoryId} img={_sourcePixelWidth}x{_sourcePixelHeight}");
         }
     }
 
@@ -11049,6 +11224,7 @@ private void OnTranslateClick(object? sender, RoutedEventArgs e)
         // （EnsureHistoryRecorded 以 _isClosed 为守卫，必须先于置位调用）。
         if (HistoryId == null) EnsureHistoryRecorded();
         _isClosed = true;
+        CancelScheduledPreWarmStickerOcr();
         ClearProgressivePreview(restoreSourceIfShowing: false);
         EndStickerDrag("窗口关闭");
         DisposeLayeredPinSurface();
@@ -11337,6 +11513,7 @@ private void OnTranslateClick(object? sender, RoutedEventArgs e)
 
         if (_isTextSelectable)
         {
+            CancelScheduledPreWarmStickerOcr();
             // For image stickers: run PaddleOCR for line-level rectangle selection.
             // Even if _textContent is not empty, if it's rendered as an image (e.g. failed HTML/Markdown fallback), we MUST run OCR!
             if (_isCanvasMode || StickerImage != null && StickerImage.IsVisible)

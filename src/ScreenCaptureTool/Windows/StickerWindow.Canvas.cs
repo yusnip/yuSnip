@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.Drawing.Imaging;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
@@ -524,21 +526,151 @@ public partial class StickerWindow
         => IsVisualDescendant(SelectionToolbar, source as Visual)
            || IsVisualDescendant(TranslateDotLayer, source as Visual);
 
-    private async Task<List<OcrWordRegion>> RecognizeWordRegionsAsync()
+    private sealed record BitmapPixelSnapshot(int Width, int Height, int Stride, PixelFormat Format, byte[] Bytes);
+    private sealed record StickerOcrPackage(List<OcrLineRegion> Lines, OcrTextBandLayout Layout, List<OcrWordRegion> Words, string FullText);
+
+    private int _inFlightStickerOcrVersion = -1;
+    private Task<StickerOcrPackage?>? _inFlightStickerOcrTask;
+
+    private static BitmapPixelSnapshot? TrySnapshotBitmap(GdiBitmap? bmp)
+    {
+        if (bmp == null) return null;
+        try
+        {
+            var rect = new System.Drawing.Rectangle(0, 0, bmp.Width, bmp.Height);
+            if (rect.Width <= 0 || rect.Height <= 0) return null;
+            var fmt = bmp.PixelFormat is PixelFormat.Format32bppArgb
+                or PixelFormat.Format32bppPArgb
+                or PixelFormat.Format32bppRgb
+                or PixelFormat.Format24bppRgb
+                ? bmp.PixelFormat
+                : PixelFormat.Format32bppArgb;
+
+            var data = bmp.LockBits(rect, ImageLockMode.ReadOnly, fmt);
+            try
+            {
+                int rowBytes = Math.Abs(data.Stride);
+                var bytes = new byte[rowBytes * rect.Height];
+                if (data.Stride == rowBytes)
+                {
+                    Marshal.Copy(data.Scan0, bytes, 0, bytes.Length);
+                }
+                else
+                {
+                    for (int y = 0; y < rect.Height; y++)
+                    {
+                        Marshal.Copy(IntPtr.Add(data.Scan0, y * data.Stride), bytes, y * rowBytes, rowBytes);
+                    }
+                }
+                return new BitmapPixelSnapshot(rect.Width, rect.Height, rowBytes, fmt, bytes);
+            }
+            finally
+            {
+                bmp.UnlockBits(data);
+            }
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static GdiBitmap CreateBitmapFromSnapshot(BitmapPixelSnapshot snap)
+    {
+        var dst = new GdiBitmap(snap.Width, snap.Height, snap.Format);
+        var rect = new System.Drawing.Rectangle(0, 0, snap.Width, snap.Height);
+        var data = dst.LockBits(rect, ImageLockMode.WriteOnly, snap.Format);
+        try
+        {
+            if (data.Stride == snap.Stride)
+            {
+                Marshal.Copy(snap.Bytes, 0, data.Scan0, snap.Bytes.Length);
+            }
+            else
+            {
+                int copyBytes = Math.Min(Math.Abs(data.Stride), snap.Stride);
+                for (int y = 0; y < snap.Height; y++)
+                {
+                    Marshal.Copy(snap.Bytes, y * snap.Stride, IntPtr.Add(data.Scan0, y * data.Stride), copyBytes);
+                }
+            }
+        }
+        finally
+        {
+            dst.UnlockBits(data);
+        }
+        return dst;
+    }
+
+    private async Task<StickerOcrPackage?> RecognizeStickerOcrAsync(bool lowPriority = false)
+    {
+        int contentVer = _wordContentVersion;
+        Task<StickerOcrPackage?> task;
+        if (_inFlightStickerOcrTask != null && _inFlightStickerOcrVersion == contentVer)
+        {
+            task = _inFlightStickerOcrTask;
+        }
+        else
+        {
+            long snapT0 = System.Diagnostics.Stopwatch.GetTimestamp();
+            var snap = TrySnapshotBitmap(_bitmap);
+            double snapMs = System.Diagnostics.Stopwatch.GetElapsedTime(snapT0).TotalMilliseconds;
+            if (snap == null) return null;
+
+            string callerTag = lowPriority ? "StickerPrewarm" : "StickerOcr";
+            task = Task.Run<StickerOcrPackage?>(async () =>
+            {
+                long ocrT0 = System.Diagnostics.Stopwatch.GetTimestamp();
+                using var source = CreateBitmapFromSnapshot(snap);
+                var ocrLines = await CaptureSession.GetSharedOcrService()
+                    .ExtractLinesWithBoxesAsync(source, onDetCompleted: null, enhancedContrast: false, lowPriority: lowPriority, callerTag: callerTag)
+                    .ConfigureAwait(false);
+                double ocrMs = System.Diagnostics.Stopwatch.GetElapsedTime(ocrT0).TotalMilliseconds;
+
+                long postT0 = System.Diagnostics.Stopwatch.GetTimestamp();
+                var layout = OcrTextBandLayout.Build(ocrLines);
+                var words = PaddleOcrService.BuildWordRegionsFromLines(ocrLines);
+                string fullText = words.Count > 0 ? BuildTextFromWordRegions(words) : "";
+                double postMs = System.Diagnostics.Stopwatch.GetElapsedTime(postT0).TotalMilliseconds;
+
+                AppLogger.Info($"[贴图OCR] 识别完成 caller={callerTag} lowPrio={lowPriority} "
+                    + $"img={snap.Width}x{snap.Height} snap={snapMs:F2}ms ocr={ocrMs:F1}ms post={postMs:F1}ms "
+                    + $"lines={ocrLines.Count} words={words.Count}");
+                return new StickerOcrPackage(ocrLines, layout, words, fullText);
+            });
+            _inFlightStickerOcrVersion = contentVer;
+            _inFlightStickerOcrTask = task;
+        }
+
+        StickerOcrPackage? pkg;
+        try
+        {
+            pkg = await task;
+        }
+        finally
+        {
+            if (ReferenceEquals(_inFlightStickerOcrTask, task))
+            {
+                _inFlightStickerOcrTask = null;
+                _inFlightStickerOcrVersion = -1;
+            }
+        }
+
+        if (pkg != null && !_isClosed && contentVer == _wordContentVersion)
+        {
+            _ocrLines = pkg.Lines;
+            _ocrLayout = pkg.Layout;
+            _ocrLayoutVersion = contentVer;
+        }
+        return pkg;
+    }
+
+    private async Task<List<OcrWordRegion>> RecognizeWordRegionsAsync(bool lowPriority = false)
     {
         if (!_isCanvasMode || _canvasView == null)
         {
-            int contentVer = _wordContentVersion;
-            using var source = _bitmap == null ? null : new GdiBitmap(_bitmap);
-            if (source == null) return new();
-            var ocrLines = await CaptureSession.GetSharedOcrService().ExtractLinesWithBoxesAsync(source);
-            if (!_isClosed && contentVer == _wordContentVersion)
-            {
-                _ocrLines = ocrLines;
-                _ocrLayout = OcrTextBandLayout.Build(ocrLines);
-                _ocrLayoutVersion = contentVer;
-            }
-            return PaddleOcrService.BuildWordRegionsFromLines(ocrLines);
+            var pkg = await RecognizeStickerOcrAsync(lowPriority);
+            return pkg?.Words ?? new();
         }
         int version = _wordContentVersion;
         var pictures = _canvasView.Pictures.OrderBy(p => p.TextOrder).ToArray();
@@ -547,7 +679,7 @@ public partial class StickerWindow
             if (_isClosed || !_isCanvasMode || version != _wordContentVersion) return new();
             if (p.Words != null) continue;
             // 共用在途任务；识别持有自己的原图副本，关闭贴图不会释放它正在读取的像素。
-            p.WordRecognition ??= RecognizeCanvasPictureAsync(p);
+            p.WordRecognition ??= RecognizeCanvasPictureAsync(p, lowPriority);
             try { p.Words = await p.WordRecognition; }
             finally { p.WordRecognition = null; }
         }
@@ -555,10 +687,17 @@ public partial class StickerWindow
         return _isClosed || !_isCanvasMode || version != _wordContentVersion ? new() : ProjectCanvasWords(pictures);
     }
 
-    private static async Task<List<OcrWordRegion>> RecognizeCanvasPictureAsync(CanvasPicture p)
+    private static async Task<List<OcrWordRegion>> RecognizeCanvasPictureAsync(CanvasPicture p, bool lowPriority = false)
     {
-        using var source = new GdiBitmap(p.Pixels);
-        return await CaptureSession.GetSharedOcrService().ExtractTextRegionsAsync(source);
+        var snap = TrySnapshotBitmap(p.Pixels);
+        if (snap == null) return new();
+        return await Task.Run(async () =>
+        {
+            using var source = CreateBitmapFromSnapshot(snap);
+            return await CaptureSession.GetSharedOcrService()
+                .ExtractTextRegionsAsync(source, lowPriority, callerTag: lowPriority ? "StickerPrewarmCanvas" : "StickerOcrCanvas")
+                .ConfigureAwait(false);
+        }).ConfigureAwait(false);
     }
 
     private List<OcrWordRegion> ProjectCanvasWords(IEnumerable<CanvasPicture> pictures)
@@ -636,6 +775,9 @@ public partial class StickerWindow
     {
         // 进入画布或加入新原图时切换文字身份；纯几何变化只走投影刷新，不作废识别。
         _wordContentVersion++;
+        _inFlightStickerOcrTask = null;
+        _inFlightStickerOcrVersion = -1;
+        CancelScheduledPreWarmStickerOcr();
         _wordRegions = null;
         _canvasWordOwners.Clear();
         _textContent = null;

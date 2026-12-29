@@ -147,8 +147,14 @@ namespace ScreenCaptureTool.Core
         /// <summary>透明图片贴图的背景：true＝垫透明格子（默认），false＝纯透明（透出桌面）。
         /// 只影响窗口显示，不进复制/另存/导出；窗口阴影不受影响。</summary>
         public bool StickerTransparentCheckerboard = true;
-        /// <summary>贴图文本是否默认可选择（默认关）。</summary>
+        /// <summary>贴图文本是否默认可选择（兼容镜像，真源见 <see cref="StickerOcrMode"/>）。</summary>
         public bool StickerTextSelectable = false;
+        public const string StickerOcrModeOnDemand = "OnDemand";
+        public const string StickerOcrModePrewarm = "Prewarm";
+        public const string StickerOcrModeDirectSelect = "DirectSelect";
+        /// <summary>贴图文字识别策略：OnDemand 按需识别 / Prewarm 后台预热（默认）/ DirectSelect 直接可选。</summary>
+        public string StickerOcrMode = StickerOcrModePrewarm;
+        private bool _hasStickerOcrModeInIni;
         /// <summary>
         /// 选中文本贴图（默认关）：开启后按贴图热键会先向当前前台窗口模拟一次 Ctrl+C，
         /// 抓到的选中文字直接生成文本贴图，原剪贴板内容随后还原（用户无需手动复制）。
@@ -986,21 +992,32 @@ namespace ScreenCaptureTool.Core
             return true;
         }
 
-        /// <summary>只迁移一次旧默认；此后手动选择「关闭」或指定引擎不再被反向覆盖。</summary>
+        /// <summary>只迁移一次旧默认；并把旧版「关闭翻译」状态平滑恢复为可用引擎，避免升级后仍停留在 None。</summary>
         internal bool MigrateDefaultTranslationProvider()
         {
-            if (_translateProviderDefaultMigrated) return false;
-            _translateProviderDefaultMigrated = true;
-            bool paidConfigured = (!string.IsNullOrWhiteSpace(BaiduAppId) && !string.IsNullOrWhiteSpace(BaiduSecretKey))
-                || (!string.IsNullOrWhiteSpace(YoudaoAppId) && !string.IsNullOrWhiteSpace(YoudaoSecretKey));
-            bool localInstalled = Translation.LocalMtProWorker.Instance.IsModelAvailable
-                || Translation.BergamotService.Instance.IsModelAvailable;
-            if (!paidConfigured && !localInstalled && TranslateProvider is "Local" or "None")
+            bool changed = false;
+            if (!_translateProviderDefaultMigrated)
             {
-                TranslateProvider = "Bing";
-                TranslateLastActiveProvider = "Bing";
+                _translateProviderDefaultMigrated = true;
+                bool paidConfigured = (!string.IsNullOrWhiteSpace(BaiduAppId) && !string.IsNullOrWhiteSpace(BaiduSecretKey))
+                    || (!string.IsNullOrWhiteSpace(YoudaoAppId) && !string.IsNullOrWhiteSpace(YoudaoSecretKey));
+                bool localInstalled = Translation.LocalMtProWorker.Instance.IsModelAvailable
+                    || Translation.BergamotService.Instance.IsModelAvailable;
+                if (!paidConfigured && !localInstalled && TranslateProvider is "Local" or "None")
+                {
+                    TranslateProvider = "Bing";
+                    TranslateLastActiveProvider = "Bing";
+                }
+                changed = true;
             }
-            return true;
+            if (string.Equals(NormalizeTranslateProvider(TranslateProvider), "None", StringComparison.OrdinalIgnoreCase))
+            {
+                string restored = ResolveActiveTranslationProvider();
+                TranslateProvider = restored;
+                TranslateLastActiveProvider = restored;
+                changed = true;
+            }
+            return changed;
         }
 
         /// <summary>
@@ -1258,13 +1275,18 @@ namespace ScreenCaptureTool.Core
                 lines.Add("StickerDefaultShadow=" + StickerDefaultShadow.ToString());
                 lines.Add("StickerShadowMode=" + NormalizeStickerShadowMode(StickerShadowMode));
                 lines.Add("StickerTransparentCheckerboard=" + StickerTransparentCheckerboard.ToString());
+                string normalizedStickerOcrMode = NormalizeStickerOcrMode(StickerOcrMode);
+                StickerOcrMode = normalizedStickerOcrMode;
+                StickerTextSelectable = string.Equals(normalizedStickerOcrMode, StickerOcrModeDirectSelect, StringComparison.Ordinal);
                 lines.Add("StickerTextSelectable=" + StickerTextSelectable.ToString());
+                lines.Add("StickerOcrMode=" + normalizedStickerOcrMode);
                 lines.Add("StickerGrabSelectedText=" + StickerGrabSelectedText.ToString());
                 lines.Add("StickerResizeReflowsText=" + StickerResizeReflowsText.ToString());
                 lines.Add("StickerColorPickerEnabled=" + StickerColorPickerEnabled.ToString());
                 lines.Add("StickerSelectionToolbar=" + StickerSelectionToolbar.ToString());
                 lines.Add("StickerRestoreSortMode=" + NormalizeStickerRestoreSortMode(StickerRestoreSortMode));
-                lines.Add("TranslateProvider=" + NormalizeTranslateProvider(TranslateProvider));
+                string activeTrProvider = ResolveActiveTranslationProvider();
+                lines.Add("TranslateProvider=" + activeTrProvider);
                 lines.Add("TranslateLastActiveProvider=" + NormalizeTranslateActiveProvider(TranslateLastActiveProvider));
                 lines.Add("TranslateProviderDefaultVersion=2");
                 lines.Add("TranslateAppId="); // 已废弃，保留空行仅为旧版兼容
@@ -1572,7 +1594,9 @@ namespace ScreenCaptureTool.Core
             StickerDefaultShadow = other.StickerDefaultShadow;
             StickerShadowMode = other.StickerShadowMode;
             StickerTransparentCheckerboard = other.StickerTransparentCheckerboard;
-            StickerTextSelectable = other.StickerTextSelectable;
+            StickerOcrMode = NormalizeStickerOcrMode(other.StickerOcrMode);
+            StickerTextSelectable = string.Equals(StickerOcrMode, StickerOcrModeDirectSelect, StringComparison.Ordinal);
+            _hasStickerOcrModeInIni = other._hasStickerOcrModeInIni;
             StickerGrabSelectedText = other.StickerGrabSelectedText;
             StickerResizeReflowsText = other.StickerResizeReflowsText;
             StickerColorPickerEnabled = other.StickerColorPickerEnabled;
@@ -1997,7 +2021,17 @@ namespace ScreenCaptureTool.Core
             else if (string.Equals(key, "StickerTextSelectable", StringComparison.OrdinalIgnoreCase))
             {
                 bool v;
-                if (bool.TryParse(value, out v)) StickerTextSelectable = v;
+                if (bool.TryParse(value, out v) && !_hasStickerOcrModeInIni)
+                {
+                    StickerTextSelectable = v;
+                    StickerOcrMode = v ? StickerOcrModeDirectSelect : StickerOcrModePrewarm;
+                }
+            }
+            else if (string.Equals(key, "StickerOcrMode", StringComparison.OrdinalIgnoreCase))
+            {
+                _hasStickerOcrModeInIni = true;
+                StickerOcrMode = NormalizeStickerOcrMode(value);
+                StickerTextSelectable = string.Equals(StickerOcrMode, StickerOcrModeDirectSelect, StringComparison.Ordinal);
             }
             else if (string.Equals(key, "StickerGrabSelectedText", StringComparison.OrdinalIgnoreCase))
             {
@@ -2797,7 +2831,7 @@ namespace ScreenCaptureTool.Core
         /// <summary>将翻译设置转换为 <see cref="Translation.TranslationConfig"/>。</summary>
         public Translation.TranslationConfig ToTranslationConfig()
         {
-            var provider = ParseTranslateProvider(TranslateProvider);
+            var provider = ParseTranslateProvider(ResolveActiveTranslationProvider());
 
             // 仅使用分服务商独立字段，不再回退到旧版通用字段
             string appId, secretKey;
@@ -2848,6 +2882,27 @@ namespace ScreenCaptureTool.Core
             };
 
             return cfg;
+        }
+
+        /// <summary>解析当前生效的翻译服务商（移除「启用翻译」总开关后不再返回 None；旧配置为 None 时自动回退到上次有效引擎或微软翻译）。</summary>
+        public string ResolveActiveTranslationProvider()
+        {
+            string raw = NormalizeTranslateProvider(TranslateProvider);
+            string candidate = string.Equals(raw, "None", StringComparison.OrdinalIgnoreCase)
+                ? NormalizeTranslateActiveProvider(TranslateLastActiveProvider)
+                : raw;
+
+            // 若是从旧版「关闭」状态恢复出来的百度/有道且未配置密钥，自动回退到免配置的微软翻译，避免升级后首次点翻译直接报错
+            if (string.Equals(raw, "None", StringComparison.OrdinalIgnoreCase))
+            {
+                if (string.Equals(candidate, "Baidu", StringComparison.OrdinalIgnoreCase)
+                    && (string.IsNullOrWhiteSpace(BaiduAppId) || string.IsNullOrWhiteSpace(BaiduSecretKey)))
+                    return "Bing";
+                if (string.Equals(candidate, "Youdao", StringComparison.OrdinalIgnoreCase)
+                    && (string.IsNullOrWhiteSpace(YoudaoAppId) || string.IsNullOrWhiteSpace(YoudaoSecretKey)))
+                    return "Bing";
+            }
+            return candidate;
         }
 
         /// <summary>规范化非关闭态的翻译服务商字符串（供开启/关闭分段开关记忆上次选择）。</summary>
@@ -3076,6 +3131,29 @@ namespace ScreenCaptureTool.Core
                 || string.Equals(v, "True", StringComparison.OrdinalIgnoreCase)) return "On";
             if (string.Equals(v, "Auto", StringComparison.OrdinalIgnoreCase) || v == "自动") return "Auto";
             return "Auto";
+        }
+
+        /// <summary>规范化贴图文字识别策略（<c>OnDemand</c> / <c>Prewarm</c> / <c>DirectSelect</c>，缺省 <c>Prewarm</c>）。</summary>
+        public static string NormalizeStickerOcrMode(string value)
+        {
+            if (string.IsNullOrWhiteSpace(value)) return StickerOcrModePrewarm;
+            string v = value.Trim();
+            if (string.Equals(v, StickerOcrModeOnDemand, StringComparison.OrdinalIgnoreCase)
+                || v == "按需识别" || v == "按需"
+                || string.Equals(v, "Off", StringComparison.OrdinalIgnoreCase) || v == "关闭" || v == "关")
+                return StickerOcrModeOnDemand;
+            if (string.Equals(v, StickerOcrModeDirectSelect, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(v, "Direct", StringComparison.OrdinalIgnoreCase)
+                || v == "直接可选" || v == "直接选中"
+                || string.Equals(v, "On", StringComparison.OrdinalIgnoreCase) || v == "开启" || v == "开"
+                || string.Equals(v, "True", StringComparison.OrdinalIgnoreCase))
+                return StickerOcrModeDirectSelect;
+            if (string.Equals(v, StickerOcrModePrewarm, StringComparison.OrdinalIgnoreCase)
+                || v == "后台预热" || v == "预热"
+                || string.Equals(v, "Auto", StringComparison.OrdinalIgnoreCase) || v == "自动"
+                || string.Equals(v, "False", StringComparison.OrdinalIgnoreCase))
+                return StickerOcrModePrewarm;
+            return StickerOcrModePrewarm;
         }
 
         /// <summary>规范化更新模式（<c>Off</c> 关闭 / <c>Notify</c> 弹窗提醒 / <c>Silent</c> 后台更新，缺省 <c>Notify</c>）。</summary>

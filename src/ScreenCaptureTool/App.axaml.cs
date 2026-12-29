@@ -2689,7 +2689,7 @@ public partial class App : Application
                     if (!config.IsValid)
                     {
                         _mouseGesture?.Cancel();
-                        StickerToastWindow.ShowAtTop("请先在设置中开启翻译服务，或配置对应引擎密钥");
+                        StickerToastWindow.ShowAtTop("当前翻译引擎尚未完成配置，请在「设置 → OCR 与翻译」中检查引擎与密钥配置");
                         return false;
                     }
 

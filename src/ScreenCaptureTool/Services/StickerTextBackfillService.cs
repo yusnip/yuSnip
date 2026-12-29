@@ -89,7 +89,7 @@ internal static class StickerTextBackfillService
                 try
                 {
                     using var bmp = new System.Drawing.Bitmap(path);
-                    text = await CaptureSession.GetSharedOcrService().ExtractTextAsync(bmp).ConfigureAwait(false) ?? "";
+                    text = await CaptureSession.GetSharedOcrService().ExtractTextAsync(bmp, lowPriority: true, callerTag: "StickerBackfill").ConfigureAwait(false) ?? "";
                 }
                 catch (Exception ex)
                 {

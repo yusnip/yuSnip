@@ -28,6 +28,26 @@ public class PaddleOcrService : IDisposable
     private int _lastIdleMinutes = 3;
     private Timer? _idleTimer;
 
+    // 跨线程无锁 OCR 活跃态遥测（供贴图拖动/缩放/开窗诊断关联并发抢占）
+    private static int _globalActiveCalls;
+    private static volatile string _activeCallerTag = "";
+    private static volatile int _configuredIntraOpThreads;
+
+    public static bool IsAnyOcrActive => Volatile.Read(ref _globalActiveCalls) > 0;
+    public static int ConfiguredIntraOpThreads => _configuredIntraOpThreads;
+    public static string ActiveOcrSummary
+    {
+        get
+        {
+            int n = Volatile.Read(ref _globalActiveCalls);
+            if (n <= 0) return "无";
+            string tag = _activeCallerTag;
+            return string.IsNullOrEmpty(tag)
+                ? $"Ocr(n={n},ortT={_configuredIntraOpThreads})"
+                : $"{tag}(n={n},ortT={_configuredIntraOpThreads})";
+        }
+    }
+
     // ONNX 推理会话
     private InferenceSession? _detSession;
     private InferenceSession? _recSession;
@@ -99,6 +119,7 @@ public class PaddleOcrService : IDisposable
         {
             // 限制线程数（保留 IntraOp 自旋以保住小算子 REC 峰值吞吐，顺序执行下 InterOp 固定为 1）
             int threads = Math.Clamp(Environment.ProcessorCount >= 16 ? 6 : Environment.ProcessorCount / 2, 2, 6);
+            _configuredIntraOpThreads = threads;
             using var sessionOptions = new SessionOptions
             {
                 InterOpNumThreads = 1,
@@ -327,11 +348,11 @@ public class PaddleOcrService : IDisposable
         // 保留方法签名以兼容调用方
     }
 
-    public Task<string> ExtractTextAsync(Bitmap bitmap)
+    public Task<string> ExtractTextAsync(Bitmap bitmap, bool lowPriority = false, string? callerTag = null)
     {
         return Task.Run(async () =>
         {
-            var result = await ExtractFullResultAsync(bitmap);
+            var result = await ExtractFullResultAsync(bitmap, enhancedContrast: false, lowPriority: lowPriority, callerTag: callerTag);
             return result.Text;
         });
     }
@@ -340,66 +361,116 @@ public class PaddleOcrService : IDisposable
     /// 完整 OCR 识别：检测 → 识别 → 拼接文本 + 行级框。
     /// </summary>
     public Task<OcrResultData> ExtractFullResultAsync(Bitmap bitmap)
-        => ExtractFullResultAsync(bitmap, enhancedContrast: false);
+        => ExtractFullResultAsync(bitmap, enhancedContrast: false, lowPriority: false, callerTag: null);
 
     /// <summary>
     /// 完整 OCR 识别，可选启用对比度增强双路融合（Lab-CLAHE + 原图合并），
     /// 提升浅色水印、低对比度艺术字的检出与识别率。
     /// </summary>
-    public Task<OcrResultData> ExtractFullResultAsync(Bitmap bitmap, bool enhancedContrast)
+    public Task<OcrResultData> ExtractFullResultAsync(Bitmap bitmap, bool enhancedContrast, bool lowPriority = false, string? callerTag = null)
     {
         return Task.Run(() =>
         {
-            lock (_lock)
+            ThreadPriority prevPriority = ThreadPriority.Normal;
+            bool changedPriority = false;
+            if (lowPriority)
             {
-                if (_disposed) return new OcrResultData();
-
                 try
                 {
-                    EnsureInitialized();
-                    return RunOcrPipeline(bitmap, onDetCompleted: null, enhancedContrast: enhancedContrast);
+                    prevPriority = Thread.CurrentThread.Priority;
+                    if (prevPriority > ThreadPriority.BelowNormal)
+                    {
+                        Thread.CurrentThread.Priority = ThreadPriority.BelowNormal;
+                        changedPriority = true;
+                    }
                 }
-                catch (Exception ex)
+                catch { }
+            }
+            try
+            {
+                lock (_lock)
                 {
-                    AppLogger.Error("PP-OCRv6 识别异常", ex);
-                    // 原生库加载失败等底层错误码用户看不懂，统一过一道 DescribeError 换成可执行指引
-                    return new OcrResultData { Error = DescribeError(ex) };
+                    if (_disposed) return new OcrResultData();
+
+                    try
+                    {
+                        EnsureInitialized();
+                        return RunOcrPipeline(bitmap, onDetCompleted: null, enhancedContrast: enhancedContrast, lowPriority: lowPriority, callerTag: callerTag);
+                    }
+                    catch (Exception ex)
+                    {
+                        AppLogger.Error("PP-OCRv6 识别异常", ex);
+                        // 原生库加载失败等底层错误码用户看不懂，统一过一道 DescribeError 换成可执行指引
+                        return new OcrResultData { Error = DescribeError(ex) };
+                    }
+                }
+            }
+            finally
+            {
+                if (changedPriority)
+                {
+                    try { Thread.CurrentThread.Priority = prevPriority; } catch { }
                 }
             }
         });
     }
 
-    public Task<List<OcrWordRegion>> ExtractTextRegionsAsync(Bitmap bitmap)
+    public Task<List<OcrWordRegion>> ExtractTextRegionsAsync(Bitmap bitmap, bool lowPriority = false, string? callerTag = null)
     {
         return Task.Run(() =>
         {
-            lock (_lock)
+            ThreadPriority prevPriority = ThreadPriority.Normal;
+            bool changedPriority = false;
+            if (lowPriority)
             {
-                if (_disposed) return new List<OcrWordRegion>();
-
                 try
                 {
-                    EnsureInitialized();
-                    var result = RunOcrPipeline(bitmap);
-                    var lines = new List<OcrLineRegion>(result.Boxes.Count);
-                    foreach (var box in result.Boxes)
+                    prevPriority = Thread.CurrentThread.Priority;
+                    if (prevPriority > ThreadPriority.BelowNormal)
                     {
-                        lines.Add(new OcrLineRegion
-                        {
-                            Text = box.Text,
-                            Bounds = box.Bounds,
-                            LineIndex = box.LineIndex,
-                            Score = box.Score,
-                            Polygon = box.Polygon,
-                            CharX = box.CharX
-                        });
+                        Thread.CurrentThread.Priority = ThreadPriority.BelowNormal;
+                        changedPriority = true;
                     }
-                    return BuildWordRegionsFromLines(lines);
                 }
-                catch (Exception ex)
+                catch { }
+            }
+            try
+            {
+                lock (_lock)
                 {
-                    AppLogger.Error("PP-OCRv6 ExtractTextRegionsAsync 异常", ex);
-                    return new List<OcrWordRegion>();
+                    if (_disposed) return new List<OcrWordRegion>();
+
+                    try
+                    {
+                        EnsureInitialized();
+                        var result = RunOcrPipeline(bitmap, onDetCompleted: null, enhancedContrast: false, lowPriority: lowPriority, callerTag: callerTag);
+                        var lines = new List<OcrLineRegion>(result.Boxes.Count);
+                        foreach (var box in result.Boxes)
+                        {
+                            lines.Add(new OcrLineRegion
+                            {
+                                Text = box.Text,
+                                Bounds = box.Bounds,
+                                LineIndex = box.LineIndex,
+                                Score = box.Score,
+                                Polygon = box.Polygon,
+                                CharX = box.CharX
+                            });
+                        }
+                        return BuildWordRegionsFromLines(lines);
+                    }
+                    catch (Exception ex)
+                    {
+                        AppLogger.Error("PP-OCRv6 ExtractTextRegionsAsync 异常", ex);
+                        return new List<OcrWordRegion>();
+                    }
+                }
+            }
+            finally
+            {
+                if (changedPriority)
+                {
+                    try { Thread.CurrentThread.Priority = prevPriority; } catch { }
                 }
             }
         });
@@ -456,48 +527,73 @@ public class PaddleOcrService : IDisposable
     }
 
     public Task<List<OcrLineRegion>> ExtractLinesWithBoxesAsync(Bitmap bitmap)
-        => ExtractLinesWithBoxesAsync(bitmap, onDetCompleted: null, enhancedContrast: false);
+        => ExtractLinesWithBoxesAsync(bitmap, onDetCompleted: null, enhancedContrast: false, lowPriority: false, callerTag: null);
 
     public Task<List<OcrLineRegion>> ExtractLinesWithBoxesAsync(
         Bitmap bitmap, Action<IReadOnlyList<OcrLineRegion>>? onDetCompleted)
-        => ExtractLinesWithBoxesAsync(bitmap, onDetCompleted, enhancedContrast: false);
+        => ExtractLinesWithBoxesAsync(bitmap, onDetCompleted, enhancedContrast: false, lowPriority: false, callerTag: null);
 
     public Task<List<OcrLineRegion>> ExtractLinesWithBoxesAsync(
-        Bitmap bitmap, Action<IReadOnlyList<OcrLineRegion>>? onDetCompleted, bool enhancedContrast)
+        Bitmap bitmap, Action<IReadOnlyList<OcrLineRegion>>? onDetCompleted, bool enhancedContrast, bool lowPriority = false, string? callerTag = null)
     {
         return Task.Run(() =>
         {
-            lock (_lock)
+            ThreadPriority prevPriority = ThreadPriority.Normal;
+            bool changedPriority = false;
+            if (lowPriority)
             {
-                if (_disposed) return new List<OcrLineRegion>();
-
                 try
                 {
-                    EnsureInitialized();
-                    var result = RunOcrPipeline(bitmap, onDetCompleted, enhancedContrast);
-                    var lines = new List<OcrLineRegion>();
-
-                    foreach (var box in result.Boxes)
+                    prevPriority = Thread.CurrentThread.Priority;
+                    if (prevPriority > ThreadPriority.BelowNormal)
                     {
-                        lines.Add(new OcrLineRegion
-                        {
-                            Text = box.Text,
-                            Bounds = box.Bounds,
-                            LineIndex = box.LineIndex,
-                            Score = box.Score,
-                            // 多边形与逐字刀口原样透出：图片翻译要靠它们把抹字收到真正有墨的像素，
-                            // 只留轴对齐矩形会让渐变背景上的补图失去依据（2026-10-27 智能补图批 1）。
-                            Polygon = box.Polygon,
-                            CharX = box.CharX
-                        });
+                        Thread.CurrentThread.Priority = ThreadPriority.BelowNormal;
+                        changedPriority = true;
                     }
-
-                    return lines;
                 }
-                catch (Exception ex)
+                catch { }
+            }
+            try
+            {
+                lock (_lock)
                 {
-                    AppLogger.Error("PP-OCRv6 ExtractLinesWithBoxesAsync 异常", ex);
-                    return new List<OcrLineRegion>();
+                    if (_disposed) return new List<OcrLineRegion>();
+
+                    try
+                    {
+                        EnsureInitialized();
+                        var result = RunOcrPipeline(bitmap, onDetCompleted, enhancedContrast, lowPriority, callerTag);
+                        var lines = new List<OcrLineRegion>();
+
+                        foreach (var box in result.Boxes)
+                        {
+                            lines.Add(new OcrLineRegion
+                            {
+                                Text = box.Text,
+                                Bounds = box.Bounds,
+                                LineIndex = box.LineIndex,
+                                Score = box.Score,
+                                // 多边形与逐字刀口原样透出：图片翻译要靠它们把抹字收到真正有墨的像素，
+                                // 只留轴对齐矩形会让渐变背景上的补图失去依据（2026-10-27 智能补图批 1）。
+                                Polygon = box.Polygon,
+                                CharX = box.CharX
+                            });
+                        }
+
+                        return lines;
+                    }
+                    catch (Exception ex)
+                    {
+                        AppLogger.Error("PP-OCRv6 ExtractLinesWithBoxesAsync 异常", ex);
+                        return new List<OcrLineRegion>();
+                    }
+                }
+            }
+            finally
+            {
+                if (changedPriority)
+                {
+                    try { Thread.CurrentThread.Priority = prevPriority; } catch { }
                 }
             }
         });
@@ -623,9 +719,11 @@ public class PaddleOcrService : IDisposable
     //  核心 OCR 流水线
     // ========================================================
 
-    private OcrResultData RunOcrPipeline(Bitmap bitmap, Action<IReadOnlyList<OcrLineRegion>>? onDetCompleted = null, bool enhancedContrast = false)
+    private OcrResultData RunOcrPipeline(Bitmap bitmap, Action<IReadOnlyList<OcrLineRegion>>? onDetCompleted = null, bool enhancedContrast = false, bool lowPriority = false, string? callerTag = null)
     {
         _activeCalls++;
+        Interlocked.Increment(ref _globalActiveCalls);
+        _activeCallerTag = string.IsNullOrEmpty(callerTag) ? "Ocr" : callerTag;
         _idleTimer?.Dispose();
         _idleTimer = null;
         try
@@ -637,18 +735,19 @@ public class PaddleOcrService : IDisposable
             {
                 using (var whiteBg = FlattenAlpha(bitmap, Color.White))
                 {
-                    var result = RunOcrPipelineCore(whiteBg, onDetCompleted, enhancedContrast);
+                    var result = RunOcrPipelineCore(whiteBg, onDetCompleted, enhancedContrast, lowPriority, callerTag);
                     if (result.Boxes.Count > 0) return result;
                 }
                 using (var blackBg = FlattenAlpha(bitmap, Color.Black))
                 {
-                    return RunOcrPipelineCore(blackBg, onDetCompleted, enhancedContrast);
+                    return RunOcrPipelineCore(blackBg, onDetCompleted, enhancedContrast, lowPriority, callerTag);
                 }
             }
-            return RunOcrPipelineCore(bitmap, onDetCompleted, enhancedContrast);
+            return RunOcrPipelineCore(bitmap, onDetCompleted, enhancedContrast, lowPriority, callerTag);
         }
         finally
         {
+            if (Interlocked.Decrement(ref _globalActiveCalls) <= 0) _activeCallerTag = "";
             if (_activeCalls > 0) _activeCalls--;
             TouchIdleUnload(AppSettings.Current.EffectiveOcrIdleMinutes, runInBackgroundIfImmediate: false);
         }
@@ -710,7 +809,7 @@ public class PaddleOcrService : IDisposable
         return flattened;
     }
 
-    private OcrResultData RunOcrPipelineCore(Bitmap bitmap, Action<IReadOnlyList<OcrLineRegion>>? onDetCompleted = null, bool enhancedContrast = false)
+    private OcrResultData RunOcrPipelineCore(Bitmap bitmap, Action<IReadOnlyList<OcrLineRegion>>? onDetCompleted = null, bool enhancedContrast = false, bool lowPriority = false, string? callerTag = null)
     {
         long started = System.Diagnostics.Stopwatch.GetTimestamp();
         bool detailed = AppLogger.DetailedLoggingEnabled;
@@ -729,7 +828,8 @@ public class PaddleOcrService : IDisposable
         {
             double elapsedMs = (System.Diagnostics.Stopwatch.GetTimestamp() - started) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
             AppLogger.Info($"PERF OCR.Pipeline elapsed={elapsedMs:F2}ms det={detMs:F1}ms rec={recMs:F1}ms input={bitmap.Width}x{bitmap.Height} "
-                + $"lines={result?.Boxes.Count ?? 0} enhanced={enhancedContrast} success={result != null && string.IsNullOrEmpty(result.Error)}");
+                + $"lines={result?.Boxes.Count ?? 0} enhanced={enhancedContrast} success={result != null && string.IsNullOrEmpty(result.Error)} "
+                + $"caller={callerTag ?? "Ocr"} lowPrio={lowPriority} ortT={_configuredIntraOpThreads} cpu={Environment.ProcessorCount}");
             if (detailed)
                 AppLogger.Debug($"PERF OCR.Allocations threadAllocated={(GC.GetAllocatedBytesForCurrentThread() - allocatedBefore) / 1048576.0:F3}MB "
                     + $"gc0={GC.CollectionCount(0) - gc0Before} gc1={GC.CollectionCount(1) - gc1Before} gc2={GC.CollectionCount(2) - gc2Before} "

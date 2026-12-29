@@ -353,7 +353,7 @@ public static class TranslationFlow
             // 前置校验：没配密钥就别开窗，两条入口统一只弹一句提示（开窗只会让用户看见一个报错的空壳）
             if (!settings.ToTranslationConfig().IsValid)
             {
-                StickerToastWindow.ShowAtTop("请在设置中开启翻译服务，或配置百度/有道 API 密钥");
+                StickerToastWindow.ShowAtTop("当前翻译引擎尚未完成配置，请在「设置 → OCR 与翻译」中检查引擎与密钥配置");
                 return;
             }
 

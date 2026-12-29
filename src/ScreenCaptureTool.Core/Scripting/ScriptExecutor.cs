@@ -542,7 +542,7 @@ namespace ScreenCaptureTool.Core.Scripting
                 }
                 else if (k.Equals("provider", StringComparison.OrdinalIgnoreCase))
                 {
-                    if (v.ToLowerInvariant() is not ("default" or "bing" or "local" or "baidu" or "youdao")) return false;
+                    if (v.ToLowerInvariant() is not ("default" or "bing" or "ai" or "local" or "baidu" or "youdao")) return false;
                 }
                 else return false;
             }
@@ -551,7 +551,7 @@ namespace ScreenCaptureTool.Core.Scripting
 
         private static bool ValidateVisionResult(string[] args, string arg0)
         {
-            if (args.Length < 1 || arg0 is not ("default" or "prompt" or "custom")) return false;
+            if (args.Length < 1 || arg0 is not ("default" or "direct" or "prompt" or "custom")) return false;
             if (args.Length <= 2) return true;
             if (!ActionCaptureOptions.TryParseKeyValues(args, 2, out var kv)) return false;
             foreach (var (k, _) in kv)

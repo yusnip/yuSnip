@@ -433,11 +433,10 @@ public partial class SettingsWindow : Window
             RadStickerCheckerboardOn.IsChecked = s.StickerTransparentCheckerboard;
             RadStickerCheckerboardOff.IsChecked = !s.StickerTransparentCheckerboard;
         }
-        if (RadStickerTextSelectableOn != null)
-        {
-            RadStickerTextSelectableOn.IsChecked = s.StickerTextSelectable;
-            RadStickerTextSelectableOff.IsChecked = !s.StickerTextSelectable;
-        }
+        string stickerOcrMode = AppSettings.NormalizeStickerOcrMode(s.StickerOcrMode);
+        if (RadStickerOcrOnDemand != null) RadStickerOcrOnDemand.IsChecked = stickerOcrMode == AppSettings.StickerOcrModeOnDemand;
+        if (RadStickerOcrPrewarm != null) RadStickerOcrPrewarm.IsChecked = stickerOcrMode == AppSettings.StickerOcrModePrewarm;
+        if (RadStickerOcrDirectSelect != null) RadStickerOcrDirectSelect.IsChecked = stickerOcrMode == AppSettings.StickerOcrModeDirectSelect;
         if (RadStickerSelectionToolbarOn != null)
         {
             RadStickerSelectionToolbarOn.IsChecked = s.StickerSelectionToolbar;
@@ -556,11 +555,7 @@ public partial class SettingsWindow : Window
         RefreshHistoryUsageUi();
 
         // 翻译设置
-        string trProvider = AppSettings.NormalizeTranslateProvider(s.TranslateProvider);
-        bool trEnabled = trProvider != "None";
-        string activeProvider = trEnabled ? trProvider : AppSettings.NormalizeTranslateActiveProvider(s.TranslateLastActiveProvider);
-        if (RadTranslateOff != null) RadTranslateOff.IsChecked = !trEnabled;
-        if (RadTranslateOn != null) RadTranslateOn.IsChecked = trEnabled;
+        string activeProvider = s.ResolveActiveTranslationProvider();
         SelectTranslateProviderCombo(activeProvider);
         TxtBaiduAppId.Text = s.BaiduAppId ?? "";
         TxtBaiduSecretKey.Text = s.BaiduSecretKey ?? "";
@@ -622,6 +617,7 @@ public partial class SettingsWindow : Window
         RadOcrToastSec3.IsChecked = toastSec == 3;
         RadOcrToastSec5.IsChecked = toastSec == 5;
         RadOcrToastSec10.IsChecked = toastSec == 10;
+        UpdateOcrOutputOptionsVisibility();
 
         PopulateTranslateLanguages(s.TranslateTargetLanguage);
         PopulateTranslateSecondaryLanguages(s.TranslateSecondaryTargetLanguage);
@@ -882,8 +878,9 @@ public partial class SettingsWindow : Window
         // 透明背景档：已贴出的贴图当场跟着切（只动显示层，不改任何贴图数据）
         if (RadStickerCheckerboardOn != null) RadStickerCheckerboardOn.IsCheckedChanged += (_, _) => { AutoSaveSettings(); StickerWindow.RefreshAllAlphaBacking(); };
         if (RadStickerCheckerboardOff != null) RadStickerCheckerboardOff.IsCheckedChanged += (_, _) => { AutoSaveSettings(); StickerWindow.RefreshAllAlphaBacking(); };
-        if (RadStickerTextSelectableOff != null) RadStickerTextSelectableOff.IsCheckedChanged += (_, _) => AutoSaveSettings();
-        if (RadStickerTextSelectableOn != null) RadStickerTextSelectableOn.IsCheckedChanged += (_, _) => AutoSaveSettings();
+        if (RadStickerOcrOnDemand != null) RadStickerOcrOnDemand.IsCheckedChanged += (_, _) => AutoSaveSettings();
+        if (RadStickerOcrPrewarm != null) RadStickerOcrPrewarm.IsCheckedChanged += (_, _) => AutoSaveSettings();
+        if (RadStickerOcrDirectSelect != null) RadStickerOcrDirectSelect.IsCheckedChanged += (_, _) => AutoSaveSettings();
         if (RadStickerSelectionToolbarOff != null) RadStickerSelectionToolbarOff.IsCheckedChanged += (_, _) => AutoSaveSettings();
         if (RadStickerSelectionToolbarOn != null) RadStickerSelectionToolbarOn.IsCheckedChanged += (_, _) => AutoSaveSettings();
         if (RadStickerGrabSelectedTextOff != null) RadStickerGrabSelectedTextOff.IsCheckedChanged += (_, _) => AutoSaveSettings();
@@ -896,14 +893,14 @@ public partial class SettingsWindow : Window
         if (RadStickerRestoreByCreated != null) RadStickerRestoreByCreated.IsCheckedChanged += (_, _) => AutoSaveSettings();
 
         // OCR 与翻译
-        RadOcrOutputWindow.IsCheckedChanged += (_, _) => AutoSaveSettings();
-        RadOcrOutputClipboard.IsCheckedChanged += (_, _) => AutoSaveSettings();
+        RadOcrOutputWindow.IsCheckedChanged += (_, _) => { AutoSaveSettings(); UpdateOcrOutputOptionsVisibility(); };
+        RadOcrOutputClipboard.IsCheckedChanged += (_, _) => { AutoSaveSettings(); UpdateOcrOutputOptionsVisibility(); };
 
-        RadOcrToastPosTopCenter.IsCheckedChanged += (_, _) => AutoSaveSettings();
-        RadOcrToastPosBottomCenter.IsCheckedChanged += (_, _) => AutoSaveSettings();
-        RadOcrToastPosTopRight.IsCheckedChanged += (_, _) => AutoSaveSettings();
-        RadOcrToastPosBottomRight.IsCheckedChanged += (_, _) => AutoSaveSettings();
-        RadOcrToastPosNone.IsCheckedChanged += (_, _) => AutoSaveSettings();
+        RadOcrToastPosTopCenter.IsCheckedChanged += (_, _) => { AutoSaveSettings(); UpdateOcrOutputOptionsVisibility(); };
+        RadOcrToastPosBottomCenter.IsCheckedChanged += (_, _) => { AutoSaveSettings(); UpdateOcrOutputOptionsVisibility(); };
+        RadOcrToastPosTopRight.IsCheckedChanged += (_, _) => { AutoSaveSettings(); UpdateOcrOutputOptionsVisibility(); };
+        RadOcrToastPosBottomRight.IsCheckedChanged += (_, _) => { AutoSaveSettings(); UpdateOcrOutputOptionsVisibility(); };
+        RadOcrToastPosNone.IsCheckedChanged += (_, _) => { AutoSaveSettings(); UpdateOcrOutputOptionsVisibility(); };
 
         // 翻译启用开关与引擎下拉已在 XAML 事件中绑定；此处仅保存其余选项
         if (RadLocalMtLite != null) RadLocalMtLite.IsCheckedChanged += (_, _) =>
@@ -1089,7 +1086,14 @@ public partial class SettingsWindow : Window
                 _settings.StickerDefaultShadow = shadowMode != "Off";
             }
             if (RadStickerCheckerboardOn != null) _settings.StickerTransparentCheckerboard = RadStickerCheckerboardOn.IsChecked == true;
-            if (RadStickerTextSelectableOn != null) _settings.StickerTextSelectable = RadStickerTextSelectableOn.IsChecked == true;
+            if (RadStickerOcrOnDemand != null || RadStickerOcrPrewarm != null || RadStickerOcrDirectSelect != null)
+            {
+                string ocrMode = RadStickerOcrOnDemand?.IsChecked == true ? AppSettings.StickerOcrModeOnDemand
+                    : RadStickerOcrDirectSelect?.IsChecked == true ? AppSettings.StickerOcrModeDirectSelect
+                    : AppSettings.StickerOcrModePrewarm;
+                _settings.StickerOcrMode = ocrMode;
+                _settings.StickerTextSelectable = ocrMode == AppSettings.StickerOcrModeDirectSelect;
+            }
             if (RadStickerSelectionToolbarOn != null) _settings.StickerSelectionToolbar = RadStickerSelectionToolbarOn.IsChecked == true;
             if (RadStickerGrabSelectedTextOn != null) _settings.StickerGrabSelectedText = RadStickerGrabSelectedTextOn.IsChecked == true;
             if (RadStickerResizeReflowsTextOn != null) _settings.StickerResizeReflowsText = RadStickerResizeReflowsTextOn.IsChecked == true;
@@ -1119,9 +1123,9 @@ public partial class SettingsWindow : Window
             else if (RadMattingResultBoth?.IsChecked == true) _settings.MattingResultDestination = AppSettings.MattingResultBoth;
 
             // 翻译设置
-            string selectedProvider = GetSelectedTranslateProviderTag();
-            _settings.TranslateLastActiveProvider = AppSettings.NormalizeTranslateActiveProvider(selectedProvider);
-            _settings.TranslateProvider = RadTranslateOn?.IsChecked == true ? _settings.TranslateLastActiveProvider : "None";
+            string selectedProvider = AppSettings.NormalizeTranslateActiveProvider(GetSelectedTranslateProviderTag());
+            _settings.TranslateLastActiveProvider = selectedProvider;
+            _settings.TranslateProvider = selectedProvider;
 
             if (RadLocalMtLite?.IsChecked == true) _settings.TranslateLocalTier = "Lite";
             else if (RadLocalMtPro?.IsChecked == true) _settings.TranslateLocalTier = "Pro";
@@ -2188,13 +2192,6 @@ public partial class SettingsWindow : Window
             CmbTranslateProvider.SelectedIndex = 0;
     }
 
-    private void OnTranslateEnabledChanged(object? sender, RoutedEventArgs e)
-    {
-        if (_isLoading) return;
-        AutoSaveSettings();
-        UpdateProviderCardHighlight();
-    }
-
     private void OnTranslateProviderSelectionChanged(object? sender, SelectionChangedEventArgs e)
     {
         if (_isLoading) return;
@@ -2359,20 +2356,15 @@ public partial class SettingsWindow : Window
     }
 
     /// <summary>
-    /// 根据当前启用状态与选中的翻译引擎，严格隔离显示对应设置卡片（选谁只显示谁）。
+    /// 根据当前选中的翻译引擎，严格隔离显示对应设置卡片（选谁只显示谁）。
     /// </summary>
     private void UpdateProviderCardHighlight()
     {
-        bool enabled = RadTranslateOn?.IsChecked == true;
         string activeTag = GetSelectedTranslateProviderTag();
-        bool bingActive = enabled && activeTag == "Bing";
-        bool aiActive = enabled && activeTag == "Ai";
-        bool localActive = enabled && activeTag == "Local";
-        bool baiduActive = enabled && activeTag == "Baidu";
-        bool youdaoActive = enabled && activeTag == "Youdao";
-
-        if (DividerTranslateEngine != null) DividerTranslateEngine.IsVisible = enabled;
-        if (RowTranslateEngine != null) RowTranslateEngine.IsVisible = enabled;
+        bool aiActive = activeTag == "Ai";
+        bool localActive = activeTag == "Local";
+        bool baiduActive = activeTag == "Baidu";
+        bool youdaoActive = activeTag == "Youdao";
 
         if (CmbTranslateProvider != null && CmbTranslateProvider.SelectedItem is ComboBoxItem selItem)
             ToolTip.SetTip(CmbTranslateProvider, ToolTip.GetTip(selItem));
@@ -2395,7 +2387,7 @@ public partial class SettingsWindow : Window
 
         if (BaiduKeyCard != null) BaiduKeyCard.IsVisible = baiduActive;
         if (YoudaoKeyCard != null) YoudaoKeyCard.IsVisible = youdaoActive;
-        if (TranslateOptionsCard != null) TranslateOptionsCard.IsVisible = enabled;
+        if (TranslateOptionsCard != null) TranslateOptionsCard.IsVisible = true;
         if (RadTranslateImageToImage != null)
             RadTranslateImageToImage.IsEnabled = true;
 
@@ -2467,6 +2459,16 @@ public partial class SettingsWindow : Window
         }
     }
 
+    /// <summary>仅在「静默复制」模式下展开提示窗位置；仅位置非「无」时展开等待时间。</summary>
+    private void UpdateOcrOutputOptionsVisibility()
+    {
+        bool isSilent = RadOcrOutputClipboard?.IsChecked == true;
+        if (PnlOcrToastOptions != null)
+            PnlOcrToastOptions.IsVisible = isSilent;
+        if (PnlOcrToastSeconds != null)
+            PnlOcrToastSeconds.IsVisible = isSilent && RadOcrToastPosNone?.IsChecked != true;
+    }
+
     /// <summary>
     /// 流式翻译、极简浮窗位置、自动关闭与复制只在图片到文本模式下出现；
     /// 单独成方法是因为切换翻译模式时只需刷这里，不该连带清掉密钥内联验证结果。
@@ -2482,17 +2484,16 @@ public partial class SettingsWindow : Window
 
         if (PnlTranslateImageOnly != null)
         {
-            bool enabled = RadTranslateOn?.IsChecked == true;
             string activeTag = (CmbTranslateProvider?.SelectedItem as ComboBoxItem)?.Tag as string ?? "Bing";
             bool isCloudProvider = activeTag == "Baidu" || activeTag == "Youdao";
             bool useCloudApi = isCloudProvider && RadTranslateImgEngineCloud?.IsChecked == true;
-            bool usesLocalInpaint = enabled && (!isCloudProvider || !useCloudApi);
+            bool usesLocalInpaint = !isCloudProvider || !useCloudApi;
 
             if (PnlTranslateImageEngine != null)
-                PnlTranslateImageEngine.IsVisible = isImageMode && enabled && isCloudProvider;
+                PnlTranslateImageEngine.IsVisible = isImageMode && isCloudProvider;
             if (PnlTranslateInpaintQuality != null)
                 PnlTranslateInpaintQuality.IsVisible = isImageMode && usesLocalInpaint;
-            PnlTranslateImageOnly.IsVisible = isImageMode && enabled;
+            PnlTranslateImageOnly.IsVisible = isImageMode;
 
             if (TxtTranslateModeHint != null)
                 TxtTranslateModeHint.Text = useCloudApi
@@ -7726,11 +7727,11 @@ public partial class SettingsWindow : Window
             Id = "interact.sticker_text_select",
             Page = SettingsPage.Interact,
             Category = "交互与行为",
-            Title = "贴图文字可选中",
-            Description = "贴图窗口内含 OCR 文本时，允许鼠标直接框选复制文字。",
-            Keywords = "xuanze select text 选中文本 划词 贴图文字 文本选择",
+            Title = "贴图文字识别",
+            Description = "控制贴图打开后的 OCR 识别策略：按需识别、后台预热或直接可选。",
+            Keywords = "xuanze select text ocr yure anxu kadun 选中文本 划词 贴图文字 文本选择 按需识别 后台预热 直接可选 贴图OCR 卡顿",
             PrepareAction = () => SwitchTab(RadInteractTabSticker),
-            GetTarget = () => RadStickerTextSelectableOff
+            GetTarget = () => RadStickerOcrPrewarm ?? RadStickerOcrOnDemand
         });
         _searchIndex.Add(new SettingSearchItem
         {
@@ -7949,7 +7950,7 @@ public partial class SettingsWindow : Window
             Title = "OCR 气泡停留时间",
             Description = "识别文本复制后，屏幕浮窗气泡提示的展示驻留秒数（3秒 / 5秒 / 10秒）。",
             Keywords = "qipao toast mi 秒 停留 提示时间 气泡停留 浮窗时间",
-            GetTarget = () => RadOcrToastSec3
+            GetTarget = () => PnlOcrToastSeconds?.IsVisible == true ? (Control?)RadOcrToastSec3 : RadOcrOutputWindow
         });
         _searchIndex.Add(new SettingSearchItem
         {
@@ -7959,7 +7960,7 @@ public partial class SettingsWindow : Window
             Title = "提示窗位置",
             Description = "静默复制成功时在屏幕上弹出的提示卡片位置。",
             Keywords = "qipao weizhi 屏幕顶部 右上角 居中 方位 弹出位置 提示窗 卡片位置",
-            GetTarget = () => RadOcrToastPosTopCenter
+            GetTarget = () => PnlOcrToastOptions?.IsVisible == true ? (Control?)RadOcrToastPosTopCenter : RadOcrOutputWindow
         });
         _searchIndex.Add(new SettingSearchItem
         {
@@ -7967,7 +7968,7 @@ public partial class SettingsWindow : Window
             Page = SettingsPage.Translate,
             Category = "OCR与翻译",
             Title = "翻译服务商",
-            Description = "选择微软翻译、本地离线模型（Mozilla Bergamot / 腾讯混元 Hy-MT3），或配置百度/有道 API。",
+            Description = "选择微软翻译、AI 模型、本地离线模型（Mozilla Bergamot / 腾讯混元 Hy-MT3），或配置百度/有道 API。",
             Keywords = "fanyi translate bing microsoft 微软翻译 必应 local offline bergamot firefox 混元 轻量包 高精包 离线翻译 本地模型 baidu youdao 百度翻译 有道翻译 服务商 引擎 翻译接口",
             GetTarget = () => CmbTranslateProvider
         });

@@ -507,12 +507,13 @@ public static class ActionModuleRegistry
                     [
                         new("default", "跟随设置"),
                         new("bing", "微软翻译"),
+                        new("ai", "AI 模型"),
                         new("local", "本地离线模型"),
                         new("baidu", "百度翻译 API"),
                         new("youdao", "有道智云 API")
                     ],
                     IsAdvanced: true,
-                    Tooltip: "单次覆盖翻译引擎，不影响全局设置；选用百度或有道需先在设置中配置对应密钥。"),
+                    Tooltip: "单次覆盖翻译引擎，不影响全局设置；选用 AI 模型、百度或有道需先在设置中完成对应配置。"),
                 new ActionModuleParamSpec(
                     "to", "目标语言", ActionParamKind.Choice, "auto",
                     Choices: [new("auto", "跟随设置"), new("zh", "中文"), new("en", "英文"), new("ja", "日文"), new("ko", "韩文")],
@@ -529,7 +530,7 @@ public static class ActionModuleRegistry
                 string fallback = mode == "Image" ? "译文图片" : "译文";
                 var extra = new List<string>();
                 string provider = step.GetParam("provider", "default").ToLowerInvariant();
-                if (provider is "bing" or "local" or "baidu" or "youdao") extra.Add($"'provider={provider}'");
+                if (provider is "bing" or "ai" or "local" or "baidu" or "youdao") extra.Add($"'provider={provider}'");
                 string to = step.GetParam("to", "auto").ToLowerInvariant();
                 if (to is "zh" or "en" or "ja" or "ko") extra.Add($"'to={to}'");
                 string tail = extra.Count > 0 ? ", " + string.Join(", ", extra) : "";
@@ -541,7 +542,7 @@ public static class ActionModuleRegistry
                     ? "内容翻译 · 译文图片" : "内容翻译 · 译文文字";
                 var tags = new List<string>();
                 string provider = step.GetParam("provider", "default").ToLowerInvariant();
-                string provName = provider switch { "bing" => "微软", "local" => "本地", "baidu" => "百度", "youdao" => "有道", _ => "" };
+                string provName = provider switch { "bing" => "微软", "ai" => "AI 模型", "local" => "本地", "baidu" => "百度", "youdao" => "有道", _ => "" };
                 if (!string.IsNullOrEmpty(provName)) tags.Add(provName);
                 string to = step.GetParam("to", "auto").ToLowerInvariant();
                 string lang = to switch { "zh" => "→中文", "en" => "→英文", "ja" => "→日文", "ko" => "→韩文", _ => "" };
@@ -698,7 +699,7 @@ public static class ActionModuleRegistry
             Id = "output.vision",
             Category = ActionModuleCategory.Output,
             Name = "AI 识图",
-            ShortDescription = "将所选图片发送至 AI 识图窗口，支持跟随设置、每次提问或固定专属提示词。",
+            ShortDescription = "将所选图片发送至 AI 识图窗口，支持跟随设置、直接识图、每次提问或固定专属提示词。",
             Keywords = "ai 识图 大模型 提问 提示词 prompt 分析 vision",
             IconKey = "aivision",
             NeedsInput = true,
@@ -706,8 +707,8 @@ public static class ActionModuleRegistry
             [
                 new ActionModuleParamSpec(
                     "promptMode", "提问方式", ActionParamKind.Choice, "Default",
-                    Choices: [new("Default", "跟随设置"), new("Prompt", "每次提问"), new("Custom", "固定提示词")],
-                    Tooltip: "选择「固定提示词」可打造专属一键分析动作（如提取表格、解释报错）。"),
+                    Choices: [new("Default", "跟随设置"), new("Direct", "直接识图"), new("Prompt", "每次提问"), new("Custom", "固定提示词")],
+                    Tooltip: "「跟随设置」沿用全局识图触发方式；「直接识图」跳过提问框直接用默认提示词分析；「每次提问」弹出输入框；「固定提示词」打造专属一键分析动作。"),
                 new ActionModuleParamSpec(
                     "customPrompt", "提示词", ActionParamKind.Text, "",
                     Watermark: "例如：请将图中的表格完整提取为 Markdown 表格",
@@ -726,11 +727,14 @@ public static class ActionModuleRegistry
                         ? $"yuSnip.visionResult('Default', {QuoteArg(step.InputName ?? "")});"
                         : $"yuSnip.visionResult('Custom', {QuoteArg(step.InputName ?? "")}, {QuoteArg("prompt=" + prompt)});";
                 }
-                string m = mode.Equals("Prompt", StringComparison.OrdinalIgnoreCase) ? "Prompt" : "Default";
+                string m = mode.Equals("Prompt", StringComparison.OrdinalIgnoreCase) ? "Prompt"
+                    : mode.Equals("Direct", StringComparison.OrdinalIgnoreCase) ? "Direct"
+                    : "Default";
                 return $"yuSnip.visionResult('{m}', {QuoteArg(step.InputName ?? "")});";
             },
             Describe = step => step.GetParam("promptMode", "Default") switch
             {
+                "Direct" => "AI 识图 · 直接识图",
                 "Prompt" => "AI 识图 · 每次提问",
                 "Custom" => "AI 识图 · 固定提示词",
                 _ => "AI 识图"
@@ -1220,7 +1224,7 @@ public static class ActionModuleRegistry
         string name = call.ResultName ?? UniqueResultName(isImage ? "译文图片" : "译文", steps, reserved);
         ActionCaptureOptions.TryParseKeyValues(call.Arguments, 3, out var kv);
         string provider = kv.TryGetValue("provider", out var prov) ? prov.ToLowerInvariant() : "default";
-        if (provider is not ("default" or "bing" or "local" or "baidu" or "youdao")) provider = "default";
+        if (provider is not ("default" or "bing" or "ai" or "local" or "baidu" or "youdao")) provider = "default";
         string to = kv.TryGetValue("to", out var lang) ? lang.ToLowerInvariant() : "auto";
         if (to is not ("auto" or "zh" or "en" or "ja" or "ko")) to = "auto";
         return new ActionStepNode("process.translate", InputName: call.InputName ?? current, ResultName: name,
@@ -1267,7 +1271,10 @@ public static class ActionModuleRegistry
         string arg0 = call.Arguments[0].ToLowerInvariant();
         ActionCaptureOptions.TryParseKeyValues(call.Arguments, 2, out var kv);
         string customPrompt = kv.TryGetValue("prompt", out var p) ? UnescapeArgValue(p) : "";
-        string mode = arg0 == "custom" ? "Custom" : arg0 == "prompt" ? "Prompt" : "Default";
+        string mode = arg0 == "custom" ? "Custom"
+            : arg0 == "prompt" ? "Prompt"
+            : arg0 == "direct" ? "Direct"
+            : "Default";
         return new ActionStepNode("output.vision", InputName: call.InputName ?? current,
             Params: new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
             {

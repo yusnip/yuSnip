@@ -358,7 +358,7 @@ public partial class TranslateMiniWindow : Window
         if (!_config.IsValid)
         {
             _cts?.Cancel();
-            ShowError("CONFIG_ERROR", "请在设置中开启翻译服务，或配置百度/有道 API 密钥");
+            ShowError("CONFIG_ERROR", "当前翻译引擎尚未完成配置，请在「设置 → OCR 与翻译」中检查引擎与密钥配置");
             return;
         }
         _ = TranslateAsync(new TranslationService(_config));
