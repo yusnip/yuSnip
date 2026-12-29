@@ -12,7 +12,7 @@ yuSnip is a free, open-source screenshot, pinning and screen recording tool for 
 
 Supports Windows 10 version 2004 (build 19041) or later and Windows 11 on x64.
 
-Download `yuSnip.exe` from the Assets section of the GitHub Release.
+Download the installer `yuSnip-<version>-Setup.exe` or portable package `yuSnip-<version>-Portable.zip` from the Assets section of the GitHub Release (both include the lightweight native launcher `yuSnip.exe`).
 
 ## Interface and interaction
 
@@ -50,7 +50,7 @@ Download and run `yuSnip.exe`, then look for yuSnip in the system tray. Right-cl
 | `Ctrl+Alt+F` | Translate a captured area and pin the result |
 | `Shift+F3` | Show or hide all pins |
 
-Change bindings under Settings → Shortcuts and Actions (「快捷键与动作」). You can bind capture to `PrtSc` on its own. Use Settings → Runtime Components (「依赖运行」) to install optional components or select an existing FFmpeg folder. [Quick-start guide](USER_GUIDE.md#sec-01) · [Troubleshooting](USER_GUIDE.md#sec-15)
+Change bindings under Settings → Shortcuts and Actions (「快捷键与动作」). You can bind capture to `PrtSc` on its own. Use Settings → Runtime Components (「依赖运行」) to install optional components (OCR, background removal, LaMa inpainting, local translation models, or FFmpeg) or select an existing FFmpeg folder. [Quick-start guide](USER_GUIDE.md#sec-01) · [Troubleshooting](USER_GUIDE.md#sec-15)
 
 ## What you can do with yuSnip
 
@@ -58,7 +58,7 @@ Change bindings under Settings → Shortcuts and Actions (「快捷键与动作�
 
 Snap to a window or an interface element such as a button, or outline an irregular shape with the pen. The magnifier and one-pixel keyboard adjustments help with thin edges, and you can restore a previous selection when capturing the same area again.
 
-Add arrows and step numbers for a walkthrough, use a spotlight to guide attention, or pixelate details before sharing a bug report. Existing annotations can be selected, moved and undone. Copy, save or pin the finished result. [Capture](USER_GUIDE.md#sec-02) · [Annotation](USER_GUIDE.md#sec-03)
+Add arrows and step numbers for a walkthrough, highlight details with the Highlighter (chisel/rectangle/circle tips and OCR smart text snapping) or a spotlight, and obscure sensitive areas with mosaic/blur (including freehand brush) or the LaMa-powered Erase mode. Capture also supports multi-QR-code scanning (`Shift+Q`) and toggling mouse cursor inclusion (`` ` ``). Existing annotations can be selected, moved and undone. Copy, save or pin the finished result. [Capture](USER_GUIDE.md#sec-02) · [Annotation](USER_GUIDE.md#sec-03)
 
 ### Capture a long page or a wide table from the middle
 
@@ -70,7 +70,7 @@ Pin screenshots, clipboard content and images from history above other windows. 
 
 ### Copy words directly from an image or edit a full page of text
 
-Hold `Alt` and drag across the words you need on a pinned image. For a full page, use the OCR window to compare recognized lines with the source, reorder them, correct mistakes and export the result. OCR and portrait or general-purpose background removal run locally after their components are installed. [OCR](USER_GUIDE.md#sec-06) · [Background removal](USER_GUIDE.md#sec-matting)
+Hold `Alt` and drag across the words you need on a pinned image, or right-click Translate to toggle the pin in-place between original and translated images. For a full page, the OCR window uses a consistent side-by-side layout, adds low-contrast Enhanced Recognition, and lets you reorder lines, fix mistakes and export the result. OCR, background removal and LaMa inpainting run locally after their components are installed. [OCR](USER_GUIDE.md#sec-06) · [Background removal](USER_GUIDE.md#sec-matting)
 
 ### Record the steps that trigger a problem
 
@@ -78,9 +78,9 @@ Record just the area you need to demonstrate. Pause and resume a take, show clic
 
 ### Give a repeated workflow its own shortcut
 
-Arrange the toolbars for capture, pinning, scrolling capture and recording. Custom actions can add a wait step before capture and turn off the border for an individual screenshot. You can capture an area once, pin the original image and copy its recognized text. With capture history enabled, find old screenshots by time or by text recognized in them.
+Arrange the toolbars for capture, pinning, scrolling capture and recording. Custom actions can add a wait step before capture, turn off the border for an individual screenshot, or pick a dedicated translation engine (plus a built-in silent selection translation preset). With capture history enabled, customize collection scope, storage limits and folder, then search by time or recognized text. Silent background auto-updates and per-module model idle unload policies (including Resident) are also configurable.
 
-You can translate a screenshot to text or an image, or configure an AI service to ask questions about a captured interface, chart or error. Translation, AI and cloud sync send relevant content to the service you configure when used. [Shortcuts and actions](USER_GUIDE.md#sec-11) · [Capture history](USER_GUIDE.md#sec-10) · [Translation](USER_GUIDE.md#sec-07)
+Translation includes Microsoft Translation out of the box, optional local offline packs (Mozilla Bergamot Lite / Hunyuan Hy-MT3 Pro), AI model translation, and Baidu / Youdao APIs. Image translation defaults to local composition with progressive replacement (cloud APIs remain optional for Baidu/Youdao). The redesigned translation workbench keeps a consistent side-by-side layout with Edit / Translation / Compare views, in-window engine comparison, and remembered view mode and window size; the mini popup can also be set to Disabled to open the full workbench directly. Translation, AI and cloud sync send relevant content to the service you configure when used. [Shortcuts and actions](USER_GUIDE.md#sec-11) · [Capture history](USER_GUIDE.md#sec-10) · [Translation](USER_GUIDE.md#sec-07)
 
 ## Build from source
 
@@ -133,6 +133,8 @@ Thanks to everyone who has contributed code and ideas to yuSnip:
 | Desktop UI | **.NET 10, Avalonia UI, and SkiaSharp** provide the runtime, UI framework, and graphics rendering. |
 | Offline OCR | **ONNX Runtime** runs **PaddleOCR PP-OCRv6 small** text detection and recognition models locally. |
 | Background removal | **U²-NetP** segments general subjects, and **MODNet** handles portrait matting. |
+| Inpainting & Erase | **LaMa** powers local image-translation background repair and the mosaic Erase mode (downloaded on demand). |
+| Offline translation | **Mozilla Bergamot** (Lite pack, ZH↔EN) and **Hunyuan Hy-MT3** (Pro pack, 102 languages), downloaded on demand. |
 | Scrolling capture | **OpenCV / OpenCvSharp** match scrolling frames and stitch them together. |
 | Screen recording and export | **Windows Media Foundation** is the default recording backend. **FFmpeg** powers an optional recording backend, animated WebP export, and some transcoding. |
 
