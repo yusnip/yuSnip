@@ -138,6 +138,15 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
 | 长截图 | **OpenCV / OpenCvSharp** 用于匹配滚动帧和拼接长图。 |
 | 录屏与导出 | 默认优先使用 **Windows Media Foundation**，**FFmpeg** 用于可选录屏引擎、WebP 动图导出和部分转码。 |
 
+## Code signing policy
+
+Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+
+- **代码签名与构建来源**：yuSnip 公开正式版通过 GitHub Actions（GitHub 官方托管运行器）从本公开仓库自动构建并提交签名，不接受未公开源码的本地构建包签名。
+- **团队角色（Roles）**：
+  - **Author / Reviewer / Approver**：仓库维护者（北京林或西 / `@linhuoxi`）。所有正式发布均须经维护者复核提交并在 SignPath 平台批准后签发。
+- **隐私声明（Privacy Policy）**：yuSnip 为本地优先的桌面截图、OCR 与录屏工具，默认不收集或上传任何遥测数据与截图内容；仅在用户主动触发在线翻译、自定义 AI 模型、云同步、按需下载运行组件或检查更新时发起对应网络请求。
+
 ## 开源许可
 
 yuSnip 由北京林或西维护。自有源码采用 MIT 许可，可使用、修改、分发和商用，分发时须保留版权与许可声明。第三方库、模型和组件各自遵循其许可。 [MIT 许可证](../LICENSE) · [第三方许可](../src/ScreenCaptureTool/Assets/ThirdParty/)

@@ -429,6 +429,89 @@ static std::wstring ExtractCmdArgsTail(const wchar_t* fullCmdLine) {
 // ---------------------------------------------------------------------------
 // PE-Overlay Payload Extraction
 // ---------------------------------------------------------------------------
+static bool TryReadPeSecurityTableOffset(HANDLE hFile, uint64_t fileSize, uint64_t& outCertOffset, uint32_t& outCertSize) {
+    outCertOffset = 0;
+    outCertSize = 0;
+    if (fileSize < sizeof(IMAGE_DOS_HEADER)) return false;
+
+    LARGE_INTEGER pos{};
+    DWORD read = 0;
+    IMAGE_DOS_HEADER dos{};
+    if (!SetFilePointerEx(hFile, pos, nullptr, FILE_BEGIN) ||
+        !ReadFile(hFile, &dos, sizeof(dos), &read, nullptr) ||
+        read != sizeof(dos) ||
+        dos.e_magic != IMAGE_DOS_SIGNATURE ||
+        dos.e_lfanew <= 0 ||
+        static_cast<uint64_t>(dos.e_lfanew) > fileSize) {
+        return false;
+    }
+
+    uint64_t ntOff = static_cast<uint64_t>(dos.e_lfanew);
+    if (fileSize - ntOff < sizeof(DWORD) + sizeof(IMAGE_FILE_HEADER) + sizeof(WORD)) return false;
+
+    pos.QuadPart = static_cast<LONGLONG>(ntOff);
+    DWORD peSig = 0;
+    IMAGE_FILE_HEADER fileHdr{};
+    WORD optMagic = 0;
+    if (!SetFilePointerEx(hFile, pos, nullptr, FILE_BEGIN) ||
+        !ReadFile(hFile, &peSig, sizeof(peSig), &read, nullptr) || read != sizeof(peSig) ||
+        peSig != IMAGE_NT_SIGNATURE ||
+        !ReadFile(hFile, &fileHdr, sizeof(fileHdr), &read, nullptr) || read != sizeof(fileHdr) ||
+        !ReadFile(hFile, &optMagic, sizeof(optMagic), &read, nullptr) || read != sizeof(optMagic)) {
+        return false;
+    }
+
+    IMAGE_DATA_DIRECTORY secDir{};
+    pos.QuadPart = static_cast<LONGLONG>(ntOff + sizeof(DWORD) + sizeof(IMAGE_FILE_HEADER));
+    if (!SetFilePointerEx(hFile, pos, nullptr, FILE_BEGIN)) return false;
+
+    if (optMagic == IMAGE_NT_OPTIONAL_HDR64_MAGIC) {
+        IMAGE_OPTIONAL_HEADER64 opt{};
+        if (fileHdr.SizeOfOptionalHeader < offsetof(IMAGE_OPTIONAL_HEADER64, DataDirectory) + (IMAGE_DIRECTORY_ENTRY_SECURITY + 1) * sizeof(IMAGE_DATA_DIRECTORY))
+            return false;
+        if (fileSize - static_cast<uint64_t>(pos.QuadPart) < sizeof(opt)) return false;
+        if (!ReadFile(hFile, &opt, sizeof(opt), &read, nullptr) || read != sizeof(opt)) return false;
+        if (opt.NumberOfRvaAndSizes <= IMAGE_DIRECTORY_ENTRY_SECURITY) return false;
+        secDir = opt.DataDirectory[IMAGE_DIRECTORY_ENTRY_SECURITY];
+    } else if (optMagic == IMAGE_NT_OPTIONAL_HDR32_MAGIC) {
+        IMAGE_OPTIONAL_HEADER32 opt{};
+        if (fileHdr.SizeOfOptionalHeader < offsetof(IMAGE_OPTIONAL_HEADER32, DataDirectory) + (IMAGE_DIRECTORY_ENTRY_SECURITY + 1) * sizeof(IMAGE_DATA_DIRECTORY))
+            return false;
+        if (fileSize - static_cast<uint64_t>(pos.QuadPart) < sizeof(opt)) return false;
+        if (!ReadFile(hFile, &opt, sizeof(opt), &read, nullptr) || read != sizeof(opt)) return false;
+        if (opt.NumberOfRvaAndSizes <= IMAGE_DIRECTORY_ENTRY_SECURITY) return false;
+        secDir = opt.DataDirectory[IMAGE_DIRECTORY_ENTRY_SECURITY];
+    } else {
+        return false;
+    }
+
+    if (secDir.VirtualAddress == 0 || secDir.Size == 0) return false;
+    if (static_cast<uint64_t>(secDir.VirtualAddress) > fileSize) return false;
+    if (static_cast<uint64_t>(secDir.Size) > fileSize - static_cast<uint64_t>(secDir.VirtualAddress)) return false;
+
+    outCertOffset = static_cast<uint64_t>(secDir.VirtualAddress);
+    outCertSize = secDir.Size;
+    return true;
+}
+
+static bool TryReadPayloadFooterEndingAt(HANDLE hFile, uint64_t endPos, PayloadFooter& outFooter) {
+    if (endPos < sizeof(PayloadFooter)) return false;
+    LARGE_INTEGER seekPos{};
+    seekPos.QuadPart = static_cast<LONGLONG>(endPos - sizeof(PayloadFooter));
+    PayloadFooter footer{};
+    DWORD read = 0;
+    bool ok = SetFilePointerEx(hFile, seekPos, nullptr, FILE_BEGIN) &&
+              ReadFile(hFile, &footer, sizeof(footer), &read, nullptr) &&
+              read == sizeof(footer) &&
+              memcmp(footer.magic, PAYLOAD_MAGIC, 8) == 0 &&
+              footer.length > 0 &&
+              footer.offset <= endPos - sizeof(PayloadFooter) &&
+              footer.length <= endPos - footer.offset - sizeof(PayloadFooter) &&
+              footer.offset + footer.length + sizeof(PayloadFooter) == endPos;
+    if (ok) outFooter = footer;
+    return ok;
+}
+
 static bool HasValidPayload(const std::wstring& selfPath, PayloadFooter* outFooter = nullptr) {
     HANDLE hFile = CreateFileW(selfPath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (hFile == INVALID_HANDLE_VALUE) return false;
@@ -439,18 +522,24 @@ static bool HasValidPayload(const std::wstring& selfPath, PayloadFooter* outFoot
         return false;
     }
 
-    LARGE_INTEGER seekPos{};
-    seekPos.QuadPart = fileSize.QuadPart - static_cast<LONGLONG>(sizeof(PayloadFooter));
+    const uint64_t totalSize = static_cast<uint64_t>(fileSize.QuadPart);
     PayloadFooter footer{};
-    DWORD read = 0;
-    bool ok = SetFilePointerEx(hFile, seekPos, nullptr, FILE_BEGIN) &&
-              ReadFile(hFile, &footer, sizeof(footer), &read, nullptr) &&
-              read == sizeof(footer) &&
-              memcmp(footer.magic, PAYLOAD_MAGIC, 8) == 0 &&
-              footer.length > 0 &&
-              footer.offset <= static_cast<uint64_t>(fileSize.QuadPart) &&
-              footer.length <= static_cast<uint64_t>(fileSize.QuadPart) - footer.offset - sizeof(PayloadFooter) &&
-              footer.offset + footer.length + sizeof(PayloadFooter) == static_cast<uint64_t>(fileSize.QuadPart);
+    bool ok = TryReadPayloadFooterEndingAt(hFile, totalSize, footer);
+
+    // Authenticode 签名后，signtool 会将文件末尾补齐到 8 字节并追加证书表（DataDirectory[SECURITY]）。
+    if (!ok) {
+        uint64_t certOffset = 0;
+        uint32_t certSize = 0;
+        if (TryReadPeSecurityTableOffset(hFile, totalSize, certOffset, certSize)) {
+            for (uint64_t pad = 0; pad <= 7; ++pad) {
+                if (certOffset < pad + sizeof(PayloadFooter)) break;
+                if (TryReadPayloadFooterEndingAt(hFile, certOffset - pad, footer)) {
+                    ok = true;
+                    break;
+                }
+            }
+        }
+    }
 
     CloseHandle(hFile);
     if (ok && outFooter) *outFooter = footer;

@@ -4,8 +4,14 @@
     [string]$OutputDir,
     [string]$SourceRoot,
     [switch]$SkipInstaller,
-    [switch]$LocalBuild
+    [switch]$LocalBuild,
+    [switch]$StageOnly,
+    [string]$FromStagedDir
 )
+
+if ($StageOnly -and $FromStagedDir) {
+    throw '-StageOnly 与 -FromStagedDir 不能同时指定。'
+}
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -29,6 +35,27 @@ if (-not $OutputDir) {
     $OutputDir = Join-Path $projectRoot ("dist\release-" + $Channel.ToLowerInvariant())
 }
 $OutputDir = [IO.Path]::GetFullPath($OutputDir)
+
+$work = Join-Path ([IO.Path]::GetTempPath()) ('yuSnip-dist-' + [Guid]::NewGuid().ToString('N'))
+[void](New-Item -ItemType Directory -Path $work -Force)
+
+$expectedNative = @(
+    'vcruntime140.dll', 'vcruntime140_1.dll', 'vcruntime140_threads.dll',
+    'msvcp140.dll', 'msvcp140_1.dll', 'msvcp140_codecvt_ids.dll',
+    'libSkiaSharp.dll', 'libHarfBuzzSharp.dll', 'av_libglesv2.dll',
+    'OpenCvSharpExtern.dll', 'onnxruntime.dll'
+)
+
+$stagedInputCopy = $null
+if ($FromStagedDir) {
+    $resolvedInput = [IO.Path]::GetFullPath($FromStagedDir)
+    if (-not (Test-Path -LiteralPath $resolvedInput -PathType Container)) {
+        throw "缺少已暂存目录：$resolvedInput"
+    }
+    $stagedInputCopy = Join-Path $work 'input-staging'
+    Copy-Item -LiteralPath $resolvedInput -Destination $stagedInputCopy -Recurse -Force
+}
+
 if (Test-Path -LiteralPath $OutputDir) {
     Remove-Item -LiteralPath $OutputDir -Recurse -Force
 }
@@ -41,68 +68,76 @@ $stagingApp = Join-Path $stagingDir 'app'
 $srcDir = Join-Path $projectRoot '01_源码'
 if (-not (Test-Path -LiteralPath $srcDir -PathType Container)) { $srcDir = Join-Path $projectRoot 'src' }
 $launcherDir = Join-Path $srcDir 'YuSnipLauncher'
-if (-not (Test-Path -LiteralPath $launcherDir -PathType Container)) {
+if (-not $FromStagedDir -and -not (Test-Path -LiteralPath $launcherDir -PathType Container)) {
     throw "缺少启动器源码目录：$launcherDir"
 }
 
-$vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
-$studio = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-if (-not $studio) { throw '构建需要 Visual Studio 的 x64 C++ 工具链。' }
-$vcvars = Join-Path $studio 'VC/Auxiliary/Build/vcvars64.bat'
-
-$work = Join-Path ([IO.Path]::GetTempPath()) ('yuSnip-dist-' + [Guid]::NewGuid().ToString('N'))
-[void](New-Item -ItemType Directory -Path $work -Force)
+$vcvars = $null
+if (-not $FromStagedDir -or (-not $SkipInstaller -and -not $StageOnly)) {
+    $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+    $studio = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+    if (-not $studio) { throw '构建需要 Visual Studio 的 x64 C++ 工具链。' }
+    $vcvars = Join-Path $studio 'VC/Auxiliary/Build/vcvars64.bat'
+}
 
 try {
-    # 1. 编译纯 Win32 轻量启动壳（yuSnip.exe，仅依赖 KERNEL32.dll）
-    Write-Host "[1/4] 正在编译轻量启动壳 yuSnip.exe (v$version) ..."
-    $resFile = Join-Path $work 'launcher.res'
-    $objFile = Join-Path $work 'launcher.obj'
     $launcherOut = Join-Path $stagingDir 'yuSnip.exe'
-    Push-Location -LiteralPath $launcherDir
-    try {
-        $launcherBat = Join-Path $work 'build-launcher.bat'
-        $launcherBatContent = @(
-            '@echo off',
-            'chcp 65001 >nul',
-            "call `"$vcvars`" || exit /b 1",
-            "rc.exe /nologo /d YUSNIP_VER_MAJOR=$verMajor /d YUSNIP_VER_MINOR=$verMinor /d YUSNIP_VER_PATCH=$verPatch /d YUSNIP_VER_STR=\`"$version.0\`" /fo `"$resFile`" `"launcher.rc`" || exit /b 1",
-            "cl.exe /c /O2 /GS- /Zl /TC /nologo /Fo`"$objFile`" `"launcher.c`" || exit /b 1",
-            "link.exe /NOLOGO /SUBSYSTEM:WINDOWS /ENTRY:YuSnipLauncherEntry /NODEFAULTLIB kernel32.lib /OPT:REF /OPT:ICF /OUT:`"$launcherOut`" `"$objFile`" `"$resFile`" || exit /b 1"
-        ) -join "`r`n"
-        [IO.File]::WriteAllText($launcherBat, $launcherBatContent, [Text.Encoding]::Default)
-        & cmd.exe /d /c $launcherBat | Out-Host
-        if ($LASTEXITCODE -ne 0) { throw '轻量启动壳编译失败。' }
-    } finally { Pop-Location }
-
-    # 2. 发布 NativeAOT 主程序（多文件目录模式：native dll 平铺至 app\native\）
-    if ($LocalBuild) {
-        Write-Host '[2/4] 正在本地构建 NativeAOT 主程序（离线构建，不发布）...'
-    } else {
-        Write-Host "[2/4] 正在构建 NativeAOT 主程序 ($Channel 渠道) ..."
-    }
-    $pubDir = Join-Path $work 'publish'
-    Push-Location -LiteralPath $srcDir
-    try {
-        $pubBat = Join-Path $work 'build-core.bat'
-        $pubBatContent = @(
-            '@echo off',
-            'chcp 65001 >nul',
-            "call `"$vcvars`" || exit /b 1",
-            "dotnet publish `"ScreenCaptureTool/ScreenCaptureTool.csproj`" -c Release -r win-x64 -p:Platform=x64 -p:YuSnipDistributionChannel=$Channel -p:EmbedNativeForSingleExe=false -p:StageNativeForDirDist=true -p:DebugType=None -p:DebugSymbols=false -p:UseSharedCompilation=false -m:1 --nologo -o `"$pubDir`" || exit /b 1"
-        ) -join "`r`n"
-        [IO.File]::WriteAllText($pubBat, $pubBatContent, [Text.Encoding]::Default)
-        & cmd.exe /d /c $pubBat | Out-Host
-        if ($LASTEXITCODE -ne 0) { throw 'NativeAOT 主程序构建失败。' }
-    } finally { Pop-Location }
-
-    $coreSrc = Join-Path $pubDir 'yuSnip.exe'
     $coreOut = Join-Path $stagingApp 'yuSnip.Core.exe'
-    Copy-Item -LiteralPath $coreSrc -Destination $coreOut -Force
-
-    $nativeSrc = Join-Path $pubDir 'native'
     $nativeOut = Join-Path $stagingApp 'native'
-    Copy-Item -LiteralPath $nativeSrc -Destination $nativeOut -Recurse -Force
+
+    if ($FromStagedDir) {
+        Write-Host "[1-2/4] 使用已暂存（或已签名）的二进制目录：$FromStagedDir"
+        Copy-Item -Path (Join-Path $stagedInputCopy '*') -Destination $stagingDir -Recurse -Force
+        if (-not (Test-Path -LiteralPath $launcherOut)) { throw "已暂存目录缺少启动壳：$launcherOut" }
+        if (-not (Test-Path -LiteralPath $coreOut)) { throw "已暂存目录缺少主程序：$coreOut" }
+    } else {
+        # 1. 编译纯 Win32 轻量启动壳（yuSnip.exe，仅依赖 KERNEL32.dll）
+        Write-Host "[1/4] 正在编译轻量启动壳 yuSnip.exe (v$version) ..."
+        $resFile = Join-Path $work 'launcher.res'
+        $objFile = Join-Path $work 'launcher.obj'
+        Push-Location -LiteralPath $launcherDir
+        try {
+            $launcherBat = Join-Path $work 'build-launcher.bat'
+            $launcherBatContent = @(
+                '@echo off',
+                'chcp 65001 >nul',
+                "call `"$vcvars`" || exit /b 1",
+                "rc.exe /nologo /d YUSNIP_VER_MAJOR=$verMajor /d YUSNIP_VER_MINOR=$verMinor /d YUSNIP_VER_PATCH=$verPatch /d YUSNIP_VER_STR=\`"$version.0\`" /fo `"$resFile`" `"launcher.rc`" || exit /b 1",
+                "cl.exe /c /O2 /GS- /Zl /TC /nologo /Fo`"$objFile`" `"launcher.c`" || exit /b 1",
+                "link.exe /NOLOGO /SUBSYSTEM:WINDOWS /ENTRY:YuSnipLauncherEntry /NODEFAULTLIB kernel32.lib /OPT:REF /OPT:ICF /OUT:`"$launcherOut`" `"$objFile`" `"$resFile`" || exit /b 1"
+            ) -join "`r`n"
+            [IO.File]::WriteAllText($launcherBat, $launcherBatContent, [Text.Encoding]::Default)
+            & cmd.exe /d /c $launcherBat | Out-Host
+            if ($LASTEXITCODE -ne 0) { throw '轻量启动壳编译失败。' }
+        } finally { Pop-Location }
+
+        # 2. 发布 NativeAOT 主程序（多文件目录模式：native dll 平铺至 app\native\）
+        if ($LocalBuild) {
+            Write-Host '[2/4] 正在本地构建 NativeAOT 主程序（离线构建，不发布）...'
+        } else {
+            Write-Host "[2/4] 正在构建 NativeAOT 主程序 ($Channel 渠道) ..."
+        }
+        $pubDir = Join-Path $work 'publish'
+        Push-Location -LiteralPath $srcDir
+        try {
+            $pubBat = Join-Path $work 'build-core.bat'
+            $pubBatContent = @(
+                '@echo off',
+                'chcp 65001 >nul',
+                "call `"$vcvars`" || exit /b 1",
+                "dotnet publish `"ScreenCaptureTool/ScreenCaptureTool.csproj`" -c Release -r win-x64 -p:Platform=x64 -p:YuSnipDistributionChannel=$Channel -p:EmbedNativeForSingleExe=false -p:StageNativeForDirDist=true -p:DebugType=None -p:DebugSymbols=false -p:UseSharedCompilation=false -m:1 --nologo -o `"$pubDir`" || exit /b 1"
+            ) -join "`r`n"
+            [IO.File]::WriteAllText($pubBat, $pubBatContent, [Text.Encoding]::Default)
+            & cmd.exe /d /c $pubBat | Out-Host
+            if ($LASTEXITCODE -ne 0) { throw 'NativeAOT 主程序构建失败。' }
+        } finally { Pop-Location }
+
+        $coreSrc = Join-Path $pubDir 'yuSnip.exe'
+        Copy-Item -LiteralPath $coreSrc -Destination $coreOut -Force
+
+        $nativeSrc = Join-Path $pubDir 'native'
+        Copy-Item -LiteralPath $nativeSrc -Destination $nativeOut -Recurse -Force
+    }
 
     # 校验版本号与 11 个必需原生库
     $launcherExe = Get-Item -LiteralPath $launcherOut
@@ -113,15 +148,38 @@ try {
     if ($coreExe.VersionInfo.FileVersion -ne "$version.0") {
         throw "主程序版本不匹配：$($coreExe.VersionInfo.FileVersion)，预期=$version.0"
     }
-    $expectedNative = @(
-        'vcruntime140.dll', 'vcruntime140_1.dll', 'vcruntime140_threads.dll',
-        'msvcp140.dll', 'msvcp140_1.dll', 'msvcp140_codecvt_ids.dll',
-        'libSkiaSharp.dll', 'libHarfBuzzSharp.dll', 'av_libglesv2.dll',
-        'OpenCvSharpExtern.dll', 'onnxruntime.dll'
-    )
     foreach ($dll in $expectedNative) {
         if (-not (Test-Path -LiteralPath (Join-Path $nativeOut $dll))) {
             throw "缺少原生依赖库：$dll"
+        }
+    }
+
+    $logFile = Join-Path $projectRoot '更新记录.txt'
+    if (-not (Test-Path -LiteralPath $logFile)) { $logFile = Join-Path $projectRoot 'CHANGELOG.md' }
+    $notes = ''
+    if (Test-Path -LiteralPath $logFile) {
+        $log = Get-Content -LiteralPath $logFile -Encoding UTF8 -Raw
+        $entries = [regex]::Matches($log, '(?m)^### 更新日志[^\r\n]*')
+        if ($entries.Count -gt 0) {
+            $end = if ($entries.Count -gt 1) { $entries[1].Index } else { $log.Length }
+            $notes = $log.Substring($entries[0].Index, $end - $entries[0].Index).Trim()
+        }
+    }
+
+    if ($StageOnly) {
+        Write-Host "暂存构建完成（-StageOnly）："
+        Write-Host "  Launcher: $launcherOut ($((Get-Item $launcherOut).Length) bytes)"
+        Write-Host "  Core    : $coreOut ($([Math]::Round((Get-Item $coreOut).Length / 1MB, 2)) MB)"
+        return @{
+            Version        = $version
+            StagingDir     = $stagingDir
+            LauncherExe    = $launcherOut
+            CoreExe        = $coreOut
+            PortableZip    = $null
+            PortableSha256 = $null
+            SetupExe       = $null
+            SetupSha256    = $null
+            Notes          = $notes
         }
     }
 
@@ -224,18 +282,6 @@ try {
             throw "安装包版本不匹配：$($setupInfo.VersionInfo.FileVersion)，预期=$version.0"
         }
         $setupHash = Get-ReleaseSha256 -LiteralPath $setupExe
-    }
-
-    $logFile = Join-Path $projectRoot '更新记录.txt'
-    if (-not (Test-Path -LiteralPath $logFile)) { $logFile = Join-Path $projectRoot 'CHANGELOG.md' }
-    $notes = ''
-    if (Test-Path -LiteralPath $logFile) {
-        $log = Get-Content -LiteralPath $logFile -Encoding UTF8 -Raw
-        $entries = [regex]::Matches($log, '(?m)^### 更新日志[^\r\n]*')
-        if ($entries.Count -gt 0) {
-            $end = if ($entries.Count -gt 1) { $entries[1].Index } else { $log.Length }
-            $notes = $log.Substring($entries[0].Index, $end - $entries[0].Index).Trim()
-        }
     }
 
     Write-Host "打包完成："

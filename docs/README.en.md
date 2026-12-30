@@ -138,6 +138,15 @@ Thanks to everyone who has contributed code and ideas to yuSnip:
 | Scrolling capture | **OpenCV / OpenCvSharp** match scrolling frames and stitch them together. |
 | Screen recording and export | **Windows Media Foundation** is the default recording backend. **FFmpeg** powers an optional recording backend, animated WebP export, and some transcoding. |
 
+## Code signing policy
+
+Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+
+- **Signing process**: Public releases of yuSnip are built exclusively from this public GitHub repository on GitHub-hosted Actions runners and submitted to SignPath for signing.
+- **Team roles**:
+  - **Author / Reviewer / Approver**: Repository maintainer (北京林或西 / `@linhuoxi`). All public releases require explicit maintainer review and approval before signing.
+- **Privacy policy**: yuSnip is a local-first desktop screenshot, OCR, and screen recording application. It does not collect telemetry or upload screenshots by default; network requests occur only when the user explicitly invokes online translation, configured AI models, cloud sync, on-demand runtime component downloads, or update checks.
+
 ## License
 
 yuSnip is maintained by 北京林或西. Its own source code is available under the MIT License, which allows use, modification and redistribution, including commercial use, with the copyright and license notices retained. Third-party libraries, models and components keep their own licenses. [MIT License](../LICENSE) · [Third-party licenses](../src/ScreenCaptureTool/Assets/ThirdParty/)

@@ -1,0 +1,325 @@
+name: Release & SignPath
+
+on:
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: '构建渠道（GitHub / Website / Both）'
+        type: choice
+        default: GitHub
+        options:
+          - GitHub
+          - Website
+          - Both
+      sign:
+        description: '使用 SignPath Foundation 代码签名（未配置密钥时自动降级为未签名试跑）'
+        type: boolean
+        default: true
+      publish_github_release:
+        description: '构建并签名完成后自动发布/更新 GitHub Release（仅对 GitHub 渠道生效）'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      channels: ${{ steps.set.outputs.channels }}
+    steps:
+      - id: set
+        shell: bash
+        run: |
+          case "${{ inputs.channel }}" in
+            GitHub)  echo 'channels=["GitHub"]' >> "$GITHUB_OUTPUT" ;;
+            Website) echo 'channels=["Website"]' >> "$GITHUB_OUTPUT" ;;
+            Both)    echo 'channels=["GitHub","Website"]' >> "$GITHUB_OUTPUT" ;;
+            *)       echo 'channels=["GitHub"]' >> "$GITHUB_OUTPUT" ;;
+          esac
+
+  build-and-sign:
+    needs: prepare
+    runs-on: windows-2025
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        channel: ${{ fromJson(needs.prepare.outputs.channels) }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup .NET SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: src/global.json
+
+      - name: Ensure Inno Setup 6
+        shell: pwsh
+        run: |
+          $iscc = @(
+            (Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'),
+            (Join-Path $env:ProgramFiles 'Inno Setup 6\ISCC.exe'),
+            (Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 6\ISCC.exe')
+          ) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+          if (-not $iscc) {
+            choco install innosetup --no-progress -y
+            if ($LASTEXITCODE -ne 0) { throw 'Inno Setup 6 安装失败。' }
+          }
+
+      - name: Detect SignPath configuration
+        id: sign_cfg
+        shell: pwsh
+        env:
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+          SIGNPATH_ORGANIZATION_ID: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
+        run: |
+          $wantSign = '${{ inputs.sign }}' -eq 'true'
+          $hasCreds = (-not [string]::IsNullOrWhiteSpace($env:SIGNPATH_API_TOKEN)) -and (-not [string]::IsNullOrWhiteSpace($env:SIGNPATH_ORGANIZATION_ID))
+          if ($wantSign -and $hasCreds) {
+            "enabled=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+            Write-Host "已启用 SignPath Foundation 代码签名。"
+          } else {
+            "enabled=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+            if ($wantSign -and -not $hasCreds) {
+              Write-Host "::warning::未检测到 SIGNPATH_API_TOKEN 或 SIGNPATH_ORGANIZATION_ID，本次将跳过签名并继续验证云端构建。"
+            } else {
+              Write-Host "已按手动参数跳过代码签名。"
+            }
+          }
+
+      - name: Stage 1 - Build launcher & NativeAOT core
+        id: meta
+        shell: pwsh
+        run: |
+          $channel = '${{ matrix.channel }}'
+          $outDir = "dist/$channel"
+          & .\tools\BuildDistribution.ps1 -Channel $channel -OutputDir $outDir -StageOnly | Out-Host
+          $version = (Get-Content -LiteralPath '版本号.txt' -Raw).Trim()
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+          $unsignedDir = "$outDir/unsigned-binaries"
+          if (Test-Path -LiteralPath $unsignedDir) { Remove-Item -LiteralPath $unsignedDir -Recurse -Force }
+          [void](New-Item -ItemType Directory -Path "$unsignedDir/app" -Force)
+          Copy-Item -LiteralPath "$outDir/staging/yuSnip.exe" -Destination "$unsignedDir/yuSnip.exe" -Force
+          Copy-Item -LiteralPath "$outDir/staging/app/yuSnip.Core.exe" -Destination "$unsignedDir/app/yuSnip.Core.exe" -Force
+
+      - name: Upload unsigned core binaries
+        id: upload-binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-binaries-${{ matrix.channel }}
+          path: dist/${{ matrix.channel }}/unsigned-binaries
+          if-no-files-found: error
+
+      - name: Sign core binaries via SignPath
+        if: steps.sign_cfg.outputs.enabled == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'yusnip' }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG || 'release-signing' }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_BINARIES_ARTIFACT_SLUG || 'zip-binaries' }}
+          github-artifact-id: ${{ steps.upload-binaries.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: dist/${{ matrix.channel }}/signed-binaries
+
+      - name: Apply & verify signed core binaries
+        if: steps.sign_cfg.outputs.enabled == 'true'
+        shell: pwsh
+        run: |
+          $channel = '${{ matrix.channel }}'
+          $signedDir = "dist/$channel/signed-binaries"
+          $workDir = "dist/$channel/signed-binaries-extracted"
+          if (Test-Path -LiteralPath $workDir) { Remove-Item -LiteralPath $workDir -Recurse -Force }
+          [void](New-Item -ItemType Directory -Path $workDir -Force)
+
+          $zips = @(Get-ChildItem -LiteralPath $signedDir -Filter '*.zip' -File)
+          if ($zips.Count -gt 0) {
+            Expand-Archive -LiteralPath $zips[0].FullName -DestinationPath $workDir -Force
+            $searchRoot = $workDir
+          } else {
+            $searchRoot = $signedDir
+          }
+
+          $signedLauncher = Get-ChildItem -LiteralPath $searchRoot -Recurse -Filter 'yuSnip.exe' -File | Select-Object -First 1
+          $signedCore = Get-ChildItem -LiteralPath $searchRoot -Recurse -Filter 'yuSnip.Core.exe' -File | Select-Object -First 1
+          if (-not $signedLauncher -or -not $signedCore) {
+            throw "签名产物中未找到 yuSnip.exe 或 yuSnip.Core.exe（目录：$searchRoot）。"
+          }
+
+          foreach ($f in @($signedLauncher, $signedCore)) {
+            $sig = Get-AuthenticodeSignature -LiteralPath $f.FullName
+            Write-Host "签名校验 $($f.Name): $($sig.Status) / $($sig.SignerCertificate.Subject)"
+            if ($sig.Status -ne 'Valid') {
+              throw "文件签名无效：$($f.FullName) 状态=$($sig.Status)"
+            }
+          }
+
+          Copy-Item -LiteralPath $signedLauncher.FullName -Destination "dist/$channel/staging/yuSnip.exe" -Force
+          Copy-Item -LiteralPath $signedCore.FullName -Destination "dist/$channel/staging/app/yuSnip.Core.exe" -Force
+
+      - name: Stage 2 - Build Portable.zip & Setup.exe
+        shell: pwsh
+        run: |
+          $channel = '${{ matrix.channel }}'
+          & .\tools\BuildDistribution.ps1 -Channel $channel -OutputDir "dist/$channel" -FromStagedDir "dist/$channel/staging" | Out-Host
+
+      - name: Upload unsigned Setup.exe
+        id: upload-setup
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-setup-${{ matrix.channel }}
+          path: dist/${{ matrix.channel }}/yuSnip-${{ steps.meta.outputs.version }}-Setup.exe
+          if-no-files-found: error
+
+      - name: Sign Setup.exe via SignPath
+        if: steps.sign_cfg.outputs.enabled == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'yusnip' }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG || 'release-signing' }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_SETUP_ARTIFACT_SLUG || 'setup-exe' }}
+          github-artifact-id: ${{ steps.upload-setup.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: dist/${{ matrix.channel }}/signed-setup
+
+      - name: Apply & verify signed Setup.exe
+        if: steps.sign_cfg.outputs.enabled == 'true'
+        shell: pwsh
+        run: |
+          $channel = '${{ matrix.channel }}'
+          $version = '${{ steps.meta.outputs.version }}'
+          $signedDir = "dist/$channel/signed-setup"
+          $signedSetup = Get-ChildItem -LiteralPath $signedDir -Recurse -Filter "yuSnip-$version-Setup.exe" -File | Select-Object -First 1
+          if (-not $signedSetup) {
+            $signedSetup = Get-ChildItem -LiteralPath $signedDir -Recurse -Filter '*.exe' -File | Select-Object -First 1
+          }
+          if (-not $signedSetup) {
+            throw "签名产物中未找到安装包（目录：$signedDir）。"
+          }
+          $sig = Get-AuthenticodeSignature -LiteralPath $signedSetup.FullName
+          Write-Host "签名校验 $($signedSetup.Name): $($sig.Status) / $($sig.SignerCertificate.Subject)"
+          if ($sig.Status -ne 'Valid') {
+            throw "安装包签名无效：$($signedSetup.FullName) 状态=$($sig.Status)"
+          }
+          Copy-Item -LiteralPath $signedSetup.FullName -Destination "dist/$channel/yuSnip-$version-Setup.exe" -Force
+
+      - name: Generate version.json
+        shell: pwsh
+        run: |
+          . .\tools\ReleaseHash.ps1
+          $channel = '${{ matrix.channel }}'
+          $version = '${{ steps.meta.outputs.version }}'
+          $outDir = "dist/$channel"
+          $setupName = "yuSnip-$version-Setup.exe"
+          $portableName = "yuSnip-$version-Portable.zip"
+          $setupHash = Get-ReleaseSha256 -LiteralPath "$outDir/$setupName"
+          $portableHash = Get-ReleaseSha256 -LiteralPath "$outDir/$portableName"
+
+          $notes = ''
+          if (Test-Path -LiteralPath '更新记录.txt') {
+            $log = Get-Content -LiteralPath '更新记录.txt' -Encoding UTF8 -Raw
+            $entries = [regex]::Matches($log, '(?m)^### 更新日志[^\r\n]*')
+            if ($entries.Count -gt 0) {
+              $end = if ($entries.Count -gt 1) { $entries[1].Index } else { $log.Length }
+              $notes = $log.Substring($entries[0].Index, $end - $entries[0].Index).Trim()
+            }
+          }
+
+          $v = [version]$version
+          if ($channel -eq 'GitHub') {
+            $base = "https://github.com/yusnip/yuSnip/releases/download/v$version"
+            $channelKey = 'github'
+          } else {
+            $base = 'https://yusnip.top/yusnip'
+            $channelKey = 'website'
+          }
+
+          $manifest = [ordered]@{
+            name             = 'yuSnip'
+            version          = $version
+            build            = $v.Major * 10000 + $v.Minor * 100 + $v.Build
+            channel          = $channelKey
+            download_url     = "$base/$setupName"
+            sha256           = $setupHash
+            installer_url    = "$base/$setupName"
+            installer_sha256 = $setupHash
+            portable_url     = "$base/$portableName"
+            portable_sha256  = $portableHash
+            updated_at       = (Get-Date -Format 'yyyy-MM-dd')
+            changelog        = $notes
+            force_update     = $false
+          }
+          $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+          [IO.File]::WriteAllText("$outDir/version.json", ($manifest | ConvertTo-Json -Depth 4), $utf8NoBom)
+
+      - name: Upload final release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: yusnip-release-${{ matrix.channel }}
+          path: |
+            dist/${{ matrix.channel }}/yuSnip-${{ steps.meta.outputs.version }}-Setup.exe
+            dist/${{ matrix.channel }}/yuSnip-${{ steps.meta.outputs.version }}-Portable.zip
+            dist/${{ matrix.channel }}/version.json
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: inputs.publish_github_release == true && matrix.channel == 'GitHub'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $version = '${{ steps.meta.outputs.version }}'
+          $tag = "v$version"
+          $outDir = 'dist/GitHub'
+          $setupName = "yuSnip-$version-Setup.exe"
+          $portableName = "yuSnip-$version-Portable.zip"
+          $assets = @("$outDir/$setupName", "$outDir/$portableName", "$outDir/version.json")
+
+          $depsPath = "$outDir/deps.json"
+          try {
+            & gh release download --repo yusnip/yuSnip --pattern 'deps.json' --dir $outDir --clobber
+            if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $depsPath)) {
+              $assets += $depsPath
+            }
+          } catch {
+            Write-Host "::warning::未能从上一版 Release 拉取 deps.json：$($_.Exception.Message)"
+          }
+
+          $notesFile = "$outDir/release-notes.md"
+          $signedNote = if ('${{ steps.sign_cfg.outputs.enabled }}' -eq 'true') { "`n> Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).`n" } else { '' }
+          $changelog = ''
+          if (Test-Path -LiteralPath '更新记录.txt') {
+            $log = Get-Content -LiteralPath '更新记录.txt' -Encoding UTF8 -Raw
+            $entries = [regex]::Matches($log, '(?m)^### 更新日志[^\r\n]*')
+            if ($entries.Count -gt 0) {
+              $end = if ($entries.Count -gt 1) { $entries[1].Index } else { $log.Length }
+              $changelog = $log.Substring($entries[0].Index, $end - $entries[0].Index).Trim()
+            }
+          }
+          $body = "**安装包说明**`n- **安装版（推荐）**：``$setupName``（支持自定义路径、开机自启与旧版单文件平滑迁移）`n- **便携版**：``$portableName``（解压即用，配置与组件随目录保存）$signedNote`n$changelog"
+          $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+          [IO.File]::WriteAllText($notesFile, $body, $utf8NoBom)
+
+          $exists = $false
+          & gh release view $tag --repo yusnip/yuSnip *> $null
+          if ($LASTEXITCODE -eq 0) { $exists = $true }
+
+          if ($exists) {
+            & gh release upload $tag @assets --repo yusnip/yuSnip --clobber
+            if ($LASTEXITCODE -ne 0) { throw '更新 Release 附件失败。' }
+            & gh release edit $tag --repo yusnip/yuSnip --notes-file $notesFile --latest
+            if ($LASTEXITCODE -ne 0) { throw '更新 Release 说明失败。' }
+          } else {
+            & gh release create $tag @assets --repo yusnip/yuSnip --title "yuSnip $tag（Windows x64 GitHub 版）" --notes-file $notesFile --target '${{ github.sha }}' --latest
+            if ($LASTEXITCODE -ne 0) { throw '创建 GitHub Release 失败。' }
+          }
