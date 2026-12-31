@@ -2114,6 +2114,7 @@ public partial class CaptureWindow : Window
         Position = new PixelPoint(virt.X, virt.Y);
         Width = virt.Width / scale;
         Height = virt.Height / scale;
+        Layer.ScreenToDipScale = 1.0 / scale;
         EvaluateShortcutHintVisibility();
     }
 
@@ -2274,8 +2275,10 @@ public partial class CaptureWindow : Window
 
     public void UpdateAnnotationTransform()
     {
+        double dipScale = 1.0 / SafeScaling;
+        Layer.ScreenToDipScale = dipScale;
         AnnotationLayer.ScreenOrigin = Position;
-        AnnotationLayer.ScreenToDipScale = 1.0 / SafeScaling;
+        AnnotationLayer.ScreenToDipScale = dipScale;
         AnnotationLayer.InvalidateVisual();
     }
 
@@ -3730,6 +3733,7 @@ public partial class CaptureWindow : Window
 
     public void BeginSelectionTransform(bool keepDragPill = false)
     {
+        Layer.ScreenToDipScale = 1.0 / SafeScaling;
         // 拖动与缩放选区的每一帧都不该带上描边/阴影预览（那是预览层唯一的重活）。参数条隐藏那一路
         // 会顺带关掉闸门，但那是巧合不是约束——参数条本来就是隐藏状态时闸门可能还挂着，这里显式收。
         // 参数条本身的隐藏顺带会把数值微调浮起层收回（挂在该控件的 PropertyChanged 上）。

@@ -321,9 +321,88 @@
             <Setter Property="CornerRadius" Value="0" />
             <Setter Property="HorizontalAlignment" Value="Stretch" />
             <Setter Property="HorizontalContentAlignment" Value="Stretch" />
-            <Setter Property="MinHeight" Value="36" />
-            <Setter Property="Height" Value="36" />
+            <Setter Property="MinHeight" Value="48" />
+            <Setter Property="Height" Value="48" />
             <Setter Property="Cursor" Value="Hand" />
+        </Style>
+        <Style Selector="Border.triggerSummaryBadge">
+            <Setter Property="Height" Value="30" />
+            <Setter Property="MinHeight" Value="30" />
+            <Setter Property="Background" Value="{DynamicResource SctCardFillBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource SctBorderBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="8" />
+            <Setter Property="Padding" Value="9,0" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style Selector="Border.triggerSummaryBadge.active">
+            <Setter Property="Background" Value="{DynamicResource SctWorkspaceSelectedBrush}" />
+            <Setter Property="BorderBrush" Value="#66797EFE" />
+            <Setter Property="BorderThickness" Value="1" />
+        </Style>
+        <Style Selector="Border.triggerSummaryBadge.unbound">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderBrush" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+        </Style>
+        <Style Selector="Border.triggerSummaryBadge.unsupported">
+            <Setter Property="Background" Value="{DynamicResource SctCardFillBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource SctSoftBorderBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Opacity" Value="0.65" />
+        </Style>
+        <Style Selector="Border.triggerSummaryBadge.conflict">
+            <Setter Property="Background" Value="{DynamicResource SctDangerBgBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource SctDangerBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+        </Style>
+        <Style Selector="Border.triggerSummaryBadge.active Path.triggerSlotIcon">
+            <Setter Property="Stroke" Value="{DynamicResource SctWorkspaceBrandTextBrush}" />
+        </Style>
+        <Style Selector="Border.triggerSummaryBadge.conflict Path.triggerSlotIcon">
+            <Setter Property="Stroke" Value="{DynamicResource SctDangerBrush}" />
+        </Style>
+        <Style Selector="Rectangle.triggerDashOutline">
+            <Setter Property="RadiusX" Value="8" />
+            <Setter Property="RadiusY" Value="8" />
+            <Setter Property="Stroke" Value="{DynamicResource SctBorderBrush}" />
+            <Setter Property="StrokeThickness" Value="1" />
+            <Setter Property="StrokeDashArray" Value="3,2.5" />
+            <Setter Property="IsHitTestVisible" Value="False" />
+        </Style>
+        <Style Selector="Button.actionAdvRowBtn:pointerover Rectangle.triggerDashOutline">
+            <Setter Property="Stroke" Value="{DynamicResource SctAccentBrush}" />
+        </Style>
+        <Style Selector="Border.triggerMiniKeycap">
+            <Setter Property="Height" Value="20" />
+            <Setter Property="MinWidth" Value="20" />
+            <Setter Property="Padding" Value="6,0" />
+            <Setter Property="CornerRadius" Value="5" />
+            <Setter Property="Background" Value="{DynamicResource SctCardFillBrush}" />
+            <Setter Property="BorderBrush" Value="#66797EFE" />
+            <Setter Property="BorderThickness" Value="1,1,1,2" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style Selector="Border.triggerMiniKeycap.conflict">
+            <Setter Property="BorderBrush" Value="{DynamicResource SctDangerBrush}" />
+        </Style>
+        <Style Selector="Border.triggerActionPill">
+            <Setter Property="Height" Value="30" />
+            <Setter Property="Background" Value="{DynamicResource SctCardFillBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource SctBorderBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="8" />
+            <Setter Property="Padding" Value="10,0" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="BoxShadow" Value="0 1 2 0 #0D000000" />
+        </Style>
+        <Style Selector="Border.triggerActionPill.expanded">
+            <Setter Property="Background" Value="{DynamicResource SctWorkspaceSelectedBrush}" />
+            <Setter Property="BorderBrush" Value="#66797EFE" />
+        </Style>
+        <Style Selector="Button.actionAdvRowBtn:pointerover Border.triggerActionPill">
+            <Setter Property="BorderBrush" Value="{DynamicResource SctAccentBrush}" />
+            <Setter Property="Background" Value="{DynamicResource SctWorkspaceSelectedBrush}" />
         </Style>
         <Style Selector="Button.actionAdvRowBtn:pointerover /template/ ContentPresenter#PART_ContentPresenter, Button.actionAdvRowBtn:pointerover /template/ ContentPresenter#PART_ContinuousPresenter">
             <Setter Property="Background" Value="{DynamicResource SctRowHoverBgBrush}" />
@@ -479,18 +558,78 @@
                                         </Grid>
                                     </Border>
 
-                                    <Button x:Name="BtnTriggerToggle" Classes="actionAdvRowBtn" Padding="16,0"
-                                            Click="OnTriggerDrawerToggleClick">
-                                        <Grid ColumnDefinitions="64,*,Auto">
-                                            <TextBlock Grid.Column="0" Text="触发方式" Classes="secondary" FontSize="12.5" VerticalAlignment="Center" />
-                                            <TextBlock x:Name="TxtTriggerSummary" Grid.Column="1" FontSize="12"
-                                                       VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Margin="0,0,10,0" />
-                                            <TextBlock x:Name="TxtTriggerToggleLabel" Grid.Column="2" Text="设置"
-                                                       FontSize="12" FontWeight="Medium"
-                                                       Foreground="{DynamicResource SctWorkspaceBrandTextBrush}"
-                                                       VerticalAlignment="Center" />
-                                        </Grid>
-                                    </Button>
+                                    <Border Background="{DynamicResource SctInputBgBrush}">
+                                        <Button x:Name="BtnTriggerToggle" Classes="actionAdvRowBtn" Padding="16,0"
+                                                Click="OnTriggerDrawerToggleClick">
+                                            <Grid ColumnDefinitions="64,*,Auto">
+                                                <TextBlock Grid.Column="0" Text="触发方式" Classes="secondary" FontSize="12.5" VerticalAlignment="Center" />
+                                                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center" Margin="0,0,10,0">
+                                                    <Grid MaxWidth="260" VerticalAlignment="Center">
+                                                        <round:ContinuousBorder x:Name="TriggerHotKeyBadge" Classes="triggerSummaryBadge">
+                                                            <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                                                <Path x:Name="IconTriggerHotKey" Classes="actionModuleStroke triggerSlotIcon" Width="13" Height="13" StrokeThickness="1.5"
+                                                                      Data="M3 6 H21 V18 H3 Z M7 10 H7.01 M11 10 H11.01 M15 10 H15.01 M7 14 H17"
+                                                                      VerticalAlignment="Center" />
+                                                                <StackPanel x:Name="TriggerHotKeyCapsPanel" Orientation="Horizontal" Spacing="4"
+                                                                            VerticalAlignment="Center" IsVisible="False" />
+                                                                <TextBlock x:Name="TxtTriggerHotKeySummary" Text="未设快捷键" FontSize="12"
+                                                                           VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                                                                <Path x:Name="IconTriggerHotKeyWarn" Width="12" Height="12" Stretch="Uniform"
+                                                                      Fill="{x:Null}" Stroke="{DynamicResource SctDangerBrush}"
+                                                                      StrokeThickness="1.8" StrokeLineCap="Round" StrokeJoin="Round"
+                                                                      Data="M12 3 L21 19 H3 Z M12 9 V13 M12 16 H12.01"
+                                                                      VerticalAlignment="Center" IsVisible="False" />
+                                                            </StackPanel>
+                                                        </round:ContinuousBorder>
+                                                        <Rectangle x:Name="TriggerHotKeyDashRect" Classes="triggerDashOutline" IsVisible="False" />
+                                                    </Grid>
+
+                                                    <Grid MaxWidth="240" VerticalAlignment="Center">
+                                                        <round:ContinuousBorder x:Name="TriggerMouseBadge" Classes="triggerSummaryBadge">
+                                                            <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                                                                <Path x:Name="IconTriggerMouse" Classes="actionModuleStroke triggerSlotIcon" Width="13" Height="13" StrokeThickness="1.5"
+                                                                      Data="M12 3 A5 5 0 0 0 7 8 V16 A5 5 0 0 0 17 16 V8 A5 5 0 0 0 12 3 Z M12 7 V11"
+                                                                      VerticalAlignment="Center" />
+                                                                <Path x:Name="IconTriggerMousePlus" Classes="actionModuleStroke" Width="10" Height="10" StrokeThickness="1.9"
+                                                                      Data="M12 5 V19 M5 12 H19"
+                                                                      VerticalAlignment="Center" IsVisible="False" />
+                                                                <TextBlock x:Name="TxtTriggerMouseSummary" Text="全局鼠标" FontSize="12"
+                                                                           VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                                                                <Path x:Name="IconTriggerMouseWarn" Width="12" Height="12" Stretch="Uniform"
+                                                                      Fill="{x:Null}" Stroke="{DynamicResource SctDangerBrush}"
+                                                                      StrokeThickness="1.8" StrokeLineCap="Round" StrokeJoin="Round"
+                                                                      Data="M12 3 L21 19 H3 Z M12 9 V13 M12 16 H12.01"
+                                                                      VerticalAlignment="Center" IsVisible="False" />
+                                                            </StackPanel>
+                                                        </round:ContinuousBorder>
+                                                        <Rectangle x:Name="TriggerMouseDashRect" Classes="triggerDashOutline" IsVisible="False" />
+                                                    </Grid>
+                                                </StackPanel>
+                                                <round:ContinuousBorder x:Name="TriggerTogglePill" Grid.Column="2" Classes="triggerActionPill">
+                                                    <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                                                        <TextBlock x:Name="TxtTriggerToggleLabel" Text="编辑"
+                                                                   FontSize="12" FontWeight="Medium"
+                                                                   Foreground="{DynamicResource SctWorkspaceBrandTextBrush}"
+                                                                   VerticalAlignment="Center" />
+                                                        <Path x:Name="IconTriggerChevron"
+                                                              Data="M6 9 L12 15 L18 9"
+                                                              Width="10" Height="10"
+                                                              Stretch="Uniform"
+                                                              Stroke="{DynamicResource SctWorkspaceBrandTextBrush}"
+                                                              StrokeThickness="1.8"
+                                                              StrokeLineCap="Round"
+                                                              StrokeJoin="Round"
+                                                              RenderTransformOrigin="50%,50%"
+                                                              VerticalAlignment="Center">
+                                                            <Path.RenderTransform>
+                                                                <RotateTransform Angle="0" />
+                                                            </Path.RenderTransform>
+                                                        </Path>
+                                                    </StackPanel>
+                                                </round:ContinuousBorder>
+                                            </Grid>
+                                        </Button>
+                                    </Border>
 
                                     <Border x:Name="CustomTriggerDrawer" IsVisible="False"
                                             Background="{DynamicResource SctBackgroundBrush}"
@@ -609,22 +748,43 @@
                                                                     </Grid>
 
                                                                     <Grid ColumnDefinitions="52,*">
-                                                                        <TextBlock Text="引导键" Classes="secondary" FontSize="12" VerticalAlignment="Center" />
-                                                                        <Grid Grid.Column="1">
-                                                                            <Button x:Name="BtnMousePrefix" Classes="keycap mouseKeycap triggerChip" CornerRadius="{DynamicResource SctRadiusControl}"
-                                                                                    HorizontalAlignment="Stretch" Padding="24,0"
-                                                                                    ToolTip.Tip="可选，可替代辅助键：按住此键配合鼠标触发，单按松开原样补发"
-                                                                                    Click="OnRecordMousePrefixClick">
-                                                                                <TextBlock x:Name="TxtMousePrefix" Text="可选 · 点击录制" FontSize="12" TextTrimming="CharacterEllipsis" />
-                                                                            </Button>
-                                                                            <Button x:Name="BtnClearMousePrefix" Classes="triggerInlineClear"
-                                                                                    Width="20" Height="20" MinWidth="20" MinHeight="20"
-                                                                                    HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,5,0"
-                                                                                    IsVisible="False" ToolTip.Tip="清除引导键" Click="OnClearMousePrefixClick">
-                                                                                <Path Classes="actionModuleStroke" Width="8.5" Height="8.5" StrokeThickness="1.6"
-                                                                                      Data="{x:Static win:OcrIconGeometry.CloseStroke}" />
-                                                                            </Button>
-                                                                        </Grid>
+                                                                        <TextBlock Text="引导键" Classes="secondary" FontSize="12" VerticalAlignment="Top" Margin="0,7,0,0" />
+                                                                        <StackPanel Grid.Column="1" Spacing="6">
+                                                                            <Grid>
+                                                                                <Button x:Name="BtnMousePrefix" Classes="keycap mouseKeycap triggerChip" CornerRadius="{DynamicResource SctRadiusControl}"
+                                                                                        HorizontalAlignment="Stretch" Padding="24,0"
+                                                                                        ToolTip.Tip="可选，可替代辅助键：按住键盘键或鼠标键配合触发，单按松开或拖动自动恢复原功能"
+                                                                                        Click="OnRecordMousePrefixClick">
+                                                                                    <TextBlock x:Name="TxtMousePrefix" Text="可选 · 点击录制" FontSize="12" TextTrimming="CharacterEllipsis" />
+                                                                                </Button>
+                                                                                <Button x:Name="BtnClearMousePrefix" Classes="triggerInlineClear"
+                                                                                        Width="20" Height="20" MinWidth="20" MinHeight="20"
+                                                                                        HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,5,0"
+                                                                                        IsVisible="False" ToolTip.Tip="清除引导键" Click="OnClearMousePrefixClick">
+                                                                                    <Path Classes="actionModuleStroke" Width="8.5" Height="8.5" StrokeThickness="1.6"
+                                                                                          Data="{x:Static win:OcrIconGeometry.CloseStroke}" />
+                                                                                </Button>
+                                                                            </Grid>
+                                                                            <round:ContinuousBorder Classes="segmentedGroup" HorizontalAlignment="Stretch">
+                                                                                <Grid x:Name="MousePrefixButtonOptions" ColumnDefinitions="*,*,*,*,*">
+                                                                                    <ToggleButton Grid.Column="0" Classes="segmented" Content="左键" Tag="1" FontSize="12"
+                                                                                                  HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Padding="4,0"
+                                                                                                  IsCheckedChanged="OnMousePrefixButtonChanged" />
+                                                                                    <ToggleButton Grid.Column="1" Classes="segmented" Content="右键" Tag="2" FontSize="12"
+                                                                                                  HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Padding="4,0"
+                                                                                                  IsCheckedChanged="OnMousePrefixButtonChanged" />
+                                                                                    <ToggleButton Grid.Column="2" Classes="segmented" Content="中键" Tag="3" FontSize="12"
+                                                                                                  HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Padding="4,0"
+                                                                                                  IsCheckedChanged="OnMousePrefixButtonChanged" />
+                                                                                    <ToggleButton Grid.Column="3" Classes="segmented" Content="X1" Tag="4" FontSize="12"
+                                                                                                  HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Padding="4,0"
+                                                                                                  IsCheckedChanged="OnMousePrefixButtonChanged" />
+                                                                                    <ToggleButton Grid.Column="4" Classes="segmented" Content="X2" Tag="5" FontSize="12"
+                                                                                                  HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Padding="4,0"
+                                                                                                  IsCheckedChanged="OnMousePrefixButtonChanged" />
+                                                                                </Grid>
+                                                                            </round:ContinuousBorder>
+                                                                        </StackPanel>
                                                                     </Grid>
 
                                                                     <TextBlock x:Name="TxtMousePrefixTip" Classes="fieldHint" FontSize="11" LineHeight="NaN"

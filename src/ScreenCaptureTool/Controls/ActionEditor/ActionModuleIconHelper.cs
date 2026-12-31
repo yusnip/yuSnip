@@ -106,6 +106,7 @@ internal static class ActionModuleIconHelper
         string? geom = iconKey switch
         {
             "copy" => OcrIconGeometry.CopyOutline,
+            "toast" => "M4 6 A2 2 0 0 1 6 4 H18 A2 2 0 0 1 20 6 V14 A2 2 0 0 1 18 16 H9 L5 20 V16 H6 A2 2 0 0 1 4 14 Z M8 9 H16 M8 12 H13",
             "fullscreen" => OcrIconGeometry.AspectRatio,
             "region" => OcrIconGeometry.AspectRatio,
             "paste" => OcrIconGeometry.Paste,
@@ -114,7 +115,7 @@ internal static class ActionModuleIconHelper
             _ => OcrIconGeometry.Image
         };
 
-        bool isStroke = iconKey == "copy";
+        bool isStroke = iconKey is "copy" or "toast";
         var path = OcrIconGeometry.CreateIcon(geom, isStroke ? "actionModuleStroke" : "sctIcon");
         path.Width = path.Height = size;
         path.VerticalAlignment = VerticalAlignment.Center;

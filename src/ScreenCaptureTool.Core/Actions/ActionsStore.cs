@@ -440,6 +440,7 @@ namespace ScreenCaptureTool.Core.Actions
                 || fields[15] is not ("0" or "1")) return;
             var key = new ActionMouseKey(vk, scan, fields[15] == "1");
             if (!key.IsValid || mods > 15 || button is < 1 or > 5) return;
+            if (key.IsMouseButton && (uint)key.MouseButton == button) return;
             action.MousePrefixKey = key; action.MouseModifiers = mods; action.MouseButton = (ActionMouseButton)button;
         }
 

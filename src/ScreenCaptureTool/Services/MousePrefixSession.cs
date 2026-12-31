@@ -23,6 +23,7 @@ internal sealed class MousePrefixSession
     private bool _replayInterrupted;
     private int _outstanding;
     private long _sentAt;
+    internal bool IsHeld => _held;
     internal bool Disabled { get; private set; }
     internal bool NeedsHook => _key.IsValid || IsDraining;
     internal bool IsDraining => _posted || _outstanding != 0 || _queue.Count != 0;
@@ -58,6 +59,13 @@ internal sealed class MousePrefixSession
             foreach (var key in _heldKeys) modifiers |= ActionKeyboardBinding.ModifierOf(key.VirtualKey);
             return modifiers;
         }
+    }
+
+    internal bool IsKeyHeld(uint virtualKey)
+    {
+        foreach (var held in _heldKeys)
+            if (held.VirtualKey == virtualKey) return true;
+        return false;
     }
 
     internal bool CanClaimKeyboard => !Disabled && _held && !IsDraining
@@ -114,6 +122,64 @@ internal sealed class MousePrefixSession
         return false;
     }
 
+    internal bool MouseButton(ActionMouseKey key, bool up, NativeMethods.INPUT input)
+    {
+        if (up) _forwardedDowns.Remove(InputIdentity(input));
+        bool own = _keys.Exists(existing => existing.Matches(key));
+        if (own)
+        {
+            if (up) _heldKeys.RemoveWhere(existing => existing.Matches(key));
+            else _heldKeys.Add(_keys.Find(existing => existing.Matches(key)));
+            _held = _heldKeys.Count != 0;
+        }
+        if (IsDraining) { Enqueue(input); return true; }
+        if (own && _consumed)
+        { if (!_held) ClearKey(); return true; }
+        if (_pending.Count != 0)
+        {
+            if (!_sameContext())
+            {
+                _pending.Clear(); _consumed = true;
+                _warn("引导键上下文变化：停止补发原键，本次原功能未恢复");
+                if (!_held) ClearKey();
+                return own;
+            }
+            _pending.Add(input);
+            if (!own || up || _pending.Count >= 64) Replay();
+            return true;
+        }
+        if (own && up && !_held) ClearKey();
+        return false;
+    }
+
+    internal void ReplayOnDrag()
+    {
+        if (_pending.Count == 0 || IsDraining) return;
+        if (!_sameContext())
+        {
+            _pending.Clear(); _consumed = true;
+            _warn("引导键上下文变化：停止补发原键，本次原功能未恢复");
+            if (!_held) ClearKey();
+            return;
+        }
+        Replay();
+    }
+
+    internal bool ReleaseLostMousePrefix(uint virtualKey)
+    {
+        if (IsDraining || !_key.IsMouseButton || _key.VirtualKey != virtualKey
+            || _heldKeys.RemoveWhere(existing => existing.VirtualKey == virtualKey) == 0) return false;
+        _forwardedDowns.Remove((ulong)_key.MouseButton);
+        if (_pending.Count != 0)
+        {
+            _pending.Clear(); _consumed = true;
+            _warn("鼠标引导键松开事件缺失：已自动结束当前引导周期");
+        }
+        _held = _heldKeys.Count != 0;
+        if (!_held) ClearKey();
+        return true;
+    }
+
     internal bool Mouse(NativeMethods.INPUT input)
     {
         if (IsRelease(input)) _forwardedDowns.Remove(InputIdentity(input));
@@ -152,7 +218,8 @@ internal sealed class MousePrefixSession
     {
         _posted = false;
         if (_outstanding != 0 || _queue.Count == 0) return;
-        if (!_sameContext()) { Fail("引导键补发前上下文变化，停止交付；未交付原功能未恢复"); return; }
+        bool allReleases = _queue.TrueForAll(IsRelease);
+        if (!allReleases && !_sameContext()) { Fail("引导键补发前上下文变化，停止交付；未交付原功能未恢复"); return; }
         var batch = _queue.ToArray(); _queue.Clear();
         foreach (ref var input in batch.AsSpan())
         {

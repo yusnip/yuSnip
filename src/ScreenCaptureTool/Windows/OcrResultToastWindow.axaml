@@ -21,15 +21,21 @@
         PointerExited="OnRootPointerExited">
     <Window.Styles>
         <StyleInclude Source="/Themes/Workspace.axaml" />
+        <Style Selector="round|ContinuousBorder#ActionBadge">
+            <Setter Property="Background" Value="{DynamicResource SctBadgeBgBrush}" />
+            <Setter Property="BorderBrush" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="1" />
+        </Style>
+        <Style Selector="round|ContinuousBorder#ActionBadge:pointerover, round|ContinuousBorder#ActionBadge.hovered">
+            <Setter Property="Background" Value="{DynamicResource SctAccentSoftBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource SctAccentBrush}" />
+        </Style>
     </Window.Styles>
-    <!-- OCR 静默复制提示卡（扁平一体化 · 发丝线分隔 · 无嵌套圆角容器）
-         头部：勾选图标 + 主标题 + 品牌色 "编辑" 徽标（SctBadge* Token）
-         分隔：1px SctSoftBorderBrush 发丝线
+    <!-- 轻量提示卡（OCR 静默复制 & 自定义动作「浮窗提示」共用）：扁平一体化 · 发丝线分隔 · 无嵌套圆角容器
+         头部：勾选图标 + 主标题 + 可选操作按钮（"编辑" / "查看"）
+         分隔：1px SctSoftBorderBrush 发丝线（无正文时自动隐藏）
          预览：弱化文字色，无边框 / 无内层容器
-         底部：2px 品牌紫倒计时进度条（ScaleTransform 缩放）
-         层级：ShadowHost 只是投影宿主——无底色、无边框、不裁剪，肉眼看不见这层；
-               RootCard 自己开 ClipToBounds（底部进度条的圆角裁剪要靠它），
-               阴影挂在它身上会被它自己的边界剪光，所以必须分开这一层 -->
+         底部：2px 品牌紫倒计时进度条（ScaleTransform 缩放） -->
     <round:ContinuousBorder x:Name="ShadowHost"
             Margin="26"
             CornerRadius="{DynamicResource SctRadiusCard}"
@@ -43,7 +49,7 @@
                 Cursor="Hand">
             <Grid RowDefinitions="Auto,2">
                 <StackPanel Grid.Row="0" Margin="16,12">
-                    <!-- 状态行：勾选 + 标题 + 徽标 -->
+                    <!-- 状态行：勾选 + 标题 + 操作徽标按钮 -->
                     <Grid ColumnDefinitions="Auto,*,Auto">
                         <Path Grid.Column="0"
                               Data="{x:Static win:OcrIconGeometry.Proof}"
@@ -52,18 +58,24 @@
                               Fill="{DynamicResource SctAccentBrush}"
                               Margin="0,0,8,0"
                               VerticalAlignment="Center" />
-                        <TextBlock Grid.Column="1"
+                        <TextBlock x:Name="TxtTitle"
+                                   Grid.Column="1"
                                    Text="OCR 文本已复制到剪贴板"
                                    Foreground="{DynamicResource SctTextPrimaryBrush}"
                                    FontSize="13"
                                    FontWeight="SemiBold"
-                                   VerticalAlignment="Center" />
-                        <round:ContinuousBorder Grid.Column="2"
-                                Background="{DynamicResource SctBadgeBgBrush}"
+                                   VerticalAlignment="Center"
+                                   TextTrimming="CharacterEllipsis"
+                                   Margin="0,0,8,0" />
+                        <round:ContinuousBorder x:Name="ActionBadge"
+                                Grid.Column="2"
                                 CornerRadius="{DynamicResource SctRadiusSmall}"
-                                Padding="7,1"
-                                VerticalAlignment="Center">
-                            <TextBlock Text="编辑"
+                                Padding="8,2"
+                                VerticalAlignment="Center"
+                                Cursor="Hand"
+                                PointerPressed="OnActionBadgePointerPressed">
+                            <TextBlock x:Name="TxtActionBadge"
+                                       Text="编辑"
                                        Foreground="{DynamicResource SctBadgeTextBrush}"
                                        FontSize="11"
                                        FontWeight="Medium" />
@@ -71,7 +83,8 @@
                     </Grid>
 
                     <!-- 发丝线 -->
-                    <Border Height="1"
+                    <Border x:Name="HairlineDivider"
+                            Height="1"
                             Background="{DynamicResource SctSoftBorderBrush}"
                             Margin="0,10" />
 

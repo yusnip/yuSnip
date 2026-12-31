@@ -241,6 +241,8 @@ namespace ScreenCaptureTool.Core
         public string OcrToastPosition = "BottomCenter";
         /// <summary>OCR 静默复制提示窗等待秒数：3 / 5（默认）/ 10。鼠标悬停期间倒计时暂停，不计入该时长。</summary>
         public int OcrToastSeconds = 5;
+        /// <summary>OCR 静默复制提示窗鼠标穿透：默认 false；开启后卡片主体不拦截鼠标点击，仅移入右上角「编辑」按钮热区时可点击。</summary>
+        public bool OcrToastClickThrough = false;
         /// <summary>翻译服务商：Bing（默认 Microsoft Bing Translator）/ Local / Baidu / Youdao / None。</summary>
         public string TranslateProvider = "Bing";
         /// <summary>最近一次启用的翻译服务商（用于在「关闭 / 开启」分段开关间记忆上次引擎）。</summary>
@@ -1325,6 +1327,7 @@ namespace ScreenCaptureTool.Core
             lines.Add("OcrOutputMode=" + NormalizeOcrOutputMode(OcrOutputMode));
             lines.Add("OcrToastPosition=" + NormalizeOcrToastPosition(OcrToastPosition));
             lines.Add("OcrToastSeconds=" + NormalizeOcrToastSeconds(OcrToastSeconds));
+            lines.Add("OcrToastClickThrough=" + OcrToastClickThrough.ToString());
             // 截图历史
             lines.Add("CaptureHistoryMode=" + NormalizeCaptureHistoryMode(CaptureHistoryMode));
             lines.Add("CaptureHistoryIncludeScreenshots=" + CaptureHistoryIncludeScreenshots.ToString());
@@ -1641,6 +1644,7 @@ namespace ScreenCaptureTool.Core
             OcrOutputMode = NormalizeOcrOutputMode(other.OcrOutputMode);
             OcrToastPosition = NormalizeOcrToastPosition(other.OcrToastPosition);
             OcrToastSeconds = NormalizeOcrToastSeconds(other.OcrToastSeconds);
+            OcrToastClickThrough = other.OcrToastClickThrough;
             // 截图历史
             CaptureHistoryMode = NormalizeCaptureHistoryMode(other.CaptureHistoryMode);
             CaptureHistoryIncludeScreenshots = other.CaptureHistoryIncludeScreenshots;
@@ -2140,6 +2144,10 @@ namespace ScreenCaptureTool.Core
             else if (string.Equals(key, "OcrToastSeconds", StringComparison.OrdinalIgnoreCase))
             {
                 if (int.TryParse(value, out int toastSec)) OcrToastSeconds = NormalizeOcrToastSeconds(toastSec);
+            }
+            else if (string.Equals(key, "OcrToastClickThrough", StringComparison.OrdinalIgnoreCase))
+            {
+                if (bool.TryParse(value, out bool toastPass)) OcrToastClickThrough = toastPass;
             }
             // 截图历史
             else if (string.Equals(key, "CaptureHistoryMode", StringComparison.OrdinalIgnoreCase)) CaptureHistoryMode = NormalizeCaptureHistoryMode(value);

@@ -118,6 +118,7 @@ public partial class SettingsWindow : Window
     public event EventHandler? ActionsChanged;
 
     private readonly SettingsPage? _initialPage;
+    private readonly System.Drawing.Point? _launchCursor;
 
     public SettingsWindow(bool initialNavigateToStats = false, SettingsPage? initialPage = null)
         : this(initialNavigateToStats, initialPage, initializeRuntime: true)
@@ -144,8 +145,11 @@ public partial class SettingsWindow : Window
         }
         _toolbarDrag.Canceled += ResetToolbarDrag;
 
-        // 1. 尺寸自适应提前执行：在 Native HWND 建立前锁定最终尺寸与居中位置，
-        // 彻底消除 Show 之后的窗口二次跳变与重新排版。
+        // 1. 尺寸自适应提前执行：快照打开瞬间鼠标所在显示器，在 Native HWND 建立前锁定最终尺寸与居中位置，
+        // 彻底消除 Show 之后的窗口二次跳变、跨屏跑回主屏及与 CenterScreen 打架偏位。
+        _launchCursor = NativeMethods.GetCursorPos(out NativeMethods.POINT cursorPt)
+            ? new System.Drawing.Point(cursorPt.X, cursorPt.Y)
+            : null;
         FitWindowToScreen();
 
         // 2. 数据与图标预载：在 Show 之前完成 UI 控件赋值，首帧绘制即呈现完整内容。
@@ -287,47 +291,123 @@ public partial class SettingsWindow : Window
     }
 
     /// <summary>
-    /// 按当前屏幕工作区（DIP）钳制窗口尺寸，避免在小屏 + 高 DPI 缩放下窗口超出屏幕、按钮被遮挡。
-    /// Avalonia 用 DIP 作单位，这里把物理工作区换算回 DIP 后再限制宽高。
+    /// 按目标工作区与 DPI 缩放计算设置窗口的钳制尺寸（DIP）与精准居中坐标（物理像素）。
+    /// </summary>
+    internal static (double WidthDip, double HeightDip, int X, int Y) ComputeCenteredPlacement(
+        System.Drawing.Rectangle work,
+        double scaling,
+        double desiredWidthDip,
+        double desiredHeightDip,
+        double minWidthDip,
+        double minHeightDip)
+    {
+        double s = scaling > 0 ? scaling : 1.0;
+        double maxWidthDip = Math.Max(minWidthDip, work.Width / s - 24.0);
+        double maxHeightDip = Math.Max(minHeightDip, work.Height / s - 24.0);
+
+        double targetWidth = Math.Min(desiredWidthDip, maxWidthDip);
+        double targetHeight = Math.Min(desiredHeightDip, maxHeightDip);
+
+        int pixelW = (int)Math.Round(targetWidth * s);
+        int pixelH = (int)Math.Round(targetHeight * s);
+        int x = work.Left + Math.Max(0, (work.Width - pixelW) / 2);
+        int y = work.Top + Math.Max(0, (work.Height - pixelH) / 2);
+        return (targetWidth, targetHeight, x, y);
+    }
+
+    private (System.Drawing.Rectangle Work, double Scaling) ResolveTargetWorkAreaAndScaling()
+    {
+        System.Drawing.Rectangle monitor;
+        System.Drawing.Rectangle work;
+        double scaling = 0;
+
+        if (_launchCursor.HasValue)
+        {
+            var pt = _launchCursor.Value;
+            (monitor, work) = ScreenCaptureTool.Platform.MonitorHelper.GetMonitorAndWorkAreaForRegion(new System.Drawing.Rectangle(pt.X, pt.Y, 1, 1));
+            try
+            {
+                double? screenScaling = Screens?.ScreenFromPoint(new PixelPoint(pt.X, pt.Y))?.Scaling;
+                if (screenScaling is > 0) scaling = screenScaling.Value;
+            }
+            catch { }
+        }
+        else
+        {
+            monitor = ScreenCaptureTool.Platform.MonitorHelper.GetPrimaryMonitor();
+            (_, work) = ScreenCaptureTool.Platform.MonitorHelper.GetMonitorAndWorkAreaForRegion(monitor);
+            try
+            {
+                double? screenScaling = Screens?.Primary?.Scaling;
+                if (screenScaling is > 0) scaling = screenScaling.Value;
+            }
+            catch { }
+        }
+
+        if (work.Width <= 0 || work.Height <= 0) work = monitor;
+        if (scaling <= 0) scaling = DesktopScaling > 0 ? DesktopScaling : 1.0;
+        return (work, scaling);
+    }
+
+    /// <summary>
+    /// 按打开瞬间鼠标所在屏幕工作区（DIP）钳制窗口尺寸并无条件居中，
+    /// 避免在副屏打开时跑回主屏或在高 DPI 小屏下超出屏幕。
     /// </summary>
     private void FitWindowToScreen()
     {
         try
         {
-            var screen = Screens.ScreenFromWindow(this) ?? Screens.Primary;
-            if (screen == null) return;
+            var (work, scale) = ResolveTargetWorkAreaAndScaling();
+            if (work.Width <= 0 || work.Height <= 0) return;
 
-            PixelRect area = screen.WorkingArea;
-            if (area.Width <= 0 || area.Height <= 0) area = screen.Bounds;
+            var (targetWidth, targetHeight, x, y) = ComputeCenteredPlacement(
+                work, scale, Width, Height, MinWidth, MinHeight);
 
-            double scale = screen.Scaling > 0 ? screen.Scaling : 1.0;
-            double availableWidthDip = area.Width / scale;
-            double availableHeightDip = area.Height / scale;
-
-            // 留出窗口外边距（ContinuousBorder Margin=12）和一点安全余量
-            double maxWidthDip = Math.Max(MinWidth, availableWidthDip - 24);
-            double maxHeightDip = Math.Max(MinHeight, availableHeightDip - 24);
-
-            double targetWidth = Math.Min(Width, maxWidthDip);
-            double targetHeight = Math.Min(Height, maxHeightDip);
-
-            bool changed = false;
-            if (Math.Abs(targetWidth - Width) > 0.5) { Width = targetWidth; changed = true; }
-            if (Math.Abs(targetHeight - Height) > 0.5) { Height = targetHeight; changed = true; }
-
-            // 尺寸被钳制后重新居中到工作区，避免偏出屏幕
-            if (changed)
-            {
-                int pixelW = (int)Math.Round(targetWidth * scale);
-                int pixelH = (int)Math.Round(targetHeight * scale);
-                int x = area.X + Math.Max(0, (area.Width - pixelW) / 2);
-                int y = area.Y + Math.Max(0, (area.Height - pixelH) / 2);
-                Position = new PixelPoint(x, y);
-            }
+            if (Math.Abs(targetWidth - Width) > 0.5) Width = targetWidth;
+            if (Math.Abs(targetHeight - Height) > 0.5) Height = targetHeight;
+            Position = new PixelPoint(x, y);
         }
         catch (Exception ex)
         {
             AppLogger.Warn("SettingsWindow.FitWindowToScreen 失败：" + ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// 在 DWM 揭开 cloak 前最后一瞬按实际物理窗口尺寸复核居中位置，
+    /// 兜底跨不同 DPI 副屏触发 WM_DPICHANGED 后的微调偏差。
+    /// </summary>
+    internal void EnsureCenteredBeforeReveal()
+    {
+        try
+        {
+            var (work, _) = ResolveTargetWorkAreaAndScaling();
+            if (work.Width <= 0 || work.Height <= 0) return;
+
+            double actualScale = DesktopScaling > 0 ? DesktopScaling : 1.0;
+            var (targetWidth, targetHeight, x, y) = ComputeCenteredPlacement(
+                work, actualScale, Width, Height, MinWidth, MinHeight);
+
+            bool resized = false;
+            if (Math.Abs(targetWidth - Width) > 0.5) { Width = targetWidth; resized = true; }
+            if (Math.Abs(targetHeight - Height) > 0.5) { Height = targetHeight; resized = true; }
+
+            if (!resized)
+            {
+                IntPtr hwnd = TryGetPlatformHandle()?.Handle ?? IntPtr.Zero;
+                if (hwnd != IntPtr.Zero && NativeMethods.GetWindowRect(hwnd, out var rc)
+                    && rc.Width > 0 && rc.Height > 0)
+                {
+                    x = work.Left + Math.Max(0, (work.Width - rc.Width) / 2);
+                    y = work.Top + Math.Max(0, (work.Height - rc.Height) / 2);
+                }
+            }
+
+            Position = new PixelPoint(x, y);
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("SettingsWindow.EnsureCenteredBeforeReveal 失败：" + ex.Message);
         }
     }
 
@@ -617,6 +697,8 @@ public partial class SettingsWindow : Window
         RadOcrToastSec3.IsChecked = toastSec == 3;
         RadOcrToastSec5.IsChecked = toastSec == 5;
         RadOcrToastSec10.IsChecked = toastSec == 10;
+        if (RadOcrToastClickThroughOff != null) RadOcrToastClickThroughOff.IsChecked = !s.OcrToastClickThrough;
+        if (RadOcrToastClickThroughOn != null) RadOcrToastClickThroughOn.IsChecked = s.OcrToastClickThrough;
         UpdateOcrOutputOptionsVisibility();
 
         PopulateTranslateLanguages(s.TranslateTargetLanguage);
@@ -901,6 +983,8 @@ public partial class SettingsWindow : Window
         RadOcrToastPosTopRight.IsCheckedChanged += (_, _) => { AutoSaveSettings(); UpdateOcrOutputOptionsVisibility(); };
         RadOcrToastPosBottomRight.IsCheckedChanged += (_, _) => { AutoSaveSettings(); UpdateOcrOutputOptionsVisibility(); };
         RadOcrToastPosNone.IsCheckedChanged += (_, _) => { AutoSaveSettings(); UpdateOcrOutputOptionsVisibility(); };
+        if (RadOcrToastClickThroughOff != null) RadOcrToastClickThroughOff.IsCheckedChanged += (_, _) => AutoSaveSettings();
+        if (RadOcrToastClickThroughOn != null) RadOcrToastClickThroughOn.IsCheckedChanged += (_, _) => AutoSaveSettings();
 
         // 翻译启用开关与引擎下拉已在 XAML 事件中绑定；此处仅保存其余选项
         if (RadLocalMtLite != null) RadLocalMtLite.IsCheckedChanged += (_, _) =>
@@ -1192,6 +1276,7 @@ public partial class SettingsWindow : Window
             if (RadOcrToastSec10?.IsChecked == true) _settings.OcrToastSeconds = 10;
             else if (RadOcrToastSec5?.IsChecked == true) _settings.OcrToastSeconds = 5;
             else if (RadOcrToastSec3?.IsChecked == true) _settings.OcrToastSeconds = 3;
+            if (RadOcrToastClickThroughOn != null) _settings.OcrToastClickThrough = RadOcrToastClickThroughOn.IsChecked == true;
 
             if (CmbTranslateTargetLang?.SelectedItem is ComboBoxItem langItem)
                 _settings.TranslateTargetLanguage = langItem.Tag?.ToString() ?? "zh";
@@ -7961,6 +8046,16 @@ public partial class SettingsWindow : Window
             Description = "静默复制成功时在屏幕上弹出的提示卡片位置。",
             Keywords = "qipao weizhi 屏幕顶部 右上角 居中 方位 弹出位置 提示窗 卡片位置",
             GetTarget = () => PnlOcrToastOptions?.IsVisible == true ? (Control?)RadOcrToastPosTopCenter : RadOcrOutputWindow
+        });
+        _searchIndex.Add(new SettingSearchItem
+        {
+            Id = "translate.ocr_toast_click_through",
+            Page = SettingsPage.Translate,
+            Category = "OCR与翻译",
+            Title = "提示窗鼠标穿透",
+            Description = "开启后提示卡片主体不拦截鼠标点击，仅移到右上角「编辑」按钮上时可点击。",
+            Keywords = "穿透 误点 鼠标穿透 click through toast 提示窗",
+            GetTarget = () => PnlOcrToastSeconds?.IsVisible == true ? (Control?)RadOcrToastClickThroughOn : RadOcrOutputWindow
         });
         _searchIndex.Add(new SettingSearchItem
         {

@@ -157,6 +157,7 @@ public partial class App : Application
         if (!IsTrayPopupWindow(trayRoot)) return;
         if (!trayRoot!.Styles.OfType<Themes.WorkspaceTray>().Any())
             trayRoot.Styles.Add(new Themes.WorkspaceTray());
+        Services.TrayMenuPositioner.Attach(trayRoot);
     }
 
     private void ApplyTrayMenuItem(MenuItem item)
@@ -1955,7 +1956,7 @@ public partial class App : Application
             AutoCloudSync?.RequestCheck();
             RequestMemoryCleanup("SettingsClosed");
         };
-        WindowPresentationHelper.ShowSmoothly(_settingsWindow);
+        WindowPresentationHelper.ShowSmoothly(_settingsWindow, beforeReveal: _settingsWindow.EnsureCenteredBeforeReveal);
     }
 
     /// <summary>

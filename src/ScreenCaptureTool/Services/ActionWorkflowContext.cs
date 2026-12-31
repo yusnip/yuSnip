@@ -252,6 +252,51 @@ internal sealed class ActionWorkflowContext : IDisposable
                 else OcrWindow.ShowResult(input.RequireText(), null);
                 return true;
 
+            case "toastresult":
+                {
+                    bool isCustom = args.Length > 0 && args[0].Equals("Custom", StringComparison.OrdinalIgnoreCase);
+                    ActionCaptureOptions.TryParseKeyValues(args, isCustom ? 1 : 2, out var tKv);
+                    string titleArg = tKv.TryGetValue("title", out var tv) ? ActionModuleRegistry.UnescapeArgValue(tv).Trim() : "";
+                    string msgArg = tKv.TryGetValue("msg", out var mv) ? ActionModuleRegistry.UnescapeArgValue(mv).Trim() : "";
+                    string? posOverride = tKv.TryGetValue("pos", out var posVal) && !posVal.Equals("default", StringComparison.OrdinalIgnoreCase) ? posVal : null;
+                    int? secOverride = tKv.TryGetValue("sec", out var sv) && int.TryParse(sv, out int secVal) && secVal > 0 ? secVal : null;
+                    bool? passOverride = tKv.TryGetValue("pass", out var psv)
+                        ? (psv.Equals("on", StringComparison.OrdinalIgnoreCase) ? true
+                            : psv.Equals("off", StringComparison.OrdinalIgnoreCase) ? false
+                            : null)
+                        : null;
+
+                    if (isCustom)
+                    {
+                        string titleText = string.IsNullOrWhiteSpace(titleArg) ? "操作完成" : titleArg;
+                        OcrResultToastWindow.ShowCustomToast(titleText, msgArg, posOverride, secOverride, passOverride,
+                            actionLabel: null, onActionClick: null);
+                    }
+                    else
+                    {
+                        // 提前脱离 WorkflowResult 捕获快照，避免动作上下文释放后用户再点击「查看」出错
+                        string textSnapshot = input!.RequireText();
+                        TranslationResult? translationSnapshot = input.Translation;
+                        string titleText = string.IsNullOrWhiteSpace(titleArg) ? (call.InputName ?? _current ?? "结果预览") : titleArg;
+                        OcrResultToastWindow.ShowCustomToast(titleText, textSnapshot, posOverride, secOverride, passOverride,
+                            actionLabel: "查看",
+                            onActionClick: () =>
+                            {
+                                if (translationSnapshot != null)
+                                {
+                                    var win = TranslationResultWindow.FromResult(translationSnapshot, AppSettings.Current);
+                                    win.Show();
+                                    win.Activate();
+                                }
+                                else
+                                {
+                                    OcrWindow.ShowResult(textSnapshot, null);
+                                }
+                            });
+                    }
+                    return true;
+                }
+
             case "visionresult":
                 ActionCaptureOptions.TryParseKeyValues(args, 2, out var visKv);
                 string? prompt = null;

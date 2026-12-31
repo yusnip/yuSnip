@@ -225,7 +225,7 @@ internal sealed class ActionPipelineView : Grid
         {
             var step = _steps[i];
             var desc = ActionModuleRegistry.Find(step.ModuleId);
-            if (desc == null || !desc.NeedsInput) continue;
+            if (desc == null || !desc.StepNeedsInput(step)) continue;
             var compatible = ActionModuleRegistry.CompatibleInputs(step, ActionModuleRegistry.ResultsBefore(_steps, i));
             if (string.IsNullOrWhiteSpace(step.InputName) && compatible.Count > 0)
                 _steps[i] = step with { InputName = compatible[^1].Name };
@@ -450,7 +450,7 @@ internal sealed class ActionPipelineView : Grid
             .ToList();
         bool hasAdvancedSection = advParams.Count > 0;
 
-        bool hasCore = desc.NeedsInput || coreParams.Count > 0;
+        bool hasCore = desc.StepNeedsInput(step) || coreParams.Count > 0;
         if (hasCore)
         {
             mainStack.Children.Add(BuildHairlineDivider());
@@ -459,7 +459,7 @@ internal sealed class ActionPipelineView : Grid
             var coreGrid = new Grid { ColumnDefinitions = new ColumnDefinitions($"{LabelColWidth},*") };
             int rowIdx = 0;
 
-            if (desc.NeedsInput)
+            if (desc.StepNeedsInput(step))
                 AddAlignedRow(coreGrid, rowIdx++, "输入内容", BuildInputSelector(position, step, desc));
 
             foreach (var param in coreParams)

@@ -12,7 +12,7 @@
         Title="设置 - yuSnip"
         Width="1080" Height="760"
         MinWidth="940" MinHeight="560"
-        WindowStartupLocation="CenterScreen"
+        WindowStartupLocation="Manual"
         SystemDecorations="Full"
         ExtendClientAreaToDecorationsHint="True"
         ExtendClientAreaChromeHints="NoChrome"
@@ -2332,6 +2332,22 @@
                                                             <RadioButton x:Name="RadOcrToastSec5" GroupName="GrpOcrToastSec" Classes="segmented" Content="5秒" />
                                                             <Rectangle Classes="segmentedDivider" />
                                                             <RadioButton x:Name="RadOcrToastSec10" GroupName="GrpOcrToastSec" Classes="segmented" Content="10秒" />
+                                                        </StackPanel>
+                                                    </controls:ContinuousBorder>
+                                                </Grid>
+
+                                                <controls:ContinuousBorder Classes="softDivider" />
+
+                                                <Grid Classes="fieldRow" ColumnDefinitions="*,Auto">
+                                                    <StackPanel Classes="fieldInfo" Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
+                                                        <TextBlock Text="提示窗鼠标穿透" Classes="fieldLabel" />
+                                                        <TextBlock Text="开启后提示卡片主体不拦截点击，仅移到右上角「编辑」按钮上时可点击进入编辑。" Classes="fieldHint" TextWrapping="Wrap" />
+                                                    </StackPanel>
+                                                    <controls:ContinuousBorder Grid.Column="1" Classes="segmentedGroup" VerticalAlignment="Center">
+                                                        <StackPanel Orientation="Horizontal">
+                                                            <RadioButton x:Name="RadOcrToastClickThroughOff" GroupName="GrpOcrToastClickThrough" Classes="segmented" Content="关闭" />
+                                                            <Rectangle Classes="segmentedDivider" />
+                                                            <RadioButton x:Name="RadOcrToastClickThroughOn" GroupName="GrpOcrToastClickThrough" Classes="segmented" Content="开启" />
                                                         </StackPanel>
                                                     </controls:ContinuousBorder>
                                                 </Grid>

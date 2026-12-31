@@ -42,14 +42,16 @@ namespace ScreenCaptureTool.Core.Scripting
         // 每个模块独立产出命名结果，旧无名称写法仍默认读取最近一次处理结果。
         public bool UsesWorkflow => Method is "captureimage" or "capturescreen" or "captureregion" or "readclipboard" or "readselection" or "readsticker"
             or "recognizeresult" or "translateresult" or "mattingresult"
-            or "copyresult" or "pinresult" or "saveresult" or "showresult" or "visionresult";
-        public bool IsOutput => Method is "copyresult" or "pinresult" or "saveresult" or "showresult" or "visionresult";
+            or "copyresult" or "pinresult" or "saveresult" or "showresult" or "toastresult" or "visionresult";
+        public bool IsOutput => Method is "copyresult" or "pinresult" or "saveresult" or "showresult" or "toastresult" or "visionresult";
         public bool ProducesResult => Method is "captureimage" or "capturescreen" or "captureregion" or "readclipboard" or "readselection" or "readsticker"
             or "recognizeresult" or "translateresult" or "mattingresult";
-        public bool NeedsInput => UsesWorkflow && Method is not ("captureimage" or "capturescreen" or "captureregion" or "readclipboard" or "readselection" or "readsticker");
+        public bool NeedsInput => UsesWorkflow
+            && Method is not ("captureimage" or "capturescreen" or "captureregion" or "readclipboard" or "readselection" or "readsticker")
+            && !(Method == "toastresult" && Arguments.Length >= 1 && Arguments[0].Equals("Custom", StringComparison.OrdinalIgnoreCase));
         public string? InputName => !NeedsInput ? null : Method switch
         {
-            "translateresult" or "mattingresult" or "visionresult" => Arguments.Length >= 2 ? Arguments[1] : null,
+            "translateresult" or "mattingresult" or "visionresult" or "toastresult" => Arguments.Length >= 2 ? Arguments[1] : null,
             _ => Arguments.Length >= 1 ? Arguments[0] : null
         };
         public string? ResultName => !ProducesResult ? null : Method switch
@@ -135,7 +137,7 @@ namespace ScreenCaptureTool.Core.Scripting
                 // 仅归一化传统动作参数，命名引用保持原字符串与大小写。
                 if (method is not ("wait" or "captureimage" or "capturescreen" or "captureregion" or "readclipboard" or "readselection" or "readsticker"
                     or "recognizeresult" or "translateresult" or "mattingresult"
-                    or "copyresult" or "pinresult" or "saveresult" or "showresult" or "visionresult"))
+                    or "copyresult" or "pinresult" or "saveresult" or "showresult" or "toastresult" or "visionresult"))
                     for (int i = 0; i < args.Length; i++) args[i] = ParseActionArg(args[i]);
                 string arg = args.Length == 0 ? "" : args[0].ToLowerInvariant();
                 if (method == "captureimage" && !ActionCaptureOptions.TryRead(args, out _, 1))
@@ -160,6 +162,7 @@ namespace ScreenCaptureTool.Core.Scripting
                         && int.TryParse(args[3], out int rh) && rh > 0
                         && (args.Length <= 5 || ActionCaptureOptions.TryRead(args, out _, 5)),
                     "copyresult" or "showresult" => args.Length <= 1,
+                    "toastresult" => ValidateToastResult(args, arg),
                     "pinresult" => ValidatePinResult(args),
                     "saveresult" => ValidateSaveResult(args),
                     "recognizeresult" => ValidateRecognizeResult(args),
@@ -235,7 +238,7 @@ namespace ScreenCaptureTool.Core.Scripting
             if (call.Method is "recognizeresult" or "mattingresult" or "visionresult"
                 || call.Method == "translateresult" && call.Arguments[0].Equals("Image", StringComparison.OrdinalIgnoreCase))
                 return kind == ActionContentKind.Image;
-            return call.Method != "showresult" || kind == ActionContentKind.Text;
+            return call.Method is not ("showresult" or "toastresult") || kind == ActionContentKind.Text;
         }
 
         internal static bool ValidateWorkflow(List<ScriptCommand> calls, out string error)
@@ -557,6 +560,36 @@ namespace ScreenCaptureTool.Core.Scripting
             foreach (var (k, _) in kv)
             {
                 if (!k.Equals("prompt", StringComparison.OrdinalIgnoreCase)) return false;
+            }
+            return true;
+        }
+
+        private static bool ValidateToastResult(string[] args, string arg0)
+        {
+            if (args.Length < 1 || arg0 is not ("result" or "custom")) return false;
+            int startIndex = arg0 == "custom" ? 1 : 2;
+            if (args.Length <= startIndex) return true;
+            if (!ActionCaptureOptions.TryParseKeyValues(args, startIndex, out var kv)) return false;
+            foreach (var (k, v) in kv)
+            {
+                string key = k.ToLowerInvariant();
+                if (key is "title" or "msg") continue;
+                if (key == "pos")
+                {
+                    if (v.ToLowerInvariant() is not ("default" or "topcenter" or "bottomcenter" or "topright" or "bottomright"))
+                        return false;
+                }
+                else if (key == "sec")
+                {
+                    if (v.ToLowerInvariant() is not ("default" or "3" or "5" or "8" or "10"))
+                        return false;
+                }
+                else if (key == "pass")
+                {
+                    if (v.ToLowerInvariant() is not ("default" or "on" or "off"))
+                        return false;
+                }
+                else return false;
             }
             return true;
         }

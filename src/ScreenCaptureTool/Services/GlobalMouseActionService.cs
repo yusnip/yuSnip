@@ -62,7 +62,13 @@ public sealed class MouseActionGesture
 internal sealed class GlobalMouseActionService : IDisposable
 {
     private readonly MessageOnlyWindow _pump = new();
-    private readonly NativeMethods.LowLevelMouseProc _mouseProc;
+    private NativeMethods.LowLevelMouseProc _mouseProc;
+    private int _mouseHookGeneration = 1;
+    private int _mouseCallbackDepth;
+    private readonly List<NativeMethods.LowLevelMouseProc> _mouseProcKeepAlive = [];
+    private readonly record struct MouseHookEvent(IntPtr Message, int X, int Y, uint MouseData, uint Flags, uint Time, IntPtr Extra);
+    private readonly List<MouseHookEvent> _activeMouseEvents = [];
+    private readonly List<(IntPtr Hook, NativeMethods.LowLevelMouseProc Proc)> _retiredMouseHooks = [];
     private NativeMethods.LowLevelKeyboardProc _keyboardProc;
     private int _keyboardHookGeneration = 1;
     private int _keyboardCallbackDepth;
@@ -95,12 +101,20 @@ internal sealed class GlobalMouseActionService : IDisposable
     private bool _escapeOwned;
     private bool _disposed;
     private const uint PrefixReplayMessage = 0x8000 + 82;
+    private const int MousePrefixDragThresholdPx = 8;
     private readonly MousePrefixSession _prefix;
     private readonly HashSet<uint> _physicalKeys = [];
     private MousePrefixNative.Context _prefixContext;
+    private Point _mousePrefixStart;
+    private MousePrefixNative.MouseContext _mousePrefixContext;
+    private int _mousePrefixLostUpTicks;
     private bool _prefixTimer;
     private readonly nuint _testInputTag;
     private readonly Func<int, IntPtr, IntPtr, IntPtr>? _testKeyboardChain;
+    private readonly Func<int, IntPtr, IntPtr, IntPtr>? _testMouseChain;
+    private readonly Func<MousePrefixNative.Context>? _testReadContext;
+    private readonly Func<MousePrefixNative.Context, bool>? _testCanReplay;
+    private readonly Func<NativeMethods.INPUT[], uint>? _testSend;
     private bool _prefixHookFailed;
     private readonly SharedKeyboardInput _sharedKeyboard;
     private readonly KeyboardPeerStartupMonitor? _peerStartup;
@@ -108,20 +122,40 @@ internal sealed class GlobalMouseActionService : IDisposable
     private string? _lastRefreshWaitReason;
     private readonly HashSet<uint> _sharedReleases = [];
     private readonly HashSet<uint> _restoredReleases = [];
+    private readonly HashSet<uint> _sharedConsumedKeys = [];
     private uint _sharedConsumedModifiers;
     private long _sharedConsumedAt;
     private bool _yieldedToPeer;
     private bool _peerClaimedPrefix;
     private bool _prefixFromPeerRestore;
+    private readonly HashSet<ActionMouseButton> _mouseSharedReleases = [];
+    private readonly HashSet<ActionMouseButton> _mouseRestoredReleases = [];
+    private readonly Dictionary<ActionMouseButton, Point> _sharedMouseStart = [];
+    private readonly HashSet<ActionMouseButton> _sharedMouseMoved = [];
+    private readonly HashSet<ActionMouseButton> _rawReleasedSharedMouseButtons = [];
+    private ActionMouseButton _sharedMouseConsumedButton;
+    private long _sharedMouseConsumedAt;
+    private bool _mousePeerClaimedPrefix;
+    private bool _mouseYieldedToPeer;
+    private bool _mousePrefixFromPeerRestore;
+    private bool HasKeyboardMousePrefixBindings => Array.Exists(_bindings, action => action.MousePrefixKey.IsKeyboardKey);
+    private bool HasMouseButtonPrefixBindings => Array.Exists(_bindings, action => action.MousePrefixKey.IsMouseButton);
     // Quicker 的恢复输入使用 0x2234 标记；只在当前实际组合附近处理，不接管普通模拟输入。
     private const nuint QuickerRestoreTag = 0x2234;
 
     public GlobalMouseActionService(Action<ActionDefinition, MouseActionGesture?> dispatch, Func<ActionDefinition, bool> canStart,
         nuint testInputTag = 0, Action<ActionDefinition>? dispatchKeyboard = null,
         Func<int, IntPtr, IntPtr, IntPtr>? testKeyboardChain = null,
-        Func<ActionDefinition, bool>? canStartKeyboard = null, Func<IntPtr, bool>? allowKeyboardInOwnWindow = null)
+        Func<ActionDefinition, bool>? canStartKeyboard = null, Func<IntPtr, bool>? allowKeyboardInOwnWindow = null,
+        Func<MousePrefixNative.Context>? testReadContext = null,
+        Func<MousePrefixNative.Context, bool>? testCanReplay = null,
+        Func<NativeMethods.INPUT[], uint>? testSend = null,
+        Func<int, IntPtr, IntPtr, IntPtr>? testMouseChain = null)
     {
-        if (testKeyboardChain != null && testInputTag == 0) throw new ArgumentException("后台键盘链夹具必须显式设置探针输入标记");
+        if ((testKeyboardChain != null || testMouseChain != null) && testInputTag == 0)
+            throw new ArgumentException("后台钩子链夹具必须显式设置探针输入标记");
+        if (testKeyboardChain == null && testMouseChain == null && (testReadContext != null || testCanReplay != null || testSend != null))
+            throw new ArgumentException("测试上下文/发送夹具仅限后台钩子链探针使用");
         _dispatch = dispatch;
         _dispatchKeyboard = dispatchKeyboard ?? (action => dispatch(action, null));
         _canStart = canStart;
@@ -130,20 +164,56 @@ internal sealed class GlobalMouseActionService : IDisposable
         // 仅友元探针显式使用标记输入；产品调用保持 0，一般外部注入不认领。
         _testInputTag = testInputTag;
         _testKeyboardChain = testKeyboardChain;
+        _testMouseChain = testMouseChain;
+        _testReadContext = testReadContext;
+        _testCanReplay = testCanReplay;
+        _testSend = testSend;
         if (testInputTag == 0) _peerStartup = new KeyboardPeerStartupMonitor();
-        _mouseProc = MouseCallback;
+        _mouseProc = CreateMouseProc(_mouseHookGeneration);
         _keyboardProc = CreateKeyboardProc(_keyboardHookGeneration);
         _pump.WaitForReady();
-        _sharedKeyboard = new SharedKeyboardInput(_pump.Handle, ObserveSharedKey);
+        _sharedKeyboard = new SharedKeyboardInput(_pump.Handle, ObserveSharedKey, ObserveSharedMouseButton);
         _prefix = new MousePrefixSession(
             () => { if (!MousePrefixNative.PostMessage(_pump.Handle, PrefixReplayMessage, 0, 0))
                     _prefix!.Fail("引导键补发排队失败，停止本次入口"); },
-            MousePrefixNative.SendRestoringPointer, () => MousePrefixNative.ReadContext() == _prefixContext,
+            _testSend ?? MousePrefixNative.SendRestoringPointer,
+            () => _prefix!.Key.IsMouseButton
+                ? (_testMouseChain != null ? true : MousePrefixNative.ReadMouseContext(_mousePrefixStart.X, _mousePrefixStart.Y) == _mousePrefixContext)
+                : ReadInputContext() == _prefixContext,
             reason => AppLogger.Warn(reason));
         _pump.MessageReceived += message =>
         {
             if (message.Message == PrefixReplayMessage) { _prefix.Flush(); SyncHooks(); }
-            if (message.Message == 0x113 && message.WParam == new IntPtr(82)) { _prefix.Tick(); SyncHooks(); }
+            if (message.Message == 0x113 && message.WParam == new IntPtr(82))
+            {
+                if (_prefix.Key.IsMouseButton && _prefix.IsHeld && !_prefix.IsDraining && _ownedAction == null
+                    && _testInputTag == 0 && (NativeMethods.GetAsyncKeyState((int)_prefix.Key.VirtualKey) & 0x8000) == 0)
+                {
+                    if (++_mousePrefixLostUpTicks >= 2)
+                    {
+                        _mousePrefixLostUpTicks = 0;
+                        var lostButton = _prefix.Key.MouseButton;
+                        if (_prefix.ReleaseLostMousePrefix(_prefix.Key.VirtualKey))
+                        {
+                            _mousePeerClaimedPrefix = false;
+                            _mouseYieldedToPeer = false;
+                            _mousePrefixFromPeerRestore = false;
+                            _mouseSharedReleases.Remove(lostButton);
+                            _rawReleasedSharedMouseButtons.Remove(lostButton);
+                        }
+                    }
+                }
+                else _mousePrefixLostUpTicks = 0;
+                if (_sharedMouseConsumedButton != ActionMouseButton.None
+                    && !_sharedKeyboard.MouseHeld.Contains(_sharedMouseConsumedButton)
+                    && Stopwatch.GetElapsedTime(_sharedMouseConsumedAt).TotalMilliseconds >= 500)
+                {
+                    _sharedMouseConsumedButton = ActionMouseButton.None;
+                    _mouseRestoredReleases.Clear();
+                }
+                _prefix.Tick();
+                SyncHooks();
+            }
             if (message.Message == 0xFF) _sharedKeyboard.Read(message.LParam);
         };
     }
@@ -155,13 +225,26 @@ internal sealed class GlobalMouseActionService : IDisposable
     public void SetRecordingPaused(bool paused) => _pump.InvokeOnPumpThread(() =>
     {
         _recordingPaused = paused;
-        if (paused) { _gesture?.Cancel(); _prefix.Replay(); _sharedKeyboard.Pending.Clear(); }
+        if (paused)
+        {
+            _gesture?.Cancel();
+            if (_mousePeerClaimedPrefix && _prefix.HasPending) _prefix.Consume();
+            else _prefix.Replay();
+            _sharedKeyboard.Pending.Clear();
+            _sharedMouseStart.Clear();
+            _sharedMouseMoved.Clear();
+        }
         RefreshSharedInput();
         return true;
     });
 
     private bool CanStart(ActionDefinition action) => !_recordingPaused && _canStart(action);
     private bool CanStartKeyboard(ActionDefinition action) => !_recordingPaused && _canStartKeyboard(action);
+    private bool HasMouseSharedTail => _mouseRestoredReleases.Count != 0
+        || _mouseSharedReleases.Count != 0
+        || (_sharedMouseConsumedButton != ActionMouseButton.None
+            && (Stopwatch.GetElapsedTime(_sharedMouseConsumedAt).TotalMilliseconds < 500
+                || _sharedKeyboard.MouseHeld.Contains(_sharedMouseConsumedButton)));
 
     private void RefreshSharedInput()
     {
@@ -169,7 +252,9 @@ internal sealed class GlobalMouseActionService : IDisposable
         // 本进程前台同时注册 Raw Input 会使低级键盘钩子失去回调，录制与设置操作必须先停用。
         // 切换监听不重新安装钩子，保持与第三方软件的钩子顺序。
         _sharedKeyboard.Configure(!_recordingPaused && foregroundProcess != _processId && _testInputTag == 0
-            && (_keyboardBindings.Length != 0 || HasSharedTail));
+            && (_keyboardBindings.Length != 0 || HasKeyboardMousePrefixBindings || HasSharedTail));
+        _sharedKeyboard.ConfigureMouse(!_recordingPaused && _testInputTag == 0
+            && (HasMouseButtonPrefixBindings || HasMouseSharedTail));
     }
 
     public void Configure(IReadOnlyList<ActionDefinition> actions)
@@ -192,7 +277,7 @@ internal sealed class GlobalMouseActionService : IDisposable
         foreach (var action in actions)
         {
             if (!action.Enabled || !ActionMouseBinding.IsSupported(action)) continue;
-            if (action.MousePrefixKey.IsValid && System.Linq.Enumerable.Any(actions, other => other.Enabled && other.HasHotKey
+            if (action.MousePrefixKey.IsKeyboardKey && System.Linq.Enumerable.Any(actions, other => other.Enabled && other.HasHotKey
                 && other.HotKeyVirtualKey == action.MousePrefixKey.VirtualKey && other.HotKeyModifiers == ActionMouseBinding.EffectiveModifiers(action)))
             { AppLogger.Warn("引导键与动作热键冲突，跳过鼠标入口「" + action.Name + "」"); continue; }
             if (bindings.Exists(other => ActionMouseBinding.Conflicts(other, action)))
@@ -205,13 +290,19 @@ internal sealed class GlobalMouseActionService : IDisposable
         _pump.InvokeOnPumpThread(() =>
         {
             _gesture?.Cancel();
-            _prefix.Replay();
+            if (_mousePeerClaimedPrefix && _prefix.HasPending) _prefix.Consume();
+            else _prefix.Replay();
             _prefix.ResetFailure();
             _prefixHookFailed = false;
             _bindings = bindings.ToArray();
             _keyboardBindings = keyboardBindings.ToArray();
-            _peerStartup?.Configure(_keyboardBindings.Length != 0);
+            _peerStartup?.Configure(_keyboardBindings.Length != 0 || HasKeyboardMousePrefixBindings || HasMouseButtonPrefixBindings);
             _sharedKeyboard.Pending.Clear();
+            _sharedMouseStart.Clear();
+            _sharedMouseMoved.Clear();
+            _mousePeerClaimedPrefix = false;
+            _mouseYieldedToPeer = false;
+            _mousePrefixFromPeerRestore = false;
             SyncHooks();
             return true;
         });
@@ -220,15 +311,17 @@ internal sealed class GlobalMouseActionService : IDisposable
     private void SyncHooks()
     {
         // 显式后台链夹具只运行回调状态机，不注册系统监听或计时器；产品从不设置此出口。
-        if (_testKeyboardChain != null) return;
+        if (_testKeyboardChain != null || _testMouseChain != null) return;
         if (_abandonedRestoreReleases.Count != 0 && Stopwatch.GetElapsedTime(_abandonedRestoreAt).TotalMilliseconds >= 500)
             _abandonedRestoreReleases.Clear();
         bool sharedTail = HasSharedTail;
-        if (!sharedTail) _sharedConsumedModifiers = 0;
+        bool mouseTail = HasMouseSharedTail;
+        if (!sharedTail) { _sharedConsumedModifiers = 0; _sharedConsumedKeys.Clear(); }
+        if (!mouseTail) _sharedMouseConsumedButton = ActionMouseButton.None;
         RefreshSharedInput();
         // 正在认领的一次按下必须吃到对应松开后才卸钩，防止落到底下程序形成孤立松手。
         // Alt/Win 与 Esc 的键盘收尾也必须配对完成，不能随配置移除提前卸掉。
-        if (!sharedTail && _bindings.Length == 0 && _keyboardBindings.Length == 0 && _keyboardOwnedKeys.Count == 0 && _restoredKeyboardOwnedKeys.Count == 0
+        if (!sharedTail && !mouseTail && _bindings.Length == 0 && _keyboardBindings.Length == 0 && _keyboardOwnedKeys.Count == 0 && _restoredKeyboardOwnedKeys.Count == 0
             && _ownedAction == null && _menuMask == 0 && !_escapeOwned && !_prefix.NeedsHook)
         {
             Unhook();
@@ -244,38 +337,44 @@ internal sealed class GlobalMouseActionService : IDisposable
                 return;
             }
         }
-        // 旧绑定空闲仍只观察鼠标；只有引导键配置存在才预先挂键盘钩子。
+        // 旧绑定空闲仍只观察鼠标；只有键盘引导键配置存在才预先挂键盘钩子。
         // 新配置移除后等待原键／补发／手势配对收尾，再摘除相关钩子。
-        bool prefixConfigured = (_keyboardBindings.Length != 0 || Array.Exists(_bindings, action => action.MousePrefixKey.IsValid))
+        bool keyboardPrefixConfigured = (_keyboardBindings.Length != 0 || HasKeyboardMousePrefixBindings)
             && !_prefix.Disabled && !_prefixHookFailed;
-        if (prefixConfigured && !EnsureGestureKeyboardHook()) { _prefixHookFailed = true; prefixConfigured = false; }
+        bool mousePrefixConfigured = HasMouseButtonPrefixBindings && !_prefix.Disabled;
+        if (keyboardPrefixConfigured && !EnsureGestureKeyboardHook()) { _prefixHookFailed = true; keyboardPrefixConfigured = false; }
         long startupRequest = _peerStartup?.ReadyRequest(Environment.TickCount64) ?? 0;
         if (startupRequest != 0)
         {
-            string? blocker = KeyboardRefreshBlocker();
+            bool wantKeyboardRefresh = _keyboardBindings.Length != 0 || HasKeyboardMousePrefixBindings;
+            bool wantMouseRefresh = HasMouseButtonPrefixBindings;
+            string? blocker = wantKeyboardRefresh ? KeyboardRefreshBlocker() : null;
+            if (blocker == null && wantMouseRefresh) blocker = MouseRefreshBlocker();
             if (blocker == null)
             {
                 // 一次新实例只尝试一次；失败保留旧监听，不在计时器上反复重挂。
-                RefreshKeyboardHook();
+                if (wantKeyboardRefresh) RefreshKeyboardHook();
+                if (wantMouseRefresh) RefreshMouseHook();
                 _peerStartup!.Complete(startupRequest);
             }
             else if (startupRequest != _lastRefreshWaitRequest || blocker != _lastRefreshWaitReason
                 && Stopwatch.GetElapsedTime(_lastRefreshWaitAt).TotalSeconds >= 2)
             {
                 // 只记录等待类别，不记录按键；相同原因不重复刷日志。
-                AppLogger.Info("检测到 Quicker 新实例，等待刷新键盘监听：" + blocker);
+                AppLogger.Info("检测到 Quicker 新实例，等待刷新监听：" + blocker);
                 _lastRefreshWaitRequest = startupRequest; _lastRefreshWaitReason = blocker;
                 _lastRefreshWaitAt = Stopwatch.GetTimestamp();
             }
         }
-        bool needsTimer = prefixConfigured || _prefix.NeedsHook || sharedTail;
+        bool needsTimer = keyboardPrefixConfigured || mousePrefixConfigured || _prefix.NeedsHook || sharedTail || mouseTail;
         if (needsTimer && !_prefixTimer)
         {
             _prefixTimer = MousePrefixNative.SetTimer(_pump.Handle, 82, 100, 0) != 0;
-            if (!_prefixTimer) { _prefix.Fail("引导键收尾计时器创建失败，暂停新入口"); prefixConfigured = false; }
+            if (!_prefixTimer) { _prefix.Fail("引导键收尾计时器创建失败，暂停新入口"); keyboardPrefixConfigured = false; mousePrefixConfigured = false; }
         }
         if (!needsTimer && _prefixTimer) { MousePrefixNative.KillTimer(_pump.Handle, 82); _prefixTimer = false; }
-        if (!sharedTail && !prefixConfigured && !_prefix.NeedsHook && _keyboardOwnedKeys.Count == 0 && _restoredKeyboardOwnedKeys.Count == 0
+        bool prefixNeedsKeyboardHook = _prefix.NeedsHook && _prefix.Key.IsKeyboardKey;
+        if (!sharedTail && !keyboardPrefixConfigured && !prefixNeedsKeyboardHook && _keyboardOwnedKeys.Count == 0 && _restoredKeyboardOwnedKeys.Count == 0
             && _ownedAction == null && _menuMask == 0 && !_escapeOwned && _keyboardHook != IntPtr.Zero)
         {
             NativeMethods.UnhookWindowsHookEx(_keyboardHook);
@@ -308,7 +407,7 @@ internal sealed class GlobalMouseActionService : IDisposable
     {
         if (_recordingPaused) return "正在录制快捷键";
         if (_prefixHookFailed || _prefix.Disabled) return "当前输入恢复已暂停";
-        if (_keyboardHook == IntPtr.Zero || _keyboardBindings.Length == 0) return "附加键盘监听尚未启用";
+        if (_keyboardHook == IntPtr.Zero || (_keyboardBindings.Length == 0 && !HasKeyboardMousePrefixBindings)) return "附加键盘监听尚未启用";
         // 保留整份输入状态的替换不能等待可能已被第三方吞掉的松开；只避开正在交付的回调。
         if (_keyboardCallbackDepth != 0) return "正在交付键盘事件";
         nint foreground = NativeMethods.GetForegroundWindow();
@@ -358,10 +457,69 @@ internal sealed class GlobalMouseActionService : IDisposable
         finally { _activeKeyboardEvents.RemoveAt(_activeKeyboardEvents.Count - 1); }
     };
 
+    private string? MouseRefreshBlocker()
+    {
+        if (_recordingPaused) return "正在录制快捷键";
+        if (_prefix.Disabled) return "当前输入恢复已暂停";
+        if (_mouseHook == IntPtr.Zero || !HasMouseButtonPrefixBindings) return "鼠标引导监听尚未启用";
+        if (_mouseCallbackDepth != 0) return "正在交付鼠标事件";
+        nint foreground = NativeMethods.GetForegroundWindow();
+        NativeMethods.GetWindowThreadProcessId(foreground, out uint foregroundProcess);
+        if (_testInputTag == 0 && IsBlockedOwnWindowForProcess(foreground, foregroundProcess)) return "软件内部交互窗口";
+        return null;
+    }
+
+    private bool RefreshMouseHook()
+    {
+        bool activeInput = _prefix.NeedsHook && _prefix.Key.IsMouseButton || _ownedAction != null || _gesture != null
+            || _mouseSharedReleases.Count != 0 || _mouseRestoredReleases.Count != 0;
+        int generation = unchecked(_mouseHookGeneration + 1);
+        var replacementProc = CreateMouseProc(generation);
+        var replacement = NativeMethods.SetWindowsHookEx(NativeMethods.WH_MOUSE_LL, replacementProc,
+            NativeMethods.GetModuleHandle(null), 0);
+        if (replacement == IntPtr.Zero)
+        {
+            AppLogger.Warn("第三方新实例启动后刷新鼠标监听失败，保留原监听，错误码：" + Marshal.GetLastWin32Error());
+            return false;
+        }
+        var previous = _mouseHook;
+        var previousProc = _mouseProc;
+        _mouseHookGeneration = generation;
+        _mouseProc = replacementProc;
+        _mouseHook = replacement;
+        _mouseProcKeepAlive.Add(previousProc);
+        if (previous != IntPtr.Zero && !NativeMethods.UnhookWindowsHookEx(previous))
+            _retiredMouseHooks.Add((previous, previousProc));
+        GC.KeepAlive(previousProc);
+        AppLogger.Info("检测到 Quicker 新实例：已刷新一次鼠标监听" + (activeInput ? "（保留在途输入）" : ""));
+        return true;
+    }
+
+    private NativeMethods.LowLevelMouseProc CreateMouseProc(int generation) => (code, message, pointer) =>
+    {
+        if (code < 0 || _disposed) return NextMouseHook(code, message, pointer);
+        if ((int)message != 0x0200)
+        {
+            var data = Marshal.PtrToStructure<NativeMethods.MSLLHOOKSTRUCT>(pointer);
+            var current = new MouseHookEvent(message, data.pt.X, data.pt.Y, data.mouseData, data.flags, data.time, data.dwExtraInfo);
+            if (generation != _mouseHookGeneration && _activeMouseEvents.Contains(current))
+                return NextMouseHook(code, message, pointer);
+            _activeMouseEvents.Add(current);
+            try { return MouseCallback(code, message, pointer); }
+            finally { _activeMouseEvents.RemoveAt(_activeMouseEvents.Count - 1); }
+        }
+        return MouseCallback(code, message, pointer);
+    };
+
+    private IntPtr NextMouseHook(int code, IntPtr message, IntPtr data) =>
+        _testMouseChain?.Invoke(code, message, data) ?? NativeMethods.CallNextHookEx(_mouseHook, code, message, data);
+
     private void Unhook()
     {
         if (_mouseHook != IntPtr.Zero) NativeMethods.UnhookWindowsHookEx(_mouseHook);
         if (_keyboardHook != IntPtr.Zero) NativeMethods.UnhookWindowsHookEx(_keyboardHook);
+        for (int i = _retiredMouseHooks.Count - 1; i >= 0; i--)
+            if (NativeMethods.UnhookWindowsHookEx(_retiredMouseHooks[i].Hook)) _retiredMouseHooks.RemoveAt(i);
         for (int i = _retiredKeyboardHooks.Count - 1; i >= 0; i--)
             if (NativeMethods.UnhookWindowsHookEx(_retiredKeyboardHooks[i].Hook)) _retiredKeyboardHooks.RemoveAt(i);
         _mouseHook = _keyboardHook = IntPtr.Zero;
@@ -372,29 +530,93 @@ internal sealed class GlobalMouseActionService : IDisposable
 
     private IntPtr MouseCallback(int code, IntPtr wParam, IntPtr lParam)
     {
-        if (code < 0) return NativeMethods.CallNextHookEx(_mouseHook, code, wParam, lParam);
+        _mouseCallbackDepth++;
+        try { return ProcessMouseCallback(code, wParam, lParam); }
+        finally { _mouseCallbackDepth--; }
+    }
+
+    private IntPtr ProcessMouseCallback(int code, IntPtr wParam, IntPtr lParam)
+    {
+        if (code < 0) return NextMouseHook(code, wParam, lParam);
         int message = (int)wParam;
-        // 未认领手势时的高频移动只透传，不读取结构、按键状态或绑定目录。
-        if (message == 0x0200 && _gesture == null)
-            return NativeMethods.CallNextHookEx(_mouseHook, code, wParam, lParam);
+        // 未认领手势且未跟踪鼠标引导键／共享按下拖动时的高频移动只透传，不读取结构、按键状态或绑定目录。
+        bool trackingMousePrefixDrag = _prefix.HasPending && _prefix.Key.IsMouseButton;
+        bool trackingSharedMouseMove = _sharedMouseStart.Count != 0 && _sharedMouseMoved.Count < _sharedMouseStart.Count;
+        if (message == 0x0200 && _gesture == null && !trackingMousePrefixDrag && !trackingSharedMouseMove)
+            return NextMouseHook(code, wParam, lParam);
         try
         {
             var data = Marshal.PtrToStructure<NativeMethods.MSLLHOOKSTRUCT>(lParam);
-            if (_testInputTag != 0 && (nuint)data.dwExtraInfo != _testInputTag && (nuint)data.dwExtraInfo != _prefix.ReplayTag)
-                return NativeMethods.CallNextHookEx(_mouseHook, code, wParam, lParam);
+            if (_testInputTag != 0 && (nuint)data.dwExtraInfo != _testInputTag && (nuint)data.dwExtraInfo != _prefix.ReplayTag
+                && (nuint)data.dwExtraInfo != QuickerRestoreTag)
+                return NextMouseHook(code, wParam, lParam);
             if ((nuint)data.dwExtraInfo == _prefix.ReplayTag)
             {
-                bool release = message is 0x202 or 0x205 or 0x208 or 0x20C;
-                if (!_prefix.ObserveReplay(release)) return new IntPtr(1);
-                return NativeMethods.CallNextHookEx(_mouseHook, code, wParam, lParam);
+                if (message != 0x0200)
+                {
+                    bool release = message is 0x202 or 0x205 or 0x208 or 0x20C;
+                    if (!_prefix.ObserveReplay(release)) return new IntPtr(1);
+                }
+                return NextMouseHook(code, wParam, lParam);
             }
-            if ((data.flags & NativeMethods.LLMHF_INJECTED) != 0 && (_testInputTag == 0 || (nuint)data.dwExtraInfo != _testInputTag))
-                return NativeMethods.CallNextHookEx(_mouseHook, code, wParam, lParam);
+            bool restored = message != 0x0200 && (nuint)data.dwExtraInfo == QuickerRestoreTag
+                && (HasMouseButtonPrefixBindings || HasMouseSharedTail || _mousePrefixFromPeerRestore || _mousePeerClaimedPrefix);
+            if (message != 0x0200) _sharedKeyboard.Drain(data.time);
+            bool injected = (data.flags & NativeMethods.LLMHF_INJECTED) != 0;
+            if (injected && !restored && (_testInputTag == 0 || (nuint)data.dwExtraInfo != _testInputTag))
+                return NextMouseHook(code, wParam, lParam);
             var point = new Point(data.pt.X, data.pt.Y);
-            if (message == 0x0200 && _gesture != null)
-                _gesture.Update(point, false);
+            if (message == 0x0200)
+            {
+                if (_gesture != null)
+                    _gesture.Update(point, false);
+                else if (trackingMousePrefixDrag
+                    && (Math.Abs(point.X - _mousePrefixStart.X) >= MousePrefixDragThresholdPx
+                        || Math.Abs(point.Y - _mousePrefixStart.Y) >= MousePrefixDragThresholdPx))
+                {
+                    if (_mousePeerClaimedPrefix)
+                    {
+                        _prefix.Consume();
+                        _mouseYieldedToPeer = true;
+                    }
+                    else
+                    {
+                        _prefix.ReplayOnDrag();
+                    }
+                    SyncHooks();
+                }
+                if (trackingSharedMouseMove)
+                {
+                    foreach (var pair in _sharedMouseStart)
+                    {
+                        if (!_sharedMouseMoved.Contains(pair.Key)
+                            && (Math.Abs(point.X - pair.Value.X) >= MousePrefixDragThresholdPx
+                                || Math.Abs(point.Y - pair.Value.Y) >= MousePrefixDragThresholdPx))
+                            _sharedMouseMoved.Add(pair.Key);
+                    }
+                }
+                return NextMouseHook(code, wParam, lParam);
+            }
 
             var (button, down) = DecodeButton(message, data.mouseData);
+            if (restored && button != ActionMouseButton.None)
+            {
+                if (SuppressPeerMouseRestore(button, !down)) return new IntPtr(1);
+                if (!down) return NextMouseHook(code, wParam, lParam);
+                if (_mouseYieldedToPeer) return NextMouseHook(code, wParam, lParam);
+                var restoreKey = ActionMouseKey.FromMouseButton(button);
+                if (!_prefix.Disabled && !_prefix.NeedsHook && _ownedAction == null
+                    && _sharedKeyboard.MouseHeld.Contains(button)
+                    && !_sharedMouseMoved.Contains(button)
+                    && (_testMouseChain != null || (NativeMethods.GetAsyncKeyState((int)restoreKey.VirtualKey) & 0x8000) != 0)
+                    && MousePrefixNative.Mouse(message, data) is var restoreInput && restoreInput.U.mi.dwFlags != 0
+                    && TryBeginMousePrefix(button, restoreKey, point, restoreInput, fromPeerRestore: true, code, wParam, lParam))
+                { SyncHooks(); return new IntPtr(1); }
+                return NextMouseHook(code, wParam, lParam);
+            }
+
+            bool sharedRelease = !down && button != ActionMouseButton.None
+                && (_mouseSharedReleases.Remove(button) || _rawReleasedSharedMouseButtons.Remove(button));
             if (_ownedAction != null)
             {
                 if (button == _ownedAction.MouseButton)
@@ -413,6 +635,7 @@ internal sealed class GlobalMouseActionService : IDisposable
                             && !IsBlockedOwnWindow(NativeMethods.WindowFromPoint(
                                 new NativeMethods.POINT_INT { X = data.pt.X, Y = data.pt.Y })))
                             _dispatch(action, null);
+                        if (sharedRelease) NextMouseHook(code, wParam, lParam);
                         SyncHooks();
                     }
                     return new IntPtr(1);
@@ -423,35 +646,118 @@ internal sealed class GlobalMouseActionService : IDisposable
                 uint modifiers = ReadModifiers();
                 foreach (var action in _bindings)
                 {
+                    if (action.MousePrefixKey.IsMouseButton && _mouseYieldedToPeer) continue;
                     uint effective = modifiers & ~action.MousePrefixKey.ModifierMask;
                     if (action.MouseButton != button || ActionMouseBinding.EffectiveModifiers(action) != effective || !CanStart(action)) continue;
-                    if (action.MousePrefixKey.IsValid ? !_prefix.CanClaim(action.MousePrefixKey) : _prefix.HasPending || _prefix.IsDraining || _prefix.IsConsumed) continue;
-                    if ((_prefix.HeldModifiers & ActionKeyboardBinding.ExtendedMask
+                    bool fromSharedRaw = false;
+                    uint matchedVk = 0;
+                    if (action.MousePrefixKey.IsMouseButton)
+                    {
+                        if (!_prefix.CanClaim(action.MousePrefixKey)) continue;
+                    }
+                    else if (action.MousePrefixKey.IsKeyboardKey)
+                    {
+                        if (!TryClaimMousePrefix(action.MousePrefixKey, out fromSharedRaw, out matchedVk)) continue;
+                    }
+                    else if (_prefix.HasPending || _prefix.IsDraining || _prefix.IsConsumed) continue;
+                    uint heldExtended = _prefix.HeldModifiers | (_sharedKeyboard.Modifiers & ActionKeyboardBinding.ExtendedMask);
+                    if ((heldExtended & ActionKeyboardBinding.ExtendedMask
                         & ~ActionKeyboardBinding.ModifierOf(action.MousePrefixKey.VirtualKey)) != 0) continue;
                     IntPtr foreground = NativeMethods.GetForegroundWindow();
                     if (IsBlockedOwnWindow(foreground)) break;
                     IntPtr hitWindow = NativeMethods.WindowFromPoint(new NativeMethods.POINT_INT { X = data.pt.X, Y = data.pt.Y });
                     if (IsBlockedOwnWindow(hitWindow)) break;
-                    // 已有另一个鼠标键按下时属于原窗口的操作，不在拖动中途抢走新按键。
-                    if (HasOtherButtonDown(button) || !EnsureGestureKeyboardHook()) break;
+                    // 已有另一个鼠标键按下时属于原窗口的操作，不在拖动中途抢走新按键（排除当前绑定自身的鼠标引导键）。
+                    if (HasOtherButtonDown(button, action.MousePrefixKey.MouseButton) || !EnsureGestureKeyboardHook()) break;
                     _ownedAction = action;
-                    if (action.MousePrefixKey.IsValid) _prefix.Consume();
+                    if (action.MousePrefixKey.IsMouseButton)
+                    {
+                        _prefix.Consume();
+                    }
+                    else if (action.MousePrefixKey.IsKeyboardKey)
+                    {
+                        if (fromSharedRaw)
+                            RememberSharedKeyConsumption(matchedVk);
+                        else
+                        {
+                            _prefix.Consume();
+                            if (_peerClaimedPrefix && !_prefixFromPeerRestore)
+                                RememberSharedKeyConsumption(matchedVk);
+                        }
+                    }
                     _gesture = new MouseActionGesture(point);
                     _menuMask |= modifiers & 9;
                     if ((modifiers & 9) != 0) MaskSystemMenu();
+                    if (action.MousePrefixKey.IsMouseButton && _mousePeerClaimedPrefix)
+                    {
+                        RememberSharedMouseConsumption(action.MousePrefixKey.MouseButton);
+                        NextMouseHook(code, wParam, lParam);
+                        _mouseSharedReleases.Add(button);
+                    }
                     if (action.MouseTrigger == ActionMouseTrigger.Drag) _dispatch(action, _gesture);
                     return new IntPtr(1);
                 }
+                if (!_prefix.NeedsHook && !_mouseYieldedToPeer
+                    && TrySharedMouseCombination(button, point, modifiers))
+                    return new IntPtr(1);
             }
-            if (message is not 0x200 && MousePrefixNative.Mouse(message, data) is var delayed && delayed.U.mi.dwFlags != 0
-                && _prefix.Mouse(delayed)) return new IntPtr(1);
+            if (button != ActionMouseButton.None && MousePrefixNative.Mouse(message, data) is var buttonInput && buttonInput.U.mi.dwFlags != 0)
+            {
+                var prefixKey = ActionMouseKey.FromMouseButton(button);
+                if (_mousePeerClaimedPrefix && _prefix.Key.IsMouseButton)
+                {
+                    if (prefixKey.Matches(_prefix.Key) && !down)
+                    {
+                        bool wasConsumed = _prefix.IsConsumed && !_mouseYieldedToPeer;
+                        if (_prefix.HasPending) _prefix.Consume();
+                        _prefix.MouseButton(prefixKey, true, buttonInput);
+                        if (wasConsumed) RememberSharedMouseConsumption(button);
+                        _mousePeerClaimedPrefix = false;
+                        _mouseYieldedToPeer = false;
+                        _mousePrefixFromPeerRestore = false;
+                        if (sharedRelease) NextMouseHook(code, wParam, lParam);
+                        SyncHooks();
+                        return new IntPtr(1);
+                    }
+                    if (down && _prefix.HasPending && !prefixKey.Matches(_prefix.Key))
+                    {
+                        nint peerResult = NextMouseHook(code, wParam, lParam);
+                        _prefix.Consume();
+                        _mouseYieldedToPeer = true;
+                        SyncHooks();
+                        return peerResult;
+                    }
+                }
+                if (_prefix.MouseButton(prefixKey, !down, buttonInput))
+                {
+                    if (sharedRelease) NextMouseHook(code, wParam, lParam);
+                    SyncHooks();
+                    return new IntPtr(1);
+                }
+                if (!down && button == _sharedMouseConsumedButton && _mouseRestoredReleases.Remove(button))
+                    return new IntPtr(1);
+                if (down && !_prefix.Disabled && !_prefix.NeedsHook && _ownedAction == null
+                    && TryBeginMousePrefix(button, prefixKey, point, buttonInput, fromPeerRestore: false, code, wParam, lParam))
+                { SyncHooks(); return new IntPtr(1); }
+            }
+            else if (message is 0x20A or 0x20E && _prefix.HasPending && _prefix.Key.IsMouseButton && _mousePeerClaimedPrefix)
+            {
+                nint peerResult = NextMouseHook(code, wParam, lParam);
+                _prefix.Consume();
+                _mouseYieldedToPeer = true;
+                SyncHooks();
+                return peerResult;
+            }
+            else if (message is not 0x200 && MousePrefixNative.Mouse(message, data) is var delayed && delayed.U.mi.dwFlags != 0
+                && _prefix.Mouse(delayed))
+            { SyncHooks(); return new IntPtr(1); }
         }
         catch (Exception ex)
         {
             _gesture?.Cancel();
             AppLogger.Warn("全局鼠标处理失败：" + ex.Message);
         }
-        return NativeMethods.CallNextHookEx(_mouseHook, code, wParam, lParam);
+        return NextMouseHook(code, wParam, lParam);
     }
 
     private bool IsBlockedOwnWindow(IntPtr window)
@@ -495,7 +801,7 @@ internal sealed class GlobalMouseActionService : IDisposable
                 if (!_prefix.ObserveReplay(((int)wParam) is 0x101 or 0x105)) return new IntPtr(1);
                 return NextKeyboardHook(code, wParam, lParam);
             }
-            bool restored = (_keyboardBindings.Length != 0 || HasSharedTail || _peerRestoredKeys.Count != 0
+            bool restored = (_keyboardBindings.Length != 0 || HasKeyboardMousePrefixBindings || HasSharedTail || _peerRestoredKeys.Count != 0
                 || _restoredKeyboardOwnedKeys.Count != 0) && (nuint)data.dwExtraInfo == QuickerRestoreTag;
             // 当前真实松开在补读 Raw Input 前标记，避免把同一事件误判成钩子漏收。
             if (!restored && ((data.flags & 0x10) == 0 || _testInputTag != 0 && (nuint)data.dwExtraInfo == _testInputTag)
@@ -506,7 +812,7 @@ internal sealed class GlobalMouseActionService : IDisposable
             if (restored && SuppressPeerRestore(data.vkCode, ((int)wParam) is 0x101 or 0x105)) return new IntPtr(1);
             if (restored && ((int)wParam) is 0x101 or 0x105
                 && (_keyboardOwnedKeys.Contains(data.vkCode) || !_prefixFromPeerRestore && _physicalKeys.Contains(data.vkCode)
-                    && (ActionKeyboardBinding.ModifierOf(data.vkCode) & _prefix.HeldModifiers & ActionKeyboardBinding.ExtendedMask) != 0))
+                    && _prefix.IsKeyHeld(data.vkCode)))
             {
                 // 上一恢复周期的迟到松开不能结束当前物理按下。
                 _peerRestoredKeys.Remove(data.vkCode); _restoredKeyboardOwnedKeys.Remove(data.vkCode);
@@ -531,7 +837,7 @@ internal sealed class GlobalMouseActionService : IDisposable
                 if (down && !restored) _sharedKeyboard.SeenByHook.Add(data.vkCode);
                 bool sharedRelease = up && (_sharedReleases.Remove(data.vkCode)
                     || !restored && _rawReleasedSharedKeys.Remove(data.vkCode));
-                if (sharedRelease && (ActionKeyboardBinding.ModifierOf(data.vkCode) & _sharedConsumedModifiers) != 0)
+                if (sharedRelease && IsSharedConsumedKey(data.vkCode))
                     _sharedConsumedAt = Stopwatch.GetTimestamp();
                 nint sharedReleaseResult = sharedRelease ? NextKeyboardHook(code, wParam, lParam) : 0;
                 if (sharedRelease && _sharedReleases.Count == 0) _yieldedToPeer = false;
@@ -551,29 +857,39 @@ internal sealed class GlobalMouseActionService : IDisposable
                 if (!restored && fresh && TrySharedKeyboardCombination(key.VirtualKey)) return new IntPtr(1);
                 // Ctrl／Shift／Alt 也可能是对方组合的主键；本方未匹配时须交付当次真实按下，不能改走延迟补发。
                 if (fresh && down && TryYieldPrefix(code, wParam, lParam, out nint yielded)) return yielded;
+                bool wasPending = _prefix.HasPending;
+                uint pendingPrefixVk = _prefix.Key.VirtualKey;
                 if (_prefix.Keyboard(key, up, MousePrefixNative.Keyboard(data, up)))
                 {
+                    if (wasPending && _prefix.IsDraining && _peerClaimedPrefix && pendingPrefixVk != 0)
+                        RememberSharedKeyConsumption(pendingPrefixVk);
                     if (up) _menuMask &= ~(ActionKeyboardBinding.ModifierOf(key.VirtualKey) & 9);
                     SyncHooks(); return new IntPtr(1);
                 }
                 if (fresh && !_prefix.Disabled && !_prefix.NeedsHook && _ownedAction == null)
                 {
                     if (TryBeginKeyboardPrefix(key, data)) return ObservePrefixChain(code, wParam, lParam, key.VirtualKey);
-                    uint modifiers = ReadModifiers() & ~key.ModifierMask;
-                    foreach (var binding in _bindings)
+                    if (!restored)
                     {
-                        if (!binding.MousePrefixKey.IsValid || !binding.MousePrefixKey.Matches(key)
-                            || ActionMouseBinding.EffectiveModifiers(binding) != modifiers || !CanStart(binding)) continue;
-                        // 连续打字中另一个普通键未松开时不接管；系统快捷键的后键也不会变成鼠标引导。
-                        bool otherHeld = false;
-                        foreach (uint held in _physicalKeys)
-                            if (held != data.vkCode && new ActionMouseKey(held, 0, false).ModifierMask == 0) { otherHeld = true; break; }
-                        if (otherHeld || HasOtherButtonDown(ActionMouseButton.None)) break;
-                        var context = MousePrefixNative.ReadContext();
-                        if (IsBlockedOwnWindow(context.Foreground) || !MousePrefixNative.CanReplay(context)) break;
-                        _prefixContext = context;
-                        if (_prefix.Begin(key, MousePrefixNative.Keyboard(data, false)))
-                        { _prefixFromPeerRestore = false; return new IntPtr(1); }
+                        uint modifiers = ReadModifiers() & ~key.ModifierMask;
+                        foreach (var binding in _bindings)
+                        {
+                            if (!binding.MousePrefixKey.IsKeyboardKey || !binding.MousePrefixKey.Matches(key)
+                                || ActionMouseBinding.EffectiveModifiers(binding) != modifiers || !CanStart(binding)) continue;
+                            // 连续打字中另一个普通键未松开时不接管；系统快捷键的后键也不会变成鼠标引导。
+                            bool otherHeld = false;
+                            foreach (uint held in _physicalKeys)
+                                if (held != data.vkCode && new ActionMouseKey(held, 0, false).ModifierMask == 0) { otherHeld = true; break; }
+                            if (otherHeld || HasOtherButtonDown(ActionMouseButton.None)) break;
+                            var context = ReadInputContext();
+                            if (IsBlockedOwnWindow(context.Foreground) || !CanReplayContext(context)) break;
+                            _prefixContext = context;
+                            _peerClaimedPrefix = false;
+                            _prefixFromPeerRestore = false;
+                            _sharedConsumedKeys.Remove(key.VirtualKey);
+                            if (_prefix.Begin(key, MousePrefixNative.Keyboard(data, false)))
+                                return ObservePrefixChain(code, wParam, lParam, key.VirtualKey);
+                        }
                     }
                 }
                 if (data.vkCode == 0x1B && (_gesture != null || _escapeOwned))
@@ -596,6 +912,9 @@ internal sealed class GlobalMouseActionService : IDisposable
         catch (Exception ex) { _gesture?.Cancel(); _prefix.Fail("引导键处理异常：" + ex.Message); }
         return NextKeyboardHook(code, wParam, lParam);
     }
+
+    private MousePrefixNative.Context ReadInputContext() => _testReadContext?.Invoke() ?? MousePrefixNative.ReadContext();
+    private bool CanReplayContext(MousePrefixNative.Context context) => _testCanReplay?.Invoke(context) ?? MousePrefixNative.CanReplay(context);
 
     // 产品始终调用原生后续钩子；后台夹具仅替换该出口，不安装钩子或生成系统按键。
     private IntPtr NextKeyboardHook(int code, IntPtr message, IntPtr data) =>
@@ -641,8 +960,8 @@ internal sealed class GlobalMouseActionService : IDisposable
         uint modifiers = KeyboardModifiers((nuint)data.dwExtraInfo == QuickerRestoreTag);
         if (!Array.Exists(_keyboardBindings, action => (action.HotKeyModifiers & bit) != 0
             && (modifiers & ~action.HotKeyModifiers) == 0 && CanStartKeyboard(action))) return false;
-        var context = MousePrefixNative.ReadContext();
-        if (IsBlockedKeyboardWindow(context.Foreground) || !MousePrefixNative.CanReplay(context)) return false;
+        var context = ReadInputContext();
+        if (IsBlockedKeyboardWindow(context.Foreground) || !CanReplayContext(context)) return false;
         _prefixContext = context;
         _peerClaimedPrefix = false;
         _prefixFromPeerRestore = (nuint)data.dwExtraInfo == QuickerRestoreTag;
@@ -655,7 +974,7 @@ internal sealed class GlobalMouseActionService : IDisposable
         if (_ownedAction != null || !_prefix.CanClaimKeyboard
             || (_prefix.HeldModifiers & ActionKeyboardBinding.ExtendedMask) == 0
             || IsBlockedKeyboardWindow(_prefixContext.Foreground)
-            || MousePrefixNative.ReadContext() != _prefixContext) return false;
+            || ReadInputContext() != _prefixContext) return false;
         bool restored = (nuint)data.dwExtraInfo == QuickerRestoreTag;
         uint modifiers = KeyboardModifiers(restored);
         uint bit = ActionKeyboardBinding.ModifierOf(key.VirtualKey);
@@ -692,12 +1011,15 @@ internal sealed class GlobalMouseActionService : IDisposable
     private bool TryYieldPrefix(int code, nint message, nint current, out nint result)
     {
         result = 0;
+        bool isExtended = (_prefix.HeldModifiers & ActionKeyboardBinding.ExtendedMask) != 0;
         if (!_prefix.HasPending || _prefix.IsDraining || _sharedReleases.Count == 0
-            || (_prefix.HeldModifiers & ActionKeyboardBinding.ExtendedMask) == 0
-            || MousePrefixNative.ReadContext() != _prefixContext) return false;
+            || (!isExtended && !_peerClaimedPrefix)
+            || ReadInputContext() != _prefixContext) return false;
         result = NextKeyboardHook(code, message, current);
         if (result == 0) return false;
+        uint prefixVk = _prefix.Key.VirtualKey;
         _prefix.Consume();
+        _sharedConsumedKeys.Remove(prefixVk);
         _yieldedToPeer = true;
         return true;
     }
@@ -728,20 +1050,45 @@ internal sealed class GlobalMouseActionService : IDisposable
         return false;
     }
 
-    private void ObserveSharedKey(uint key, bool up)
+    private bool TryClaimMousePrefix(ActionMouseKey prefix, out bool fromSharedRaw, out uint matchedVk)
     {
+        if (_prefix.CanClaim(prefix))
+        {
+            fromSharedRaw = false;
+            matchedVk = _prefix.Key.VirtualKey;
+            return true;
+        }
+        if (!_prefix.NeedsHook
+            && _sharedKeyboard.TryMatchHeldKey(prefix, out matchedVk)
+            && !_physicalKeys.Contains(matchedVk)
+            && !_sharedKeyboard.HasOtherNormalHeldKey(matchedVk))
+        {
+            fromSharedRaw = true;
+            return true;
+        }
+        fromSharedRaw = false;
+        matchedVk = 0;
+        return false;
+    }
+
+    private void ObserveSharedKey(ActionMouseKey mouseKey, bool up)
+    {
+        uint key = mouseKey.VirtualKey;
         if (!up)
         {
             if ((ActionKeyboardBinding.ModifierOf(key) & ActionKeyboardBinding.ExtendedMask) != 0
                 && (_sharedKeyboard.Modifiers & ActionKeyboardBinding.ExtendedMask) == 0
                 && !_physicalKeys.Contains(key))
                 _sharedConsumedModifiers = 0;
+            if (_sharedConsumedKeys.Contains(key) && !_physicalKeys.Contains(key))
+                _sharedConsumedKeys.Remove(key);
+            _sharedKeyboard.HeldKeys[key] = mouseKey;
             if (!_sharedKeyboard.Held.Add(key)) return;
             uint modifiers = _sharedKeyboard.Modifiers;
             foreach (var action in _keyboardBindings)
                 if (action.HotKeyVirtualKey == key && action.HotKeyModifiers == modifiers && CanStartKeyboard(action))
                 {
-                    var context = MousePrefixNative.ReadContext();
+                    var context = ReadInputContext();
                     if (context != default && !IsBlockedKeyboardWindow(context.Foreground))
                         _sharedKeyboard.Pending[key] = (action, context);
                     break;
@@ -749,6 +1096,7 @@ internal sealed class GlobalMouseActionService : IDisposable
             return;
         }
         _sharedKeyboard.Held.Remove(key);
+        _sharedKeyboard.HeldKeys.Remove(key);
         if (_physicalKeys.Remove(key))
         {
             // 对方先吞了松开时，Raw Input 仍须清掉本方物理状态、主键认领和辅助键周期。
@@ -763,7 +1111,7 @@ internal sealed class GlobalMouseActionService : IDisposable
             if (owned || prefixOwned) _rawReleasedOwnedKeys.Add(key);
             _menuMask &= ~(ActionKeyboardBinding.ModifierOf(key) & 9);
         }
-        if ((ActionKeyboardBinding.ModifierOf(key) & _sharedConsumedModifiers & ActionKeyboardBinding.ExtendedMask) != 0)
+        if (IsSharedConsumedKey(key))
             _sharedConsumedAt = Stopwatch.GetTimestamp();
         bool handled = _sharedKeyboard.Handled.Remove(key);
         bool seen = _sharedKeyboard.SeenByHook.Remove(key);
@@ -771,7 +1119,7 @@ internal sealed class GlobalMouseActionService : IDisposable
             || !Array.Exists(_keyboardBindings, action => action.Id == pending.Action.Id
                 && action.HotKeyModifiers == pending.Action.HotKeyModifiers && action.HotKeyVirtualKey == key)
             || !CanStartKeyboard(pending.Action) || pending.Context == default || IsBlockedKeyboardWindow(pending.Context.Foreground)
-            || pending.Context != MousePrefixNative.ReadContext()) return;
+            || pending.Context != ReadInputContext()) return;
         // 外部钩子连主键也认领时，从物理按下／松开恢复一次动作，不通过模拟按键触发自身。
         RememberSharedConsumption(pending.Action.HotKeyModifiers);
         _dispatchKeyboard(pending.Action);
@@ -783,11 +1131,32 @@ internal sealed class GlobalMouseActionService : IDisposable
         _sharedConsumedAt = Stopwatch.GetTimestamp();
     }
 
+    private void RememberSharedKeyConsumption(uint virtualKey)
+    {
+        if (virtualKey == 0) return;
+        _sharedConsumedKeys.Add(virtualKey);
+        uint modBit = ActionKeyboardBinding.ModifierOf(virtualKey) & ActionKeyboardBinding.ExtendedMask;
+        if (modBit != 0) _sharedConsumedModifiers |= modBit;
+        _sharedConsumedAt = Stopwatch.GetTimestamp();
+    }
+
+    private bool IsSharedConsumedKey(uint virtualKey)
+        => _sharedConsumedKeys.Contains(virtualKey)
+        || (ActionKeyboardBinding.ModifierOf(virtualKey) & _sharedConsumedModifiers & ActionKeyboardBinding.ExtendedMask) != 0;
+
+    private bool HasHeldConsumedKey()
+    {
+        if ((_sharedKeyboard.Modifiers & _sharedConsumedModifiers & ActionKeyboardBinding.ExtendedMask) != 0)
+            return true;
+        foreach (uint vk in _sharedConsumedKeys)
+            if (_physicalKeys.Contains(vk) || _sharedKeyboard.Held.Contains(vk)) return true;
+        return false;
+    }
+
     private bool HasSharedTail => _restoredReleases.Count != 0
         || _abandonedRestoreReleases.Count != 0 && Stopwatch.GetElapsedTime(_abandonedRestoreAt).TotalMilliseconds < 500
-        || _sharedConsumedModifiers != 0
-        && (Stopwatch.GetElapsedTime(_sharedConsumedAt).TotalMilliseconds < 500
-            || (_sharedKeyboard.Modifiers & _sharedConsumedModifiers & ActionKeyboardBinding.ExtendedMask) != 0);
+        || (_sharedConsumedModifiers != 0 || _sharedConsumedKeys.Count != 0)
+        && (Stopwatch.GetElapsedTime(_sharedConsumedAt).TotalMilliseconds < 500 || HasHeldConsumedKey());
 
     private bool SuppressPeerRestore(uint key, bool up)
     {
@@ -795,17 +1164,20 @@ internal sealed class GlobalMouseActionService : IDisposable
         if (!up) _abandonedRestoreReleases.Remove(key);
         if (up && _restoredReleases.Remove(key))
         {
-            if (_restoredReleases.Count == 0 && (PhysicalModifiers() & _sharedConsumedModifiers & ActionKeyboardBinding.ExtendedMask) == 0)
+            if (_restoredReleases.Count == 0 && !HasHeldConsumedKey())
+            {
                 _sharedConsumedModifiers = 0;
+                _sharedConsumedKeys.Clear();
+            }
             return true;
         }
         // 原辅助键仍由本方暂存／补发时，不能再接一份对方的单按恢复。
         if (!up && !_yieldedToPeer && _peerClaimedPrefix && _prefix.NeedsHook
-            && (ActionKeyboardBinding.ModifierOf(key) & _prefix.HeldModifiers & ActionKeyboardBinding.ExtendedMask) != 0)
+            && _prefix.IsKeyHeld(key))
         { _restoredReleases.Add(key); return true; }
         if (up || Stopwatch.GetElapsedTime(_sharedConsumedAt).TotalMilliseconds > 500
-            && (_sharedKeyboard.Modifiers & _sharedConsumedModifiers & ActionKeyboardBinding.ExtendedMask) == 0) return false;
-        if ((ActionKeyboardBinding.ModifierOf(key) & _sharedConsumedModifiers & ActionKeyboardBinding.ExtendedMask) == 0
+            && !HasHeldConsumedKey()) return false;
+        if (!IsSharedConsumedKey(key)
             && !Array.Exists(_keyboardBindings, action => action.HotKeyVirtualKey == key && action.HotKeyModifiers == _sharedConsumedModifiers)) return false;
         _restoredReleases.Add(key);
         return true;
@@ -828,32 +1200,186 @@ internal sealed class GlobalMouseActionService : IDisposable
             | (Down(0x5B) || Down(0x5C) ? 8u : 0);
     }
 
-    private static bool HasOtherButtonDown(ActionMouseButton button)
+    private void ObserveSharedMouseButton(ActionMouseButton button, bool up)
     {
-        bool Down(int key) => (NativeMethods.GetAsyncKeyState(key) & 0x8000) != 0;
-        return (button != ActionMouseButton.Left && Down(0x01))
-            || (button != ActionMouseButton.Right && Down(0x02))
-            || (button != ActionMouseButton.Middle && Down(0x04))
-            || (button != ActionMouseButton.X1 && Down(0x05))
-            || (button != ActionMouseButton.X2 && Down(0x06));
+        if (!up)
+        {
+            if (_sharedMouseConsumedButton == button && !_sharedKeyboard.MouseHeld.Contains(button))
+                _sharedMouseConsumedButton = ActionMouseButton.None;
+            if (!_sharedKeyboard.MouseHeld.Add(button)) return;
+            if (MousePrefixNative.TryGetPhysicalCursorPos(out var pt)) _sharedMouseStart[button] = pt;
+            else _sharedMouseStart.Remove(button);
+            _sharedMouseMoved.Remove(button);
+            _rawReleasedSharedMouseButtons.Remove(button);
+            return;
+        }
+        _sharedKeyboard.MouseHeld.Remove(button);
+        _sharedMouseStart.Remove(button);
+        _sharedMouseMoved.Remove(button);
+        if (_sharedMouseConsumedButton == button)
+            _sharedMouseConsumedAt = Stopwatch.GetTimestamp();
+        if (_mouseSharedReleases.Remove(button))
+        {
+            _rawReleasedSharedMouseButtons.Add(button);
+        }
     }
 
-    private static (ActionMouseButton Button, bool Down) DecodeButton(int message, uint data) => message switch
+    private void RememberSharedMouseConsumption(ActionMouseButton button)
+    {
+        _sharedMouseConsumedButton = button;
+        _sharedMouseConsumedAt = Stopwatch.GetTimestamp();
+    }
+
+    private bool SuppressPeerMouseRestore(ActionMouseButton button, bool up)
+    {
+        if (up && _mouseRestoredReleases.Remove(button))
+        {
+            if (_mouseRestoredReleases.Count == 0 && !_sharedKeyboard.MouseHeld.Contains(_sharedMouseConsumedButton))
+                _sharedMouseConsumedButton = ActionMouseButton.None;
+            return true;
+        }
+        if (!up && !_mouseYieldedToPeer && _mousePeerClaimedPrefix && _prefix.NeedsHook
+            && _prefix.Key.IsMouseButton && _prefix.Key.MouseButton == button)
+        {
+            _mouseRestoredReleases.Add(button);
+            return true;
+        }
+        if (up || button != _sharedMouseConsumedButton) return false;
+        if (Stopwatch.GetElapsedTime(_sharedMouseConsumedAt).TotalMilliseconds > 500
+            && !_sharedKeyboard.MouseHeld.Contains(button))
+            return false;
+        _mouseRestoredReleases.Add(button);
+        return true;
+    }
+
+    private bool TrySharedMouseCombination(ActionMouseButton button, Point point, uint modifiers)
+    {
+        foreach (var action in _bindings)
+        {
+            if (action.MouseButton != button || !action.MousePrefixKey.IsMouseButton
+                || ActionMouseBinding.EffectiveModifiers(action) != modifiers || !CanStart(action)) continue;
+            var prefixButton = action.MousePrefixKey.MouseButton;
+            if (!_sharedKeyboard.MouseHeld.Contains(prefixButton) || _sharedMouseMoved.Contains(prefixButton)) continue;
+            if (_testMouseChain == null && (NativeMethods.GetAsyncKeyState((int)action.MousePrefixKey.VirtualKey) & 0x8000) == 0) continue;
+            if (_sharedMouseStart.TryGetValue(prefixButton, out var startPt)
+                && (Math.Abs(point.X - startPt.X) >= MousePrefixDragThresholdPx
+                    || Math.Abs(point.Y - startPt.Y) >= MousePrefixDragThresholdPx)) continue;
+            IntPtr foreground = NativeMethods.GetForegroundWindow();
+            if (IsBlockedOwnWindow(foreground)) break;
+            IntPtr hitWindow = NativeMethods.WindowFromPoint(new NativeMethods.POINT_INT { X = point.X, Y = point.Y });
+            if (IsBlockedOwnWindow(hitWindow)) break;
+            if (HasOtherButtonDown(button, prefixButton) || !EnsureGestureKeyboardHook()) break;
+            _ownedAction = action;
+            _gesture = new MouseActionGesture(point);
+            RememberSharedMouseConsumption(prefixButton);
+            _menuMask |= modifiers & 9;
+            if ((modifiers & 9) != 0) MaskSystemMenu();
+            if (action.MouseTrigger == ActionMouseTrigger.Drag) _dispatch(action, _gesture);
+            return true;
+        }
+        return false;
+    }
+
+    private bool TryBeginMousePrefix(ActionMouseButton button, ActionMouseKey prefixKey, Point point,
+        NativeMethods.INPUT input, bool fromPeerRestore, int code, IntPtr wParam, IntPtr lParam)
+    {
+        uint modifiers = ReadModifiers();
+        if (!Array.Exists(_bindings, binding => binding.MousePrefixKey.IsMouseButton
+            && binding.MousePrefixKey.MouseButton == button
+            && ActionMouseBinding.EffectiveModifiers(binding) == modifiers
+            && CanStart(binding))) return false;
+        if (HasOtherButtonDown(button)) return false;
+        if (IsBlockedOwnWindow(NativeMethods.GetForegroundWindow())) return false;
+        if (IsBlockedOwnWindow(NativeMethods.WindowFromPoint(new NativeMethods.POINT_INT { X = point.X, Y = point.Y }))) return false;
+        if (_testMouseChain == null)
+        {
+            if (MousePrefixNative.IsInMenuOrMoveSize()) return false;
+            var context = MousePrefixNative.ReadMouseContext(point.X, point.Y);
+            if (context == default || !MousePrefixNative.CanReplayProcess(context.ProcessId)) return false;
+            _mousePrefixContext = context;
+        }
+        else
+        {
+            _mousePrefixContext = new MousePrefixNative.MouseContext(0x10001, 1234);
+        }
+        _mousePrefixStart = point;
+        _mousePrefixLostUpTicks = 0;
+        if (!_prefix.Begin(prefixKey, input)) return false;
+        _prefixFromPeerRestore = false;
+        _mousePrefixFromPeerRestore = fromPeerRestore;
+        _mouseYieldedToPeer = false;
+        if (fromPeerRestore)
+        {
+            _mousePeerClaimedPrefix = false;
+        }
+        else
+        {
+            nint peerNext = NextMouseHook(code, wParam, lParam);
+            _mousePeerClaimedPrefix = peerNext != 0;
+            if (_mousePeerClaimedPrefix) _mouseSharedReleases.Add(button);
+        }
+        return true;
+    }
+
+    private static bool HasOtherButtonDown(ActionMouseButton button, ActionMouseButton allowedPrefix = ActionMouseButton.None)
+    {
+        bool Down(int key) => (NativeMethods.GetAsyncKeyState(key) & 0x8000) != 0;
+        return (button != ActionMouseButton.Left && allowedPrefix != ActionMouseButton.Left && Down(0x01))
+            || (button != ActionMouseButton.Right && allowedPrefix != ActionMouseButton.Right && Down(0x02))
+            || (button != ActionMouseButton.Middle && allowedPrefix != ActionMouseButton.Middle && Down(0x04))
+            || (button != ActionMouseButton.X1 && allowedPrefix != ActionMouseButton.X1 && Down(0x05))
+            || (button != ActionMouseButton.X2 && allowedPrefix != ActionMouseButton.X2 && Down(0x06));
+    }
+
+    internal static (ActionMouseButton Button, bool Down) DecodeButton(int message, uint data) => message switch
     {
         0x0201 => (ActionMouseButton.Left, true), 0x0202 => (ActionMouseButton.Left, false),
         0x0204 => (ActionMouseButton.Right, true), 0x0205 => (ActionMouseButton.Right, false),
         0x0207 => (ActionMouseButton.Middle, true), 0x0208 => (ActionMouseButton.Middle, false),
-        0x020B => ((data >> 16) == 1 ? ActionMouseButton.X1 : ActionMouseButton.X2, true),
-        0x020C => ((data >> 16) == 1 ? ActionMouseButton.X1 : ActionMouseButton.X2, false),
+        0x020B => ((data >> 16) switch { 1 => ActionMouseButton.X1, 2 => ActionMouseButton.X2, _ => ActionMouseButton.None }, true),
+        0x020C => ((data >> 16) switch { 1 => ActionMouseButton.X1, 2 => ActionMouseButton.X2, _ => ActionMouseButton.None }, false),
         _ => (ActionMouseButton.None, false),
     };
+
+    internal IntPtr TestKeyboardHook(int code, IntPtr wParam, IntPtr lParam)
+    {
+        if (_testInputTag == 0) throw new InvalidOperationException("仅限探针测试模式调用");
+        return _pump.InvokeOnPumpThread(() => _keyboardProc(code, wParam, lParam));
+    }
+
+    internal IntPtr TestMouseHook(int code, IntPtr wParam, IntPtr lParam)
+    {
+        if (_testInputTag == 0) throw new InvalidOperationException("仅限探针测试模式调用");
+        return _pump.InvokeOnPumpThread(() => _mouseProc(code, wParam, lParam));
+    }
+
+    internal void TestObserveSharedKey(ActionMouseKey key, bool up)
+    {
+        if (_testInputTag == 0) throw new InvalidOperationException("仅限探针测试模式调用");
+        _pump.InvokeOnPumpThread(() => { ObserveSharedKey(key, up); return true; });
+    }
+
+    internal void TestObserveSharedMouseButton(ActionMouseButton button, bool up)
+    {
+        if (_testInputTag == 0) throw new InvalidOperationException("仅限探针测试模式调用");
+        _pump.InvokeOnPumpThread(() => { ObserveSharedMouseButton(button, up); return true; });
+    }
 
     public void Dispose()
     {
         if (_disposed) return;
         _disposed = true;
         _peerStartup?.Dispose();
-        _pump.InvokeOnPumpThread(() => { _gesture?.Cancel(); _prefix.Replay(); _prefix.Flush(); _sharedKeyboard.Dispose(); Unhook(); return true; });
+        _pump.InvokeOnPumpThread(() =>
+        {
+            _gesture?.Cancel();
+            if (_mousePeerClaimedPrefix && _prefix.HasPending) _prefix.Consume();
+            else _prefix.Replay();
+            _prefix.Flush();
+            _sharedKeyboard.Dispose();
+            Unhook();
+            return true;
+        });
         _pump.Dispose();
     }
 }

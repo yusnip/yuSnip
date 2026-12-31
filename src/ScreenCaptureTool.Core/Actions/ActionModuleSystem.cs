@@ -99,6 +99,8 @@ public sealed class ActionModuleDescriptor
     public required string IconKey { get; init; }
     public string? DefaultResultLabel { get; init; }
     public bool NeedsInput { get; init; }
+    public Func<ActionStepNode, bool>? NeedsInputForStep { get; init; }
+    public bool StepNeedsInput(ActionStepNode step) => NeedsInputForStep?.Invoke(step) ?? NeedsInput;
     public bool ProducesResult { get; init; }
     public ActionModuleParamSpec[] Parameters { get; init; } = [];
     public required Func<ActionStepNode, (bool Image, bool Text)> AcceptedInputs { get; init; }
@@ -158,7 +160,10 @@ public sealed class ActionModuleDescriptor
                     "to" => $"译至:{label}",
                     "opacity" => $"透明:{label}",
                     "lock" => "初始锁定",
+                    "pass" when Id == "output.toast" => $"穿透:{label}",
                     "pass" => "鼠标穿透",
+                    "pos" => label,
+                    "sec" => label,
                     "mode" when Id == "output.save" => label,
                     "format" => label,
                     _ => label
@@ -696,6 +701,68 @@ public static class ActionModuleRegistry
         },
         new ActionModuleDescriptor
         {
+            Id = "output.toast",
+            Category = ActionModuleCategory.Output,
+            Name = "浮窗提示",
+            ShortDescription = "弹出轻量提示卡片展示前置文字结果或固定文案，自动消失且支持鼠标穿透。",
+            Keywords = "提示 浮窗 通知 迷你窗 气泡 预览 结果 toast notify",
+            IconKey = "toast",
+            NeedsInput = true,
+            NeedsInputForStep = step => !step.GetParam("source", "Result").Equals("Custom", StringComparison.OrdinalIgnoreCase),
+            Parameters =
+            [
+                new ActionModuleParamSpec(
+                    "source", "内容来源", ActionParamKind.Choice, "Result",
+                    Choices: [new("Result", "前置文字"), new("Custom", "固定文案")],
+                    Tooltip: "「前置文字」预览上一步产生的文字并在右上角提供「查看」按钮；「固定文案」无需前置输入，适合作为操作完成提示。"),
+                new ActionModuleParamSpec(
+                    "title", "提示标题", ActionParamKind.Text, "",
+                    Watermark: "留空自动命名（如“译文”或“操作完成”）"),
+                new ActionModuleParamSpec(
+                    "msg", "提示文案", ActionParamKind.Text, "",
+                    Watermark: "例如：已复制到剪贴板",
+                    VisibleWhenParamKey: "source", VisibleWhenParamValue: "Custom"),
+                new ActionModuleParamSpec(
+                    "pos", "显示位置", ActionParamKind.Choice, "default",
+                    Choices: [new("default", "跟随设置"), new("TopCenter", "中上"), new("BottomCenter", "中下"), new("TopRight", "右上"), new("BottomRight", "右下")],
+                    IsAdvanced: true),
+                new ActionModuleParamSpec(
+                    "sec", "显示时长", ActionParamKind.Choice, "default",
+                    Choices: [new("default", "跟随设置"), new("3", "3秒"), new("5", "5秒"), new("8", "8秒"), new("10", "10秒")],
+                    IsAdvanced: true),
+                new ActionModuleParamSpec(
+                    "pass", "鼠标穿透", ActionParamKind.Choice, "default",
+                    Choices: [new("default", "跟随设置"), new("on", "开启"), new("off", "关闭")],
+                    IsAdvanced: true,
+                    Tooltip: "开启后卡片主体不拦截点击，仅移到右上角「查看」按钮上时可点击。")
+            ],
+            AcceptedInputs = _ => (false, true),
+            OutputKind = _ => ActionContentKind.None,
+            ToScript = step =>
+            {
+                bool isCustom = step.GetParam("source", "Result").Equals("Custom", StringComparison.OrdinalIgnoreCase);
+                var args = new List<string> { isCustom ? "Custom" : "Result" };
+                if (!isCustom) args.Add(step.InputName ?? "");
+                string title = step.GetParam("title", "").Trim();
+                if (!string.IsNullOrEmpty(title)) args.Add("title=" + title);
+                if (isCustom)
+                {
+                    string msg = step.GetParam("msg", "").Trim();
+                    if (!string.IsNullOrEmpty(msg)) args.Add("msg=" + msg);
+                }
+                string pos = step.GetParam("pos", "default");
+                if (!string.Equals(pos, "default", StringComparison.OrdinalIgnoreCase)) args.Add("pos=" + pos);
+                string sec = step.GetParam("sec", "default");
+                if (!string.Equals(sec, "default", StringComparison.OrdinalIgnoreCase)) args.Add("sec=" + sec);
+                string pass = step.GetParam("pass", "default");
+                if (!string.Equals(pass, "default", StringComparison.OrdinalIgnoreCase)) args.Add("pass=" + pass.ToLowerInvariant());
+                return "yuSnip.toastResult(" + string.Join(", ", args.Select(QuoteArg)) + ");";
+            },
+            Describe = step => step.GetParam("source", "Result").Equals("Custom", StringComparison.OrdinalIgnoreCase)
+                ? "浮窗提示 · 固定文案" : "浮窗提示"
+        },
+        new ActionModuleDescriptor
+        {
             Id = "output.vision",
             Category = ActionModuleCategory.Output,
             Name = "AI 识图",
@@ -938,7 +1005,7 @@ public static class ActionModuleRegistry
     public static List<ActionDataRef> CompatibleInputs(ActionStepNode step, IEnumerable<ActionDataRef> prior)
     {
         var desc = Find(step.ModuleId);
-        if (desc == null || !desc.NeedsInput) return [];
+        if (desc == null || !desc.StepNeedsInput(step)) return [];
         var (acceptImg, acceptTxt) = desc.AcceptedInputs(step);
         return prior.Where(r => (r.Kind == ActionContentKind.Image && acceptImg) || (r.Kind == ActionContentKind.Text && acceptTxt)).ToList();
     }
@@ -960,7 +1027,7 @@ public static class ActionModuleRegistry
 
         var draft = new ActionStepNode(desc.Id, Params: paramDict);
         string? input = null;
-        if (desc.NeedsInput)
+        if (desc.StepNeedsInput(draft))
         {
             var compatible = CompatibleInputs(draft, ResultsBefore(existingSteps, insertPosition));
             input = compatible.LastOrDefault(r => r.Name == preferredInput)?.Name
@@ -1005,7 +1072,7 @@ public static class ActionModuleRegistry
                 continue;
             }
 
-            if (desc.NeedsInput)
+            if (desc.StepNeedsInput(step))
             {
                 var prior = ResultsBefore(steps, i);
                 var compatible = CompatibleInputs(step, prior);
@@ -1142,6 +1209,7 @@ public static class ActionModuleRegistry
                 "pinresult" => MakePinResult(call, current),
                 "saveresult" => MakeSaveResult(call, current),
                 "showresult" => new ActionStepNode("output.show", InputName: call.InputName ?? current),
+                "toastresult" => MakeToastResult(call, current),
                 "visionresult" => MakeVisionResult(call, current),
                 "wait" => new ActionStepNode("control.wait",
                     Params: new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
@@ -1264,6 +1332,34 @@ public static class ActionModuleRegistry
             ["dir"] = kv.TryGetValue("dir", out var d) ? d.Trim() : "",
         };
         return new ActionStepNode("output.save", InputName: call.InputName ?? current, Params: dict);
+    }
+
+    private static ActionStepNode MakeToastResult(ScriptCommand call, string? current)
+    {
+        bool isCustom = call.Arguments.Length > 0 && call.Arguments[0].Equals("Custom", StringComparison.OrdinalIgnoreCase);
+        ActionCaptureOptions.TryParseKeyValues(call.Arguments, isCustom ? 1 : 2, out var kv);
+        string pos = kv.TryGetValue("pos", out var pv)
+            ? pv.ToLowerInvariant() switch
+            {
+                "topcenter" => "TopCenter",
+                "bottomcenter" => "BottomCenter",
+                "topright" => "TopRight",
+                "bottomright" => "BottomRight",
+                _ => "default"
+            }
+            : "default";
+        string sec = kv.TryGetValue("sec", out var sv) && sv is "3" or "5" or "8" or "10" ? sv : "default";
+        string pass = kv.TryGetValue("pass", out var psv) && psv.ToLowerInvariant() is "on" or "off" ? psv.ToLowerInvariant() : "default";
+        var dict = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["source"] = isCustom ? "Custom" : "Result",
+            ["title"] = kv.TryGetValue("title", out var tv) ? UnescapeArgValue(tv) : "",
+            ["msg"] = kv.TryGetValue("msg", out var mv) ? UnescapeArgValue(mv) : "",
+            ["pos"] = pos,
+            ["sec"] = sec,
+            ["pass"] = pass,
+        };
+        return new ActionStepNode("output.toast", InputName: isCustom ? null : (call.InputName ?? current), Params: dict);
     }
 
     private static ActionStepNode MakeVisionResult(ScriptCommand call, string? current)

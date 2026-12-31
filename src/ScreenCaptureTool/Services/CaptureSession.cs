@@ -1298,6 +1298,9 @@ public sealed class CaptureSession
                 Math.Max(rectScreen.Top, rectScreen.Bottom));
             liveTransformRect = normalized;
             window.Annotation.SpotlightBoundsScreenRect = normalized;
+            double dipScale = 1.0 / window.SafeScaling;
+            if (window.Layer.ScreenToDipScale != dipScale)
+                window.Layer.ScreenToDipScale = dipScale;
             var dipRect = window.ScreenRectToWindowDip(normalized);
             window.Layer.Region = dipRect;
             window.ShowDragInfoPill(dipRect, normalized);

@@ -41,6 +41,7 @@ namespace ScreenCaptureTool.Core.Actions
         public bool HasMouseBinding => MouseModifiers <= 15
             && (MousePrefixKey.IsValid || (MousePrefixKey == default && MouseModifiers > 0))
             && MouseButton is >= ActionMouseButton.Left and <= ActionMouseButton.X2
+            && (!MousePrefixKey.IsMouseButton || MousePrefixKey.MouseButton != MouseButton)
             && MouseTrigger is ActionMouseTrigger.Click or ActionMouseTrigger.Drag;
 
         /// <summary>是否启用。禁用的动作不注册热键、拒绝外部调用。</summary>

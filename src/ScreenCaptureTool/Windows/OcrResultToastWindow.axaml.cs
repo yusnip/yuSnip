@@ -11,9 +11,10 @@ using ScreenCaptureTool.Platform;
 namespace ScreenCaptureTool.Windows;
 
 /// <summary>
-/// OCR 静默复制结果提示窗口（6 秒自动关闭，支持鼠标悬停暂停与多方位弹出）。
-/// 展示识别文本预览；点击整卡打开 OCR 编辑窗口（结果数据与位图所有权随之转移），
-/// 超时未点击则位图随窗口关闭释放。同时只保留一条提示。
+/// 轻量结果提示窗口（OCR 静默复制 & 自定义动作「浮窗提示」共用）。
+/// 支持鼠标悬停暂停、多方位弹出，以及可选的跨进程鼠标穿透模式：
+/// 开启穿透后卡片主体挂 WS_EX_TRANSPARENT 不拦截点击，仅光标进入右上角操作按钮热区时
+/// 动态解除穿透并暂停倒计时，支持直接点击「编辑 / 查看」。同时只保留一条提示。
 /// </summary>
 public partial class OcrResultToastWindow : Window
 {
@@ -26,20 +27,29 @@ public partial class OcrResultToastWindow : Window
     /// <summary>首次布局前（SizeToContent 尚未算出高度）按三行预览估算的卡片高度，沿用改前取值以免位置漂移。</summary>
     private const double CardHeightFallbackDip = 140;
 
+    /// <summary>紧凑单行提示（无正文预览）估算高度。</summary>
+    private const double CompactCardHeightFallbackDip = 52;
+
     private static OcrResultToastWindow? _current;
 
-    /// <summary>本次提示的实际等待秒数（来自 <see cref="AppSettings.OcrToastSeconds"/>），进度条比例以此为分母。</summary>
+    /// <summary>本次提示的实际等待秒数，进度条比例以此为分母。</summary>
     private double _autoCloseSeconds = DefaultAutoCloseSeconds;
 
     private DispatcherTimer _autoCloseTimer = new() { Interval = TimeSpan.FromMilliseconds(30) };
     private TimeSpan _autoCloseRemaining = TimeSpan.FromSeconds(DefaultAutoCloseSeconds);
     private DateTime _autoCloseDeadline;
+    private bool _isAutoClosePaused;
     private ScaleTransform? _progressScale;
 
     private OcrResultData? _result;
     private System.Drawing.Bitmap? _bitmap;
     private double _elapsedSeconds;
+    private Action? _customActionClick;
+    private bool _hasPreviewText = true;
+    private bool _hasActionButton = true;
     private string _positionMode = "BottomCenter";
+    private bool _clickThrough;
+    private bool _currentWin32ClickThrough;
 
     public OcrResultToastWindow()
     {
@@ -58,7 +68,6 @@ public partial class OcrResultToastWindow : Window
     {
         try
         {
-            // 旧的提示先收掉（未点击 → 位图在 Closed 中释放）
             _current?.Close();
 
             var settings = AppSettings.Load();
@@ -78,7 +87,16 @@ public partial class OcrResultToastWindow : Window
                 _elapsedSeconds = elapsedSeconds,
                 _positionMode = positionMode,
                 _autoCloseSeconds = toastSeconds,
+                _clickThrough = settings.OcrToastClickThrough,
+                _hasPreviewText = true,
+                _hasActionButton = true,
             };
+
+            toast.TxtTitle.Text = "OCR 文本已复制到剪贴板";
+            toast.TxtActionBadge.Text = "编辑";
+            toast.ActionBadge.IsVisible = true;
+            toast.HairlineDivider.IsVisible = true;
+            toast.TxtPreview.IsVisible = true;
 
             string preview = (result.Text ?? string.Empty).Trim();
             const int maxPreview = 400;
@@ -97,19 +115,103 @@ public partial class OcrResultToastWindow : Window
         }
     }
 
-    /// <summary>点击提示卡：打开 OCR 编辑窗口（转移结果与位图所有权），关闭提示。</summary>
-    private void OnRootPointerPressed(object? sender, PointerPressedEventArgs e)
+    /// <summary>
+    /// 显示自定义动作「浮窗提示」卡片。需在 UI 线程调用。
+    /// 若传入了 <paramref name="actionLabel"/> 与 <paramref name="onActionClick"/>，右上角展示对应按钮。
+    /// </summary>
+    public static void ShowCustomToast(
+        string title,
+        string? previewText,
+        string? positionOverride = null,
+        int? secondsOverride = null,
+        bool? clickThroughOverride = null,
+        string? actionLabel = null,
+        Action? onActionClick = null)
     {
-        e.Handled = true;
+        try
+        {
+            _current?.Close();
+
+            var settings = AppSettings.Load();
+            string positionMode;
+            if (!string.IsNullOrWhiteSpace(positionOverride)
+                && !string.Equals(positionOverride, "default", StringComparison.OrdinalIgnoreCase))
+            {
+                positionMode = AppSettings.NormalizeOcrToastPosition(positionOverride);
+            }
+            else
+            {
+                positionMode = AppSettings.NormalizeOcrToastPosition(settings.OcrToastPosition);
+            }
+            // 用户显式添加了「浮窗提示」步骤时，不因全局设为「无」而静默吞掉
+            if (positionMode == "None") positionMode = "BottomCenter";
+
+            int toastSeconds = secondsOverride is > 0
+                ? Math.Clamp(secondsOverride.Value, 1, 30)
+                : AppSettings.NormalizeOcrToastSeconds(settings.OcrToastSeconds);
+
+            bool clickThrough = clickThroughOverride ?? settings.OcrToastClickThrough;
+            string trimmedPreview = (previewText ?? string.Empty).Trim();
+            bool hasPreview = trimmedPreview.Length > 0;
+            bool hasAction = !string.IsNullOrWhiteSpace(actionLabel) && onActionClick != null;
+
+            var toast = new OcrResultToastWindow
+            {
+                _positionMode = positionMode,
+                _autoCloseSeconds = toastSeconds,
+                _clickThrough = clickThrough,
+                _hasPreviewText = hasPreview,
+                _hasActionButton = hasAction,
+                _customActionClick = hasAction ? onActionClick : null,
+            };
+
+            toast.TxtTitle.Text = string.IsNullOrWhiteSpace(title) ? "操作完成" : title.Trim();
+            toast.ActionBadge.IsVisible = hasAction;
+            if (hasAction) toast.TxtActionBadge.Text = actionLabel!;
+
+            toast.HairlineDivider.IsVisible = hasPreview;
+            toast.TxtPreview.IsVisible = hasPreview;
+            if (hasPreview)
+            {
+                const int maxPreview = 400;
+                toast.TxtPreview.Text = trimmedPreview.Length > maxPreview
+                    ? trimmedPreview[..maxPreview] + "…"
+                    : trimmedPreview;
+            }
+
+            toast.PositionAtScreen(positionMode);
+            _current = toast;
+            toast.Show();
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("OcrResultToastWindow.ShowCustomToast 失败：" + ex.Message);
+        }
+    }
+
+    /// <summary>纯函数判定光标物理坐标是否落入操作按钮热区（含容错边距）。</summary>
+    internal static bool IsPointInActionHotzone(PixelPoint cursor, PixelPoint topLeft, PixelPoint bottomRight, int padPx = 4)
+        => cursor.X >= topLeft.X - padPx && cursor.X <= bottomRight.X + padPx
+        && cursor.Y >= topLeft.Y - padPx && cursor.Y <= bottomRight.Y + padPx;
+
+    private void TriggerPrimaryAction()
+    {
         _autoCloseTimer.Stop();
         var result = _result;
         var bitmap = _bitmap;
+        var customClick = _customActionClick;
         _result = null;
         _bitmap = null; // 所有权转移，Closed 不再释放
+        _customActionClick = null;
         Close();
         if (result != null)
         {
             OcrWindow.ShowResult(result, bitmap, _elapsedSeconds);
+        }
+        else if (customClick != null)
+        {
+            try { bitmap?.Dispose(); } catch { }
+            customClick.Invoke();
         }
         else
         {
@@ -117,21 +219,48 @@ public partial class OcrResultToastWindow : Window
         }
     }
 
-    /// <summary>鼠标悬停进入卡片：暂停倒计时。</summary>
+    /// <summary>点击右上角操作按钮（编辑 / 查看）。</summary>
+    private void OnActionBadgePointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (!_hasActionButton) return;
+        e.Handled = true;
+        TriggerPrimaryAction();
+    }
+
+    /// <summary>非穿透模式下点击整卡触发主操作；穿透模式下忽略卡片主体点击。</summary>
+    private void OnRootPointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (_clickThrough || !_hasActionButton) return;
+        e.Handled = true;
+        TriggerPrimaryAction();
+    }
+
+    /// <summary>鼠标悬停进入卡片：非穿透模式下暂停倒计时。</summary>
     private void OnRootPointerEntered(object? sender, PointerEventArgs e)
     {
+        if (_clickThrough) return;
         PauseAutoClose();
     }
 
-    /// <summary>鼠标移出卡片：恢复倒计时。</summary>
+    /// <summary>鼠标移出卡片：非穿透模式下恢复倒计时。</summary>
     private void OnRootPointerExited(object? sender, PointerEventArgs e)
     {
+        if (_clickThrough) return;
         ResumeAutoClose();
     }
 
     private void OnOpened(object? sender, EventArgs e)
     {
         PositionAtScreen(_positionMode);
+        if (_clickThrough)
+        {
+            RootCard.Cursor = Cursor.Default;
+            ApplyWin32ClickThrough(true);
+        }
+        else
+        {
+            RootCard.Cursor = _hasActionButton ? new Cursor(StandardCursorType.Hand) : Cursor.Default;
+        }
         if (_progressScale != null) _progressScale.ScaleX = 1.0;
         StartAutoClose(TimeSpan.FromSeconds(_autoCloseSeconds));
     }
@@ -147,10 +276,62 @@ public partial class OcrResultToastWindow : Window
         try { _bitmap?.Dispose(); } catch { }
         _bitmap = null;
         _result = null;
+        _customActionClick = null;
+    }
+
+    private void ApplyWin32ClickThrough(bool passThrough)
+    {
+        if (_currentWin32ClickThrough == passThrough) return;
+        IntPtr hwnd = TryGetPlatformHandle()?.Handle ?? IntPtr.Zero;
+        if (hwnd == IntPtr.Zero) return;
+        long ex = NativeMethods.GetWindowLongPtr(hwnd, NativeMethods.GWL_EXSTYLE).ToInt64();
+        long next = passThrough
+            ? (ex | NativeMethods.WS_EX_TRANSPARENT)
+            : (ex & ~NativeMethods.WS_EX_TRANSPARENT);
+        if (next != ex)
+            NativeMethods.SetWindowLongPtr(hwnd, NativeMethods.GWL_EXSTYLE, new IntPtr(next));
+        _currentWin32ClickThrough = passThrough;
+    }
+
+    private void UpdateClickThroughHotzone()
+    {
+        if (!_clickThrough) return;
+        if (!_hasActionButton || ActionBadge == null || !ActionBadge.IsVisible
+            || ActionBadge.Bounds.Width <= 0 || ActionBadge.Bounds.Height <= 0)
+        {
+            ApplyWin32ClickThrough(true);
+            return;
+        }
+
+        if (!NativeMethods.GetCursorPos(out var pt))
+        {
+            ApplyWin32ClickThrough(true);
+            ActionBadge.Classes.Set("hovered", false);
+            ResumeAutoClose();
+            return;
+        }
+
+        var topLeft = ActionBadge.PointToScreen(new Point(0, 0));
+        var bottomRight = ActionBadge.PointToScreen(new Point(ActionBadge.Bounds.Width, ActionBadge.Bounds.Height));
+        bool inHotzone = IsPointInActionHotzone(new PixelPoint(pt.X, pt.Y), topLeft, bottomRight, padPx: 4);
+
+        if (inHotzone)
+        {
+            ApplyWin32ClickThrough(false);
+            ActionBadge.Classes.Set("hovered", true);
+            PauseAutoClose();
+        }
+        else
+        {
+            ApplyWin32ClickThrough(true);
+            ActionBadge.Classes.Set("hovered", false);
+            ResumeAutoClose();
+        }
     }
 
     private void StartAutoClose(TimeSpan delay)
     {
+        _isAutoClosePaused = false;
         _autoCloseRemaining = delay;
         _autoCloseDeadline = DateTime.Now.Add(delay);
         _autoCloseTimer.Start();
@@ -158,26 +339,29 @@ public partial class OcrResultToastWindow : Window
 
     private void PauseAutoClose()
     {
-        if (!_autoCloseTimer.IsEnabled) return;
+        if (_isAutoClosePaused) return;
         TimeSpan remaining = _autoCloseDeadline - DateTime.Now;
         _autoCloseRemaining = remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero;
-        _autoCloseTimer.Stop();
+        _isAutoClosePaused = true;
     }
 
     private void ResumeAutoClose()
     {
-        if (_autoCloseTimer.IsEnabled) return;
+        if (!_isAutoClosePaused) return;
         if (_autoCloseRemaining <= TimeSpan.Zero)
         {
             _autoCloseRemaining = TimeSpan.FromMilliseconds(500);
         }
         _autoCloseDeadline = DateTime.Now.Add(_autoCloseRemaining);
-        _autoCloseTimer.Start();
+        _isAutoClosePaused = false;
     }
 
     private void OnAutoCloseTimerTick(object? sender, EventArgs e)
     {
-        if (_progressScale != null && _autoCloseRemaining.TotalMilliseconds > 0)
+        UpdateClickThroughHotzone();
+        if (_isAutoClosePaused) return;
+
+        if (_progressScale != null && _autoCloseSeconds > 0)
         {
             var remaining = _autoCloseDeadline - DateTime.Now;
             _progressScale.ScaleX = Math.Max(0, remaining.TotalMilliseconds / (_autoCloseSeconds * 1000));
@@ -219,9 +403,10 @@ public partial class OcrResultToastWindow : Window
 
             double scale = (screen != null && screen.Scaling > 0) ? screen.Scaling : (DesktopScaling > 0 ? DesktopScaling : 1.0);
 
+            double fallbackHeight = _hasPreviewText ? CardHeightFallbackDip : CompactCardHeightFallbackDip;
             // 只有"看得见的卡片"参与贴边排版；窗口比卡片四周各多出一段投影缓冲，定位时要扣回来
             double cardWidth = Math.Max(1, (Bounds.Width > 0 ? Bounds.Width : Width) - ShadowPadDip * 2);
-            double cardHeight = Math.Max(1, (Bounds.Height > 0 ? Bounds.Height : CardHeightFallbackDip + ShadowPadDip * 2) - ShadowPadDip * 2);
+            double cardHeight = Math.Max(1, (Bounds.Height > 0 ? Bounds.Height : fallbackHeight + ShadowPadDip * 2) - ShadowPadDip * 2);
 
             int pixelWidth = (int)Math.Round(cardWidth * scale);
             int pixelHeight = (int)Math.Round(cardHeight * scale);
