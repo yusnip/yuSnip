@@ -309,6 +309,15 @@ internal sealed class GlobalMouseActionService : IDisposable
         MousePrefixNative.PostMessage(_pump.Handle, RefreshHooksMessage, 0, 0);
     }
 
+    private void DiscardOrReplayPendingPrefix()
+    {
+        bool peerOwned = _prefix.Key.IsMouseButton
+            ? _mousePeerClaimedPrefix
+            : (_peerClaimedPrefix && !_prefixFromPeerRestore);
+        if (peerOwned && _prefix.HasPending) _prefix.Consume();
+        else _prefix.Replay();
+    }
+
     // 暂停识别但保留监听位置，避免每次录制后重新挂钩改变第三方软件的优先顺序。
     public void SetRecordingPaused(bool paused) => _pump.InvokeOnPumpThread(() =>
     {
@@ -316,8 +325,7 @@ internal sealed class GlobalMouseActionService : IDisposable
         if (paused)
         {
             _gesture?.Cancel();
-            if (_mousePeerClaimedPrefix && _prefix.HasPending) _prefix.Consume();
-            else _prefix.Replay();
+            DiscardOrReplayPendingPrefix();
             _sharedKeyboard.Pending.Clear();
             _sharedMouseStart.Clear();
             _sharedMouseMoved.Clear();
@@ -378,8 +386,7 @@ internal sealed class GlobalMouseActionService : IDisposable
         _pump.InvokeOnPumpThread(() =>
         {
             _gesture?.Cancel();
-            if (_mousePeerClaimedPrefix && _prefix.HasPending) _prefix.Consume();
-            else _prefix.Replay();
+            DiscardOrReplayPendingPrefix();
             _prefix.ResetFailure();
             _prefixHookFailed = false;
             _bindings = bindings.ToArray();
@@ -993,9 +1000,26 @@ internal sealed class GlobalMouseActionService : IDisposable
                 if (fresh && down && TryYieldPrefix(code, wParam, lParam, out nint yielded)) return yielded;
                 bool wasPending = _prefix.HasPending;
                 uint pendingPrefixVk = _prefix.Key.VirtualKey;
+                if (up && !restored && wasPending && _peerClaimedPrefix && !_prefixFromPeerRestore
+                    && _prefix.Key.IsKeyboardKey && _prefix.IsKeyHeld(key.VirtualKey))
+                {
+                    // 下游（如 Quicker）已认领该键盘引导键并刚收到配对松开：
+                    // 直接消费清空本方待补发队列，不执行 SendInput 补发原键，也不记入共享消费，
+                    // 交由下游自行决定执行单按映射（拦截原键）或发出 0x2234 恢复原键。
+                    _prefix.Consume();
+                    _prefix.Keyboard(key, true, MousePrefixNative.Keyboard(data, true));
+                    if (!_prefix.NeedsHook)
+                    {
+                        _peerClaimedPrefix = false;
+                        _prefixFromPeerRestore = false;
+                    }
+                    _menuMask &= ~(ActionKeyboardBinding.ModifierOf(key.VirtualKey) & 9);
+                    SyncHooks();
+                    return new IntPtr(1);
+                }
                 if (_prefix.Keyboard(key, up, MousePrefixNative.Keyboard(data, up)))
                 {
-                    if (wasPending && _prefix.IsDraining && _peerClaimedPrefix && pendingPrefixVk != 0)
+                    if (wasPending && _prefix.IsDraining && _peerClaimedPrefix && !_prefixFromPeerRestore && pendingPrefixVk != 0)
                         RememberSharedKeyConsumption(pendingPrefixVk);
                     if (up) _menuMask &= ~(ActionKeyboardBinding.ModifierOf(key.VirtualKey) & 9);
                     SyncHooks(); return new IntPtr(1);
@@ -1589,8 +1613,7 @@ internal sealed class GlobalMouseActionService : IDisposable
         _pump.InvokeOnPumpThread(() =>
         {
             _gesture?.Cancel();
-            if (_mousePeerClaimedPrefix && _prefix.HasPending) _prefix.Consume();
-            else _prefix.Replay();
+            DiscardOrReplayPendingPrefix();
             _prefix.Flush();
             _sharedKeyboard.Dispose();
             Unhook();
