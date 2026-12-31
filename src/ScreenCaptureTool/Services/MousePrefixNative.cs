@@ -153,7 +153,7 @@ internal static class MousePrefixNative
 
     internal static void ReadKeyboardRepeatTiming(out int delayMs, out int intervalMs)
     {
-        const uint SPI_GETKEYBOARDSPEED = 0x000B;
+        const uint SPI_GETKEYBOARDSPEED = 0x000A;
         const uint SPI_GETKEYBOARDDELAY = 0x0016;
         delayMs = SystemParametersInfo(SPI_GETKEYBOARDDELAY, 0, out int delay, 0)
             ? (Math.Clamp(delay, 0, 3) + 1) * 250
