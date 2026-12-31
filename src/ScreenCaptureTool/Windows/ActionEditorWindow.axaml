@@ -609,22 +609,43 @@
                                                                     </Grid>
 
                                                                     <Grid ColumnDefinitions="52,*">
-                                                                        <TextBlock Text="引导键" Classes="secondary" FontSize="12" VerticalAlignment="Center" />
-                                                                        <Grid Grid.Column="1">
-                                                                            <Button x:Name="BtnMousePrefix" Classes="keycap mouseKeycap triggerChip" CornerRadius="{DynamicResource SctRadiusControl}"
-                                                                                    HorizontalAlignment="Stretch" Padding="24,0"
-                                                                                    ToolTip.Tip="可选，可替代辅助键：按住此键配合鼠标触发，单按松开原样补发"
-                                                                                    Click="OnRecordMousePrefixClick">
-                                                                                <TextBlock x:Name="TxtMousePrefix" Text="可选 · 点击录制" FontSize="12" TextTrimming="CharacterEllipsis" />
-                                                                            </Button>
-                                                                            <Button x:Name="BtnClearMousePrefix" Classes="triggerInlineClear"
-                                                                                    Width="20" Height="20" MinWidth="20" MinHeight="20"
-                                                                                    HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,5,0"
-                                                                                    IsVisible="False" ToolTip.Tip="清除引导键" Click="OnClearMousePrefixClick">
-                                                                                <Path Classes="actionModuleStroke" Width="8.5" Height="8.5" StrokeThickness="1.6"
-                                                                                      Data="{x:Static win:OcrIconGeometry.CloseStroke}" />
-                                                                            </Button>
-                                                                        </Grid>
+                                                                        <TextBlock Text="引导键" Classes="secondary" FontSize="12" VerticalAlignment="Top" Margin="0,7,0,0" />
+                                                                        <StackPanel Grid.Column="1" Spacing="6">
+                                                                            <Grid>
+                                                                                <Button x:Name="BtnMousePrefix" Classes="keycap mouseKeycap triggerChip" CornerRadius="{DynamicResource SctRadiusControl}"
+                                                                                        HorizontalAlignment="Stretch" Padding="24,0"
+                                                                                        ToolTip.Tip="可选，可替代辅助键：按住键盘键或鼠标键配合触发，单按松开或拖动自动恢复原功能"
+                                                                                        Click="OnRecordMousePrefixClick">
+                                                                                    <TextBlock x:Name="TxtMousePrefix" Text="可选 · 点击录制" FontSize="12" TextTrimming="CharacterEllipsis" />
+                                                                                </Button>
+                                                                                <Button x:Name="BtnClearMousePrefix" Classes="triggerInlineClear"
+                                                                                        Width="20" Height="20" MinWidth="20" MinHeight="20"
+                                                                                        HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,5,0"
+                                                                                        IsVisible="False" ToolTip.Tip="清除引导键" Click="OnClearMousePrefixClick">
+                                                                                    <Path Classes="actionModuleStroke" Width="8.5" Height="8.5" StrokeThickness="1.6"
+                                                                                          Data="{x:Static win:OcrIconGeometry.CloseStroke}" />
+                                                                                </Button>
+                                                                            </Grid>
+                                                                            <round:ContinuousBorder Classes="segmentedGroup" HorizontalAlignment="Stretch">
+                                                                                <Grid x:Name="MousePrefixButtonOptions" ColumnDefinitions="*,*,*,*,*">
+                                                                                    <ToggleButton Grid.Column="0" Classes="segmented" Content="左键" Tag="1" FontSize="12"
+                                                                                                  HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Padding="4,0"
+                                                                                                  IsCheckedChanged="OnMousePrefixButtonChanged" />
+                                                                                    <ToggleButton Grid.Column="1" Classes="segmented" Content="右键" Tag="2" FontSize="12"
+                                                                                                  HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Padding="4,0"
+                                                                                                  IsCheckedChanged="OnMousePrefixButtonChanged" />
+                                                                                    <ToggleButton Grid.Column="2" Classes="segmented" Content="中键" Tag="3" FontSize="12"
+                                                                                                  HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Padding="4,0"
+                                                                                                  IsCheckedChanged="OnMousePrefixButtonChanged" />
+                                                                                    <ToggleButton Grid.Column="3" Classes="segmented" Content="X1" Tag="4" FontSize="12"
+                                                                                                  HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Padding="4,0"
+                                                                                                  IsCheckedChanged="OnMousePrefixButtonChanged" />
+                                                                                    <ToggleButton Grid.Column="4" Classes="segmented" Content="X2" Tag="5" FontSize="12"
+                                                                                                  HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Padding="4,0"
+                                                                                                  IsCheckedChanged="OnMousePrefixButtonChanged" />
+                                                                                </Grid>
+                                                                            </round:ContinuousBorder>
+                                                                        </StackPanel>
                                                                     </Grid>
 
                                                                     <TextBlock x:Name="TxtMousePrefixTip" Classes="fieldHint" FontSize="11" LineHeight="NaN"
