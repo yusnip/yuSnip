@@ -1151,7 +1151,7 @@ public partial class SettingsWindow : Window
                 _settings.CaptureHistoryMaxMegabytes = AppSettings.DefaultCaptureHistoryMaxMegabytes;
             }
 
-            if (TxtHistorySaveDir != null) _settings.CaptureHistoryDirectory = (TxtHistorySaveDir.Text ?? string.Empty).Trim();
+            // 目录由 CommitHistoryDirectoryChange 在用户确认后单独提交，其他设置的自动保存不得提前切换。
             if (TxtHistoryFileNameTemplate != null) _settings.CaptureHistoryFileNameTemplate = (TxtHistoryFileNameTemplate.Text ?? string.Empty).Trim();
             _settings.CaptureAutoOcr = RadCaptureAutoOcrOn.IsChecked == true;
 
@@ -2113,7 +2113,10 @@ public partial class SettingsWindow : Window
         if (string.Equals(oldResolved, newResolved, StringComparison.OrdinalIgnoreCase))
         {
             if (!string.Equals(oldConfigured, newConfigured, StringComparison.Ordinal))
+            {
+                _settings.CaptureHistoryDirectory = newConfigured;
                 AutoSaveSettings();
+            }
             return;
         }
 
@@ -2124,35 +2127,36 @@ public partial class SettingsWindow : Window
             TxtConfirmBody.Text = $"原目录中已有 {existingCount} 条历史记录。是否将现有图片、缩略图与索引一并迁移到新目录？\n（选择「仅切换」将保留原目录文件不删除，直接启用新目录。）";
             BtnConfirmOk.Content = "迁移历史";
             BtnConfirmCancel.Content = "仅切换";
-            _confirmAction = () => ApplyHistoryDirectorySwitch(oldResolved, newResolved, migrate: true);
-            _confirmCancelAction = () => ApplyHistoryDirectorySwitch(oldResolved, newResolved, migrate: false);
+            _confirmAction = () => ApplyHistoryDirectorySwitch(oldResolved, newConfigured, migrate: true);
+            _confirmCancelAction = () => ApplyHistoryDirectorySwitch(oldResolved, newConfigured, migrate: false);
             ConfirmOverlay.IsVisible = true;
             BtnConfirmOk.Focus();
             return;
         }
 
-        ApplyHistoryDirectorySwitch(oldResolved, newResolved, migrate: false);
+        ApplyHistoryDirectorySwitch(oldResolved, newConfigured, migrate: false);
     }
 
-    private void ApplyHistoryDirectorySwitch(string oldResolved, string newResolved, bool migrate)
+    private void ApplyHistoryDirectorySwitch(string oldResolved, string newConfigured, bool migrate)
     {
+        string status = "已切换历史保存目录。";
         if (migrate)
         {
+            string newResolved = AppSettings.ResolveCaptureHistoryDirectory(newConfigured);
             var (moved, failed) = CaptureHistoryStore.MigrateDirectory(oldResolved, newResolved);
-            AutoSaveSettings();
-            CaptureHistoryStore.InvalidateDirectoryCache();
-            RefreshHistoryUsageUi();
-            ShowStatus(failed > 0
-                ? $"已迁移 {moved} 个历史文件到新目录（{failed} 个跳过或失败）。"
-                : $"已将 {moved} 个历史文件迁移到新目录。");
+            if (failed > 0)
+            {
+                TxtHistorySaveDir.Text = _settings.CaptureHistoryDirectory ?? string.Empty;
+                ShowError("历史迁移失败，已保留原目录。请检查目标目录是否已有历史、目录是否互相包含，以及空间和写入权限。");
+                return;
+            }
+            status = $"已将 {moved} 个历史文件迁移到新目录。";
         }
-        else
-        {
-            AutoSaveSettings();
-            CaptureHistoryStore.InvalidateDirectoryCache();
-            RefreshHistoryUsageUi();
-            ShowStatus("已切换历史保存目录。");
-        }
+        _settings.CaptureHistoryDirectory = newConfigured;
+        AutoSaveSettings();
+        CaptureHistoryStore.InvalidateDirectoryCache();
+        RefreshHistoryUsageUi();
+        ShowStatus(status);
     }
 
     private static string FormatHistoryLimitSummary(int maxCount, int maxMb)
@@ -2190,8 +2194,8 @@ public partial class SettingsWindow : Window
                     ? (bytes / 1024.0).ToString("F0", System.Globalization.CultureInfo.InvariantCulture) + " KB"
                     : (bytes / 1024.0 / 1024.0).ToString("F1", System.Globalization.CultureInfo.InvariantCulture) + " MB";
                 TxtHistoryUsage.Text = unlimited
-                    ? "共 " + count + " 张 · 占用 " + size + " · 无上限"
-                    : "共 " + count + " 张 · 占用 " + size + " · 上限 " + limitSummary + "（超限从最旧删起）";
+                    ? "共 " + count + " 张 · 原图占用 " + size + " · 无上限"
+                    : "共 " + count + " 张 · 原图占用 " + size + " · 上限 " + limitSummary + "（超限从最旧删起）";
             }
 
             if (BtnHistoryClear != null) BtnHistoryClear.IsEnabled = count > 0;

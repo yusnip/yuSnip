@@ -543,6 +543,62 @@ namespace ScreenCaptureTool.Core.Ai
             }
         }
 
+        // 识图和纯文本共用完成判定。收到部分文字后断流或报错，不能把半段回复写入会话历史。
+        internal static async Task ReadStreamAsync(TextReader reader, bool claude,
+            Action<string> onChunkReceived, Action<string>? onThinkingChunkReceived, CancellationToken ct)
+        {
+            bool finished = false;
+            int chunks = 0, totalChars = 0, thinkingChars = 0;
+            while (true)
+            {
+                ct.ThrowIfCancellationRequested();
+                string? line = await reader.ReadLineAsync(ct).ConfigureAwait(false);
+                if (line == null)
+                {
+                    if (finished) break;
+                    throw new EndOfStreamException("AI 响应意外中断，未收到结束标记。");
+                }
+                if (!line.StartsWith("data:", StringComparison.Ordinal)) continue;
+                string data = line[5..].Trim();
+                if (data.Length == 0) continue;
+                if (!claude && data == "[DONE]") break;
+
+                using var doc = JsonDocument.Parse(data);
+                var root = doc.RootElement;
+                if ((root.TryGetProperty("error", out var error) && error.ValueKind != JsonValueKind.Null)
+                    || (root.TryGetProperty("type", out var type) && type.ValueEquals("error")))
+                    throw new HttpRequestException("AI 响应失败：" + ExtractErrorMessage(data));
+
+                string? text, reasoning;
+                if (claude)
+                {
+                    ExtractClaudeDelta(root, out text, out reasoning, out bool isStop);
+                    if (isStop) break;
+                }
+                else
+                {
+                    ExtractOpenAiDelta(root, out text, out reasoning);
+                    // 部分兼容服务在最后一个 choice 带 finish_reason 后直接关闭连接。
+                    if (root.TryGetProperty("choices", out var choices) && choices.ValueKind == JsonValueKind.Array
+                        && choices.GetArrayLength() > 0 && choices[0].TryGetProperty("finish_reason", out var reason)
+                        && reason.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(reason.GetString()))
+                        finished = true;
+                }
+                if (!string.IsNullOrEmpty(reasoning))
+                {
+                    thinkingChars += reasoning.Length;
+                    onThinkingChunkReceived?.Invoke(reasoning);
+                }
+                if (!string.IsNullOrEmpty(text))
+                {
+                    chunks++;
+                    totalChars += text.Length;
+                    onChunkReceived(text);
+                }
+            }
+            AppLogger.Info($"[AiVision] SSE stream completed: Chunks={chunks}, TotalChars={totalChars}, ThinkingChars={thinkingChars}");
+        }
+
         /// <summary>发一次识图请求（供关思考字段的 400 兼容重试复用；与纯文本侧
         /// <c>SendOpenAiTextOnceAsync</c> 同构）。</summary>
         private async Task<HttpResponseMessage> SendOpenAiVisionOnceAsync(
@@ -600,47 +656,7 @@ namespace ScreenCaptureTool.Core.Ai
 
             using var stream = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
             using var reader = new StreamReader(stream, Encoding.UTF8);
-
-            int chunkCount = 0;
-            int totalChars = 0;
-            int thinkingChars = 0;
-
-            while (true)
-            {
-                ct.ThrowIfCancellationRequested();
-                string? line = await reader.ReadLineAsync(ct).ConfigureAwait(false);
-                if (line == null) break;
-                line = line.Trim();
-                if (string.IsNullOrEmpty(line) || line.StartsWith(":")) continue;
-
-                if (line.StartsWith("data: "))
-                {
-                    string dataJson = line.Substring(6).Trim();
-                    if (dataJson == "[DONE]") break;
-
-                    try
-                    {
-                        using var doc = JsonDocument.Parse(dataJson);
-                        ExtractOpenAiDelta(doc.RootElement, out string? text, out string? reasoning);
-                        if (!string.IsNullOrEmpty(reasoning))
-                        {
-                            thinkingChars += reasoning.Length;
-                            onThinkingChunkReceived?.Invoke(reasoning);
-                        }
-                        if (!string.IsNullOrEmpty(text))
-                        {
-                            chunkCount++;
-                            totalChars += text.Length;
-                            onChunkReceived(text);
-                        }
-                    }
-                    catch (Exception ex)
-                    {
-                        AppLogger.Debug($"Failed parsing OpenAI chunk: {ex.GetType().Name}");
-                    }
-                }
-            }
-            AppLogger.Info($"[AiVision] OpenAI SSE stream completed: Chunks={chunkCount}, TotalChars={totalChars}, ThinkingChars={thinkingChars}");
+            await ReadStreamAsync(reader, claude: false, onChunkReceived, onThinkingChunkReceived, ct).ConfigureAwait(false);
         }
 
         private async Task StreamClaudeVisionAsync(
@@ -676,46 +692,7 @@ namespace ScreenCaptureTool.Core.Ai
 
             using var stream = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
             using var reader = new StreamReader(stream, Encoding.UTF8);
-
-            int chunkCount = 0;
-            int totalChars = 0;
-            int thinkingChars = 0;
-
-            while (true)
-            {
-                ct.ThrowIfCancellationRequested();
-                string? line = await reader.ReadLineAsync(ct).ConfigureAwait(false);
-                if (line == null) break;
-                line = line.Trim();
-                if (string.IsNullOrEmpty(line) || line.StartsWith(":")) continue;
-
-                if (line.StartsWith("data: "))
-                {
-                    string dataJson = line.Substring(6).Trim();
-                    try
-                    {
-                        using var doc = JsonDocument.Parse(dataJson);
-                        ExtractClaudeDelta(doc.RootElement, out string? text, out string? reasoning, out bool isStop);
-                        if (!string.IsNullOrEmpty(reasoning))
-                        {
-                            thinkingChars += reasoning.Length;
-                            onThinkingChunkReceived?.Invoke(reasoning);
-                        }
-                        if (!string.IsNullOrEmpty(text))
-                        {
-                            chunkCount++;
-                            totalChars += text.Length;
-                            onChunkReceived(text);
-                        }
-                        if (isStop) break;
-                    }
-                    catch (Exception ex)
-                    {
-                        AppLogger.Debug($"Failed parsing Claude chunk: {ex.GetType().Name}");
-                    }
-                }
-            }
-            AppLogger.Info($"[AiVision] Claude SSE stream completed: Chunks={chunkCount}, TotalChars={totalChars}, ThinkingChars={thinkingChars}");
+            await ReadStreamAsync(reader, claude: true, onChunkReceived, onThinkingChunkReceived, ct).ConfigureAwait(false);
         }
 
         private async Task StreamOpenAiTextAsync(
@@ -752,38 +729,7 @@ namespace ScreenCaptureTool.Core.Ai
 
                 using var stream = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
                 using var reader = new StreamReader(stream, Encoding.UTF8);
-
-                while (true)
-                {
-                    ct.ThrowIfCancellationRequested();
-                    string? line = await reader.ReadLineAsync(ct).ConfigureAwait(false);
-                    if (line == null) break;
-                    line = line.Trim();
-                    if (string.IsNullOrEmpty(line) || line.StartsWith(":")) continue;
-
-                    if (line.StartsWith("data: "))
-                    {
-                        string dataJson = line.Substring(6).Trim();
-                        if (dataJson == "[DONE]") break;
-                        try
-                        {
-                            using var doc = JsonDocument.Parse(dataJson);
-                            ExtractOpenAiDelta(doc.RootElement, out string? text, out string? reasoning);
-                            if (!string.IsNullOrEmpty(reasoning))
-                            {
-                                onThinkingChunkReceived?.Invoke(reasoning);
-                            }
-                            if (!string.IsNullOrEmpty(text))
-                            {
-                                onChunkReceived(text);
-                            }
-                        }
-                        catch (Exception ex)
-                        {
-                            AppLogger.Debug($"Failed parsing OpenAI chunk: {ex.GetType().Name}");
-                        }
-                    }
-                }
+                await ReadStreamAsync(reader, claude: false, onChunkReceived, onThinkingChunkReceived, ct).ConfigureAwait(false);
             }
         }
 
@@ -838,38 +784,7 @@ namespace ScreenCaptureTool.Core.Ai
 
             using var stream = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
             using var reader = new StreamReader(stream, Encoding.UTF8);
-
-            while (true)
-            {
-                ct.ThrowIfCancellationRequested();
-                string? line = await reader.ReadLineAsync(ct).ConfigureAwait(false);
-                if (line == null) break;
-                line = line.Trim();
-                if (string.IsNullOrEmpty(line) || line.StartsWith(":")) continue;
-
-                if (line.StartsWith("data: "))
-                {
-                    string dataJson = line.Substring(6).Trim();
-                    try
-                    {
-                        using var doc = JsonDocument.Parse(dataJson);
-                        ExtractClaudeDelta(doc.RootElement, out string? text, out string? reasoning, out bool isStop);
-                        if (!string.IsNullOrEmpty(reasoning))
-                        {
-                            onThinkingChunkReceived?.Invoke(reasoning);
-                        }
-                        if (!string.IsNullOrEmpty(text))
-                        {
-                            onChunkReceived(text);
-                        }
-                        if (isStop) break;
-                    }
-                    catch (Exception ex)
-                    {
-                        AppLogger.Debug($"Failed parsing Claude chunk: {ex.GetType().Name}");
-                    }
-                }
-            }
+            await ReadStreamAsync(reader, claude: true, onChunkReceived, onThinkingChunkReceived, ct).ConfigureAwait(false);
         }
 
         private static List<AiModelItem> ParseOpenAiModels(string json)

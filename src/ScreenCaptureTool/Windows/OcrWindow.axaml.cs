@@ -312,6 +312,7 @@ public partial class OcrWindow : Window
     private WriteableBitmap? _image;
     private System.Drawing.Bitmap? _cachedGdiBitmap;
     private bool _reOcrBusy;
+    private int _contentVersion;
     private bool _suppressEnhanceToggle;
     private int _imgW, _imgH;
     private double _scale = 1.0;
@@ -531,6 +532,9 @@ public partial class OcrWindow : Window
     /// </summary>
     private void SetContent(string text, System.Drawing.Bitmap? gdiBitmap, IReadOnlyList<OcrResultBox>? boxes, double elapsedSeconds = 0.0)
     {
+        _contentVersion++;
+        StopReflowClock();
+        if (_reOcrBusy) ResetReOcrControls();
         UpdateAppIcons();
         _boxes = boxes;
         _initialBoxes = boxes;
@@ -637,6 +641,8 @@ public partial class OcrWindow : Window
 
     protected override void OnClosed(EventArgs e)
     {
+        _contentVersion++;
+        StopReflowClock();
         base.OnClosed(e);
         if (ReferenceEquals(_instance, this))
         {
@@ -724,7 +730,12 @@ public partial class OcrWindow : Window
         await RunReOcrAsync(enhanced, enhanced ? "增强识别完成" : "已恢复标准识别");
     }
 
-    private async Task RunReOcrAsync(bool enhancedContrast, string successToast)
+    private Task RunReOcrAsync(bool enhancedContrast, string successToast)
+        => RecognizeAgainAsync(enhancedContrast, successToast, (image, enhanced) =>
+            CaptureSession.GetSharedOcrService().ExtractFullResultAsync(image, enhanced));
+
+    internal async Task RecognizeAgainAsync(bool enhancedContrast, string successToast,
+        Func<System.Drawing.Bitmap, bool, Task<OcrResultData>> recognize)
     {
         if (_cachedGdiBitmap == null)
         {
@@ -732,6 +743,7 @@ public partial class OcrWindow : Window
             return;
         }
         if (_reOcrBusy) return;
+        int version = _contentVersion;
 
         try
         {
@@ -740,17 +752,16 @@ public partial class OcrWindow : Window
             TglEnhanceOcr.IsEnabled = false;
             BtnReOcr.Content = enhancedContrast ? "增强识别中..." : "识别中...";
 
+            using var input = new System.Drawing.Bitmap(_cachedGdiBitmap);
             var sw = System.Diagnostics.Stopwatch.StartNew();
-            var ocrResult = await Task.Run(async () =>
-            {
-                return await CaptureSession.GetSharedOcrService().ExtractFullResultAsync(_cachedGdiBitmap, enhancedContrast);
-            });
+            var ocrResult = await Task.Run(() => recognize(input, enhancedContrast));
+            if (version != _contentVersion) return;
             sw.Stop();
 
             if (ocrResult != null && !string.IsNullOrWhiteSpace(ocrResult.Text))
             {
                 UsageStatistics.RecordOcr(); // 统计：重新识别成功一次
-                var clonedBmp = new System.Drawing.Bitmap(_cachedGdiBitmap);
+                var clonedBmp = new System.Drawing.Bitmap(input);
                 SetContent(ocrResult.Text, clonedBmp, ocrResult.Boxes, sw.Elapsed.TotalSeconds);
                 ShowToast(successToast);
             }
@@ -765,16 +776,22 @@ public partial class OcrWindow : Window
         }
         catch (Exception ex)
         {
+            if (version != _contentVersion) return;
             AppLogger.Error("重新识别异常", ex);
             ShowToast("识别失败: " + ex.Message);
         }
         finally
         {
-            _reOcrBusy = false;
-            BtnReOcr.IsEnabled = true;
-            TglEnhanceOcr.IsEnabled = true;
-            BtnReOcr.Content = "重新识别";
+            if (version == _contentVersion) ResetReOcrControls();
         }
+    }
+
+    private void ResetReOcrControls()
+    {
+        _reOcrBusy = false;
+        BtnReOcr.IsEnabled = true;
+        TglEnhanceOcr.IsEnabled = true;
+        BtnReOcr.Content = "重新识别";
     }
 
     #region 智能排版（仅 AI：决策 + 本地执行，见 Core/Ai/AiReflowService.cs）
@@ -808,6 +825,7 @@ public partial class OcrWindow : Window
         }
 
         // 合并视图下的整段编辑先同步回行列表
+        int version = _contentVersion;
         SyncMergedTextIfActive();
 
         // 重新排版：清旧块结果（行列表始终是原始 OCR 行，无需恢复快照）
@@ -836,6 +854,7 @@ public partial class OcrWindow : Window
         SetReflowProgress(8);
         var input = BuildAiInputLines();
         await Task.Delay(150);
+        if (version != _contentVersion) return;
 
         // 步骤 1：AI 推理（耗时主体，进度条按预期时长缓出曲线推进，见 StartReflowClock）
         SetReflowStep(1);
@@ -847,12 +866,15 @@ public partial class OcrWindow : Window
         try
         {
             outcome = await AiReflowService.Instance.AnalyzeAsync(input, _polishLevel);
+            if (version != _contentVersion) return;
         }
         catch (Exception ex)
         {
+            if (version != _contentVersion) return;
             AppLogger.Warn("智能排版异常: " + ex.Message);
             _reflowFailMsg = ex.Message;
             await Task.Delay(450);   // 失败切换前留缓冲，避免进度条戛然而止
+            if (version != _contentVersion) return;
             FinishReflowFail(AiReflowFailReason.Network);
             return;
         }
@@ -866,10 +888,12 @@ public partial class OcrWindow : Window
         SetReflowStep(2);
         SetReflowProgress(84);
         await Task.Delay(400);   // 后段里程碑逐级停顿拉匀，结尾不"一下子冲完"
+        if (version != _contentVersion) return;
         if (outcome.Decision == null)
         {
             _reflowFailMsg = outcome.Message;
             await Task.Delay(450);   // 失败切换前留缓冲，避免进度条戛然而止
+            if (version != _contentVersion) return;
             FinishReflowFail(outcome.Reason);
             return;
         }
@@ -889,12 +913,14 @@ public partial class OcrWindow : Window
         SyncEditedIndicesToOverlay();
 
         await Task.Delay(400);   // 让 92% 过渡可见
+        if (version != _contentVersion) return;
 
         SetReflowProgress(100);
         SetReflowStep(4);
         StopReflowClock();
         // 等进度条 0.55s 宽度过渡播完（视觉走到底）再切换完成视图，避免"中途就结束"的突兀感
         await Task.Delay(650);
+        if (version != _contentVersion) return;
         double elapsed = _reflowSw?.Elapsed.TotalSeconds ?? 0;
 
         _reflowStage = ReflowStage.Done;

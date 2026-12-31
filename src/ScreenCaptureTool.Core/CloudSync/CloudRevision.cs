@@ -119,29 +119,35 @@ public static class CloudConfigTransaction
         {
             if (CloudSnapshot.Capture(directory, snapshot.IncludeSecrets).Hash != expectedHash) throw new IOException("本机配置已经变化，请重新同步。");
             Recover(directory);
-            string[] content = snapshot.MergeLocal(directory);
-            string transaction = TransactionPath(directory);
-            Directory.CreateDirectory(transaction);
+            ApplyFilesLocked(directory, snapshot.MergeLocal(directory), afterReplace);
+        }
+    }
+
+    // 手动恢复和自动同步共用备份与回滚。缺失的可选段不得创建或替换本机文件。
+    internal static void ApplyFilesLocked(string directory, string?[] content, Action<int>? afterReplace = null)
+    {
+        string transaction = TransactionPath(directory);
+        Directory.CreateDirectory(transaction);
+        for (int i = 0; i < 4; i++)
+        {
+            string source = Path.Combine(directory, CloudSnapshot.Files[i]);
+            string before = Path.Combine(transaction, i + ".before");
+            if (File.Exists(source)) File.Copy(source, before, true);
+            else if (File.Exists(before)) File.Delete(before);
+            if (content[i] is string text) AtomicWrite(Path.Combine(transaction, i + ".after"), text);
+        }
+        AtomicWrite(Path.Combine(transaction, "pending"), "rollback");
+        try
+        {
             for (int i = 0; i < 4; i++)
             {
-                string source = Path.Combine(directory, CloudSnapshot.Files[i]);
-                string before = Path.Combine(transaction, i + ".before");
-                if (File.Exists(source)) File.Copy(source, before, true);
-                else if (File.Exists(before)) File.Delete(before);
-                AtomicWrite(Path.Combine(transaction, i + ".after"), content[i]);
+                if (content[i] == null) continue;
+                File.Copy(Path.Combine(transaction, i + ".after"), Path.Combine(directory, CloudSnapshot.Files[i]) + ".sync", true);
+                ReplaceFile(Path.Combine(directory, CloudSnapshot.Files[i]) + ".sync", Path.Combine(directory, CloudSnapshot.Files[i]));
+                afterReplace?.Invoke(i);
             }
-            AtomicWrite(Path.Combine(transaction, "pending"), "rollback");
-            try
-            {
-                for (int i = 0; i < 4; i++)
-                {
-                    File.Copy(Path.Combine(transaction, i + ".after"), Path.Combine(directory, CloudSnapshot.Files[i]) + ".sync", true);
-                    ReplaceFile(Path.Combine(directory, CloudSnapshot.Files[i]) + ".sync", Path.Combine(directory, CloudSnapshot.Files[i]));
-                    afterReplace?.Invoke(i);
-                }
-                File.Delete(Path.Combine(transaction, "pending"));
-            }
-            catch { Recover(directory); throw; }
+            File.Delete(Path.Combine(transaction, "pending"));
         }
+        catch { Recover(directory); throw; }
     }
 }

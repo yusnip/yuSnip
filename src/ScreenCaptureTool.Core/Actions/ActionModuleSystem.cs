@@ -281,8 +281,23 @@ public static class ActionModuleRegistry
     private static string QuoteArg(string raw) =>
         "'" + raw.Replace("'", "’").Replace("\r\n", "\\n").Replace("\n", "\\n").Replace("\r", "") + "'";
 
-    public static string UnescapeArgValue(string raw) =>
-        raw.Replace("\\n", Environment.NewLine);
+    // 仅多行参数需要转义反斜杠，不能改变普通目录参数或动作结果名称。
+    private static string EscapeMultiline(string value) => value.Replace("\\", "\\\\");
+
+    public static string UnescapeArgValue(string raw)
+    {
+        var result = new System.Text.StringBuilder(raw.Length);
+        for (int i = 0; i < raw.Length; i++)
+        {
+            if (raw[i] == '\\' && i + 1 < raw.Length)
+            {
+                if (raw[i + 1] == 'n') { result.AppendLine(); i++; continue; }
+                if (raw[i + 1] == '\\') i++;
+            }
+            result.Append(raw[i]);
+        }
+        return result.ToString();
+    }
 
     public static readonly ActionModuleDescriptor[] Modules =
     [
@@ -744,11 +759,11 @@ public static class ActionModuleRegistry
                 var args = new List<string> { isCustom ? "Custom" : "Result" };
                 if (!isCustom) args.Add(step.InputName ?? "");
                 string title = step.GetParam("title", "").Trim();
-                if (!string.IsNullOrEmpty(title)) args.Add("title=" + title);
+                if (!string.IsNullOrEmpty(title)) args.Add("title=" + EscapeMultiline(title));
                 if (isCustom)
                 {
                     string msg = step.GetParam("msg", "").Trim();
-                    if (!string.IsNullOrEmpty(msg)) args.Add("msg=" + msg);
+                    if (!string.IsNullOrEmpty(msg)) args.Add("msg=" + EscapeMultiline(msg));
                 }
                 string pos = step.GetParam("pos", "default");
                 if (!string.Equals(pos, "default", StringComparison.OrdinalIgnoreCase)) args.Add("pos=" + pos);
@@ -792,7 +807,7 @@ public static class ActionModuleRegistry
                     string prompt = step.GetParam("customPrompt", "").Trim();
                     return string.IsNullOrEmpty(prompt)
                         ? $"yuSnip.visionResult('Default', {QuoteArg(step.InputName ?? "")});"
-                        : $"yuSnip.visionResult('Custom', {QuoteArg(step.InputName ?? "")}, {QuoteArg("prompt=" + prompt)});";
+                        : $"yuSnip.visionResult('Custom', {QuoteArg(step.InputName ?? "")}, {QuoteArg("prompt=" + EscapeMultiline(prompt))});";
                 }
                 string m = mode.Equals("Prompt", StringComparison.OrdinalIgnoreCase) ? "Prompt"
                     : mode.Equals("Direct", StringComparison.OrdinalIgnoreCase) ? "Direct"

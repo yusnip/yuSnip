@@ -778,6 +778,7 @@ namespace ScreenCaptureTool.Core
         public long GoogleDriveLastSync = 0;
 
         private static AppSettings _cached;
+        private bool _loadFailed;
         private static readonly object _cacheLock = new();
 
         /// <summary>
@@ -791,6 +792,7 @@ namespace ScreenCaptureTool.Core
                 if (_cached != null) return _cached;
                 // 读盘可能触发迁移保存，先完成 I/O 再取缓存锁，避免与配置事务反向加锁。
                 var loaded = Load();
+                if (loaded._loadFailed) return loaded;
                 lock (_cacheLock)
                 {
                     return _cached ??= loaded;
@@ -802,6 +804,7 @@ namespace ScreenCaptureTool.Core
         public static AppSettings Reload()
         {
             var loaded = Load();
+            if (loaded._loadFailed) return _cached ?? loaded;
             lock (_cacheLock)
             {
                 _cached = loaded;
@@ -813,6 +816,7 @@ namespace ScreenCaptureTool.Core
         public static AppSettings ReloadInPlace()
         {
             var loaded = Load();
+            if (loaded._loadFailed) return _cached ?? loaded;
             lock (_cacheLock)
             {
                 if (_cached == null) _cached = loaded;
@@ -870,14 +874,16 @@ namespace ScreenCaptureTool.Core
             AppSettings s = new AppSettings();
             try
             {
-                if (!File.Exists(SettingsPath))
-                {
-                    s.Save();   // 首份配置落盘；缓存由 Save 负责建立（见方法末尾那段身份稳定性说明）
-                    return s;
-                }
-
                 string[] lines;
-                lock (CloudSync.CloudSnapshot.FileGate) lines = File.ReadAllLines(SettingsPath);
+                lock (CloudSync.CloudSnapshot.FileGate)
+                {
+                    try { lines = File.ReadAllLines(SettingsPath); }
+                    catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+                    {
+                        s.Save();
+                        return s;
+                    }
+                }
                 for (int i = 0; i < lines.Length; i++)
                 {
                     string line = lines[i];
@@ -893,7 +899,15 @@ namespace ScreenCaptureTool.Core
             }
             catch (Exception ex)
             {
-                AppLogger.Error("Failed to load settings.", ex);
+                AppLogger.Error("读取配置失败，跳过迁移和写回。", ex);
+                // 不让部分读取的实例覆盖磁盘或替换缓存。下一次 Load/Current 可重新读盘。
+                var fallback = new AppSettings();
+                lock (_cacheLock)
+                {
+                    if (_cached != null) fallback.CopyFrom(_cached);
+                }
+                fallback._loadFailed = true;
+                return fallback;
             }
 
             // 一次性迁移：旧版通用翻译密钥 → 分服务商独立字段，清空旧字段防止"幽灵密钥"
@@ -1211,6 +1225,7 @@ namespace ScreenCaptureTool.Core
 
         public void Save()
         {
+            if (_loadFailed) return;
             // 包住取值、写盘和缓存回填，事务应用期间不允许排队的旧快照随后整表写回。
             lock (CloudSync.CloudSnapshot.FileGate) SaveLocked();
         }
@@ -1249,6 +1264,7 @@ namespace ScreenCaptureTool.Core
                 lines.Add("ReuseLastAnnotationTool=" + ReuseLastAnnotationTool.ToString());
                 lines.Add("LastAnnotationTool=" + (LastAnnotationTool ?? ""));
                 lines.Add("MattingDefaultModel=" + NormalizeMattingDefaultModel(MattingDefaultModel));
+                lines.Add("MattingResultDestination=" + NormalizeMattingResult(MattingResultDestination));
                 lines.Add("ThemeMode=" + (ThemeMode ?? ""));
                 lines.Add("ToolbarLayout=" + ToolbarRegistry.Normalize(ToolbarLayout));
                 lines.Add("ToolbarGroups=" + ToolbarRegistry.SerializeLibrary(ToolbarRegistry.ParseLibrary(ToolbarGroups)));
@@ -1574,6 +1590,7 @@ namespace ScreenCaptureTool.Core
             ReuseLastAnnotationTool = other.ReuseLastAnnotationTool;
             LastAnnotationTool = other.LastAnnotationTool ?? "";
             MattingDefaultModel = NormalizeMattingDefaultModel(other.MattingDefaultModel);
+            MattingResultDestination = NormalizeMattingResult(other.MattingResultDestination);
             ThemeMode = other.ThemeMode;
             ToolbarLayout = other.ToolbarLayout;
             ClearAllAnnotationsMigrated = other.ClearAllAnnotationsMigrated;
@@ -1918,6 +1935,10 @@ namespace ScreenCaptureTool.Core
             else if (string.Equals(key, "MattingDefaultModel", StringComparison.OrdinalIgnoreCase))
             {
                 MattingDefaultModel = NormalizeMattingDefaultModel(value);
+            }
+            else if (string.Equals(key, "MattingResultDestination", StringComparison.OrdinalIgnoreCase))
+            {
+                MattingResultDestination = NormalizeMattingResult(value);
             }
             else if (string.Equals(key, "ThemeMode", StringComparison.OrdinalIgnoreCase))
             {

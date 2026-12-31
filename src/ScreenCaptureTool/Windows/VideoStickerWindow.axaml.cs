@@ -95,6 +95,8 @@ public partial class VideoStickerWindow : Window
     private bool _encoding;
     private CancellationTokenSource? _exportCancellation;
     private string? _lastDestPath;
+    private bool _lastCopyToClipboard;
+    private bool _lastOverwrite;
     private double _fallbackDurSec;
     /// <summary>Opened 时缓存的句柄（置顶守卫按它停）。</summary>
     private IntPtr _openedHwnd;
@@ -797,6 +799,7 @@ public partial class VideoStickerWindow : Window
             {
                 Title = "录屏另存为",
                 SuggestedFileName = SuggestedName(_format),
+                ShowOverwritePrompt = true,
                 FileTypeChoices = new[]
                 {
                     // 参考项目 Filter 文案原样继承（稿 3 D13）
@@ -807,12 +810,9 @@ public partial class VideoStickerWindow : Window
             });
             string? path = file?.Path.LocalPath;
             if (string.IsNullOrEmpty(path)) return;
-            if (!path.EndsWith(ExportService.ExtensionFor(_format), StringComparison.OrdinalIgnoreCase))
-            {
-                // 用户在对话框里改了扩展名不跟随格式时，以当前格式为准补正确扩展名（转码产物名实相符）
-                path = Path.ChangeExtension(path, ExportService.ExtensionFor(_format).TrimStart('.'));
-            }
-            await SaveCoreAsync(path);
+            bool confirmedPath = path.EndsWith(ExportService.ExtensionFor(_format), StringComparison.OrdinalIgnoreCase);
+            if (!confirmedPath) path = Path.ChangeExtension(path, ExportService.ExtensionFor(_format));
+            await SaveCoreAsync(path, overwrite: confirmedPath && File.Exists(path));
         }
         catch (Exception ex)
         {
@@ -821,17 +821,21 @@ public partial class VideoStickerWindow : Window
     }
 
     /// <summary>统一保存出口：MP4 无烙印 = 母带直拷秒存；GIF/WebP/烙印 MP4 = D17 工具条内进度转码。</summary>
-    private async Task SaveCoreAsync(string dest, bool copyToClipboard = false)
+    private async Task SaveCoreAsync(string dest, bool copyToClipboard = false, bool overwrite = false,
+        bool useOriginalMp4 = false)
     {
         if (_encoding) return;
         _lastDestPath = dest;
+        _lastCopyToClipboard = copyToClipboard;
+        _lastOverwrite = overwrite;
 
-        if (ExportService.IsPassthroughMp4(_format, ChkBurn.IsChecked == true))
+        if (ExportService.IsPassthroughMp4(_format, !useOriginalMp4 && ChkBurn.IsChecked == true))
         {
             try
             {
-                File.Copy(_masterPath, dest, true);
-                OnSaved(dest, copyToClipboard);
+                using var output = new PendingExport(dest);
+                File.Copy(_masterPath, output.TemporaryPath);
+                OnSaved(output.Commit(overwrite), copyToClipboard);
             }
             catch (Exception ex)
             {
@@ -882,10 +886,16 @@ public partial class VideoStickerWindow : Window
         string? err;
         try
         {
-            err = await ExportService.ExportAsync(_masterPath, dest, _format,
+            using var output = new PendingExport(dest);
+            err = await ExportService.ExportAsync(_masterPath, output.TemporaryPath, _format,
                 ChkBurn.IsChecked == true, _presetId, progress, manualFfmpegPath,
                 cancellation.Token, useWindowsGif: UseSystemPlayback);
+            if (err == null && !_closed && !cancellation.IsCancellationRequested)
+                dest = output.Commit(overwrite);
+            else if (err == null)
+                err = "已取消导出";
         }
+        catch (Exception ex) { err = ex.Message; }
         finally { _exportCancellation = null; }
         if (_closed) return;
         ExitEncodingMode();
@@ -980,7 +990,7 @@ public partial class VideoStickerWindow : Window
     {
         string dest = _lastDestPath ?? Path.Combine(DefaultSaveDir(), SuggestedName(_format));
         ExitEncodingModeSilently();
-        _ = SaveCoreAsync(dest);
+        _ = SaveCoreAsync(dest, _lastCopyToClipboard, _lastOverwrite);
     }
 
     private void OnEncMp4Click(object? sender, RoutedEventArgs e)
@@ -991,7 +1001,8 @@ public partial class VideoStickerWindow : Window
         _format = RecordFormat.Mp4;
         UpdateFormatUi();
         PersistFormat(RecordFormat.Mp4);   // 改存 MP4 同样更新默认格式（用户明显不再想要那个转码格式）
-        _ = SaveCoreAsync(dest); // 母带直拷 = 秒存（MP4 高画质档快速封装，计划 §3.11）
+        // 这一次直接使用母带，不修改用户的进度条偏好，也不沿用其他扩展名的覆盖确认。
+        _ = SaveCoreAsync(dest, _lastCopyToClipboard, useOriginalMp4: true);
     }
 
     private void ExitEncodingModeSilently()

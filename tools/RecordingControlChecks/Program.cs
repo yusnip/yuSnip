@@ -18,7 +18,7 @@ using ScreenCaptureTool.Windows;
 
 // dotnet run --project tools/RecordingControlChecks -p:Platform=x64
 // 使用真实功能入口和无屏幕窗口，录制器在内存中替代；不抓屏、不注册全局输入、不读取用户配置。
-internal static class Program
+internal static partial class Program
 {
     private const BindingFlags Instance = BindingFlags.Instance | BindingFlags.NonPublic;
     private const BindingFlags Static = BindingFlags.Static | BindingFlags.NonPublic;
@@ -36,6 +36,7 @@ internal static class Program
                 .UseSkia().SetupWithoutStarting();
             CheckSettings(output);
             CheckCaptureActions((App)Application.Current!);
+            CheckWorkflows();
             Console.WriteLine($"PASS: {checks} assertions; isolated settings, headless UI, in-memory recorder.");
             return 0;
         }

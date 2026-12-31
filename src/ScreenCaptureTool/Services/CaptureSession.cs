@@ -295,14 +295,17 @@ public sealed class CaptureSession
     }
 
     private readonly Action<string> _writeColorClipboard;
+    private readonly Func<Bitmap, bool, Task<bool>> _writeImageClipboard;
 
     public CaptureSession(AppSettings settings, IScreenCapturer? capturer = null)
         : this(settings, capturer, ClipboardService.SetText) { }
 
-    // 离线交互回归替换颜色输出，避免测试覆盖用户剪贴板。
-    internal CaptureSession(AppSettings settings, IScreenCapturer? capturer, Action<string> writeColorClipboard)
+    // 离线交互回归替换剪贴板输出，避免测试覆盖用户内容。
+    internal CaptureSession(AppSettings settings, IScreenCapturer? capturer, Action<string> writeColorClipboard,
+        Func<Bitmap, bool, Task<bool>>? writeImageClipboard = null)
     {
         _writeColorClipboard = writeColorClipboard;
+        _writeImageClipboard = writeImageClipboard ?? ClipboardService.SetImageAsync;
         _settings = settings ?? throw new ArgumentNullException(nameof(settings));
         _capturer = capturer ?? new ScreenCapturer();
         // 每次会话一份游标归零：让第一下 R 一定是"上一次截图成功的那个框"，而不是接着上一会话退到的位置往下走。
@@ -691,15 +694,20 @@ public sealed class CaptureSession
                     AppLogger.Warn("CaptureSession.RunAsync: 关闭 CaptureWindow 后启动长截图前处理异常：" + ex.Message);
                 }
                 using LongScrollResult longScrollResult = await new LongScrollSession(longScrollOptions, _settings).RunAsync();
+                if (longScrollResult.Canceled)
+                {
+                    AppLogger.Info("长截图：" + longScrollResult.Message);
+                    return null;
+                }
                 // 统计：长截图拿到成品（保存或出图）才算一次截图，中途取消不计
-                if (!longScrollResult.Canceled) UsageStatistics.RecordScreenshot();
-                bool createdLongSticker = !longScrollResult.Canceled && longScrollResult.HasBitmap;
+                UsageStatistics.RecordScreenshot();
+                bool createdLongSticker = longScrollResult.HasBitmap;
                 if (createdLongSticker)
                 {
                     ShowLongScrollSticker(longScrollResult, new Avalonia.PixelPoint(completion.Region.X, completion.Region.Y), frame?.DpiScale ?? window.RenderScaling);
                 }
                 // 文件按路径导入；复制分支由会话录入，贴图分支在所有权交接前录入。
-                if (!longScrollResult.Canceled && !string.IsNullOrWhiteSpace(longScrollResult.SavedPath))
+                if (!string.IsNullOrWhiteSpace(longScrollResult.SavedPath))
                 {
                     CaptureHistoryStore.TryImportFile(longScrollResult.SavedPath, CaptureHistorySource.LongScroll, _settings);
                 }
@@ -728,6 +736,11 @@ public sealed class CaptureSession
                     RecordFlowOutcome.Abandoned => "已放弃，未保存",
                     _ => "录制失败",
                 };
+                if (recordOutcome != RecordFlowOutcome.Completed)
+                {
+                    AppLogger.Info("录屏：" + recordMessage);
+                    return null;
+                }
                 return CaptureSessionResult.Record(recordMessage);
             }
             if (completion.Action == CaptureCompletionAction.Sticker)
@@ -766,10 +779,10 @@ public sealed class CaptureSession
             if (completion.Action == CaptureCompletionAction.SaveAs)
             {
                 string? explicitPath = completion.PickedColorHex;
-                string? savedAsPath = SaveResult(frame, completion.Region, annotations, window?.TextLayers, explicitPath);
+                string? savedAsPath = await SaveResultAsync(frame, completion.Region, annotations, window?.TextLayers, explicitPath);
                 return savedAsPath == null ? null : CaptureSessionResult.Saved(savedAsPath);
             }
-            string? savedPath = SaveResult(frame, completion.Region, annotations, window?.TextLayers);
+            string? savedPath = await SaveResultAsync(frame, completion.Region, annotations, window?.TextLayers);
             return savedPath == null ? null : CaptureSessionResult.Saved(savedPath);
         }
         finally
@@ -7190,6 +7203,24 @@ public sealed class CaptureSession
         }
     }
 
+    private async Task<(bool Copied, int Pad, SelectionEffects.CardGeometry Card)> CopyCroppedAsync(Bitmap cropped, CapturedFrame? frame, Rectangle screenRect,
+        int radiusPx, bool shadow)
+    {
+        // 只有圆角/阴影真的生效时成品才有透明像素，才需要附加保留 alpha 的格式；
+        // 未加效果时走老的单 CF_DIB 路径，与旧实现逐字节一致。
+        if (!await _writeImageClipboard(cropped, radiusPx > 0 || shadow)) return default;
+        // 记住截图区域，供 F3 快速贴图还原位置（剪贴板裸图不带位置信息）。
+        // 成品左上角对应的屏幕点在选区左上角的左上方一个边距处（描边外扩 + 阴影扩散各自贡献），
+        // 这里回退回去，F3 还原出来的内容才正好落在原来的选区上。
+        int pad = SelectionEffects.MarginOf(shadow, CaptureStrokePx, screenRect.Width, screenRect.Height);
+        // 卡片几何一并记住：剪贴板裸图不带这些参数，F3 贴图时窗体阴影要靠它才贴着圆角+描边的外沿。
+        var card = SelectionEffects.CardGeometryOf(
+            radiusPx, CaptureStrokePx, cropped.Width - pad * 2, cropped.Height - pad * 2);
+        LastCaptureMemory.Record(new Rectangle(screenRect.X - pad, screenRect.Y - pad, screenRect.Width, screenRect.Height),
+            cropped.Size, frame?.DpiScale ?? 1.0, card);
+        return (true, pad, card);
+    }
+
     private async Task<bool> CopyResultToClipboardAsync(CapturedFrame? frame, Rectangle screenRect, AnnotationDocument annotations, IReadOnlyList<TextLayerInfo>? textLayers)
     {
         Bitmap? cropped = null;
@@ -7201,18 +7232,8 @@ public sealed class CaptureSession
                 radiusPx, shadow, CaptureStrokePx, CaptureStrokeArgb, _activeWindow?.CurrentWatermark);
             if (cropped == null) return false;
 
-            // 只有圆角/阴影真的生效时成品才有透明像素，才需要附加保留 alpha 的格式；
-            // 未加效果时走老的单 CF_DIB 路径，与旧实现逐字节一致。
-            if (!await ClipboardService.SetImageAsync(cropped, preserveAlpha: radiusPx > 0 || shadow)) return false;
-            // 记住截图区域，供 F3 快速贴图还原位置（剪贴板裸图不带位置信息）。
-            // 成品左上角对应的屏幕点在选区左上角的左上方一个边距处（描边外扩 + 阴影扩散各自贡献），
-            // 这里回退回去，F3 还原出来的内容才正好落在原来的选区上。
-            int pad = SelectionEffects.MarginOf(shadow, CaptureStrokePx, screenRect.Width, screenRect.Height);
-            // 卡片几何一并记住：剪贴板裸图不带这些参数，F3 贴图时窗体阴影要靠它才贴着圆角+描边的外沿。
-            var card = SelectionEffects.CardGeometryOf(
-                radiusPx, CaptureStrokePx, cropped.Width - pad * 2, cropped.Height - pad * 2);
-            LastCaptureMemory.Record(new Rectangle(screenRect.X - pad, screenRect.Y - pad, screenRect.Width, screenRect.Height),
-                cropped.Size, frame?.DpiScale ?? 1.0, card);
+            var (copied, pad, card) = await CopyCroppedAsync(cropped, frame, screenRect, radiusPx, shadow);
+            if (!copied) return false;
             if (AppLogger.DetailedLoggingEnabled) AppLogger.Debug("CaptureSession.CopyResultToClipboard: 已复制截图到剪贴板");
             UsageStatistics.RecordScreenshot(); // 统计：截图成功输出一次
             // 历史：内部会同步克隆位图后交给后台写盘，故 finally 照常 Dispose 不受影响
@@ -7388,7 +7409,7 @@ public sealed class CaptureSession
         }
     }
 
-    private string? SaveResult(CapturedFrame? frame, Rectangle screenRect, AnnotationDocument annotations, IReadOnlyList<TextLayerInfo>? textLayers, string? explicitPath = null)
+    private async Task<string?> SaveResultAsync(CapturedFrame? frame, Rectangle screenRect, AnnotationDocument annotations, IReadOnlyList<TextLayerInfo>? textLayers, string? explicitPath = null)
     {
         Bitmap? cropped = null;
         try
@@ -7414,13 +7435,23 @@ public sealed class CaptureSession
                         frame.DpiScale, frame.CapturedAt);
                 }
 
-                ImageExportService.Save(cropped, path, metadata);
+                using var output = new PendingExport(path);
+                ImageExportService.Save(cropped, output.TemporaryPath, metadata);
+                path = output.Commit(overwrite: !string.IsNullOrWhiteSpace(explicitPath));
                 if (AppLogger.DetailedLoggingEnabled) AppLogger.Debug("CaptureSession: 保存成功 → " + path + (metadata != null ? "（含元数据）" : ""));
             }
             catch (Exception ex)
             {
                 AppLogger.Error("CaptureSession: 保存截图文件失败：" + ex.Message, ex);
-                return null;
+                throw;
+            }
+
+            if (_settings.CopyToClipboardAfterSave)
+            {
+                bool copied = false;
+                try { copied = (await CopyCroppedAsync(cropped, frame, screenRect, CaptureCornerRadiusPx, UseCaptureShadow)).Copied; }
+                catch (Exception ex) { AppLogger.Warn("保存后复制失败：" + ex.Message); }
+                if (!copied) StickerToastWindow.ShowAtTop("图片已保存，但复制到剪贴板失败");
             }
 
             UsageStatistics.RecordScreenshot(); // 统计：截图成功输出一次
@@ -9179,8 +9210,9 @@ public sealed class CaptureSession
             ? "Screenshot_{yyyyMMdd_HHmmss}"
             : settings.FileNameTemplate;
 
-        string stamp = DateTime.Now.ToString("yyyyMMdd_HHmmss");
-        string baseName = template.Replace("{yyyyMMdd_HHmmss}", stamp);
+        DateTime now = DateTime.Now;
+        string baseName = AppSettings.FormatHistoryFileNameBase(template, now, "截图");
+        if (string.IsNullOrEmpty(baseName)) baseName = "Screenshot_" + now.ToString("yyyyMMdd_HHmmss");
 
         // 截图统一保存为 PNG（保留元数据），扩展名固定。
         return baseName + ".png";

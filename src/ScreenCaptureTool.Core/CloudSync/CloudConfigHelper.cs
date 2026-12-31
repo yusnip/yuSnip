@@ -17,10 +17,6 @@ namespace ScreenCaptureTool.Core.CloudSync
         /// <summary>信封格式版本：v2 起在 ini 之外附带 actions / shortcuts 两段。</summary>
         private const int ConfigVersion = 2;
 
-        /// <summary>两份 ini 的头部标记：导入时用于校验解出的内容确实是该文件，避免把别的东西整体覆盖进去。</summary>
-        private const string ActionsHeader = "# yuSnip actions v";
-        private const string ShortcutsHeader = "# yuSnip shortcuts v";
-
         private const string AiProfilePrefix = "AiProfile_";
         private const string AiProfileApiKeySuffix = "_ApiKey";
 
@@ -33,6 +29,8 @@ namespace ScreenCaptureTool.Core.CloudSync
         private static readonly string[] ExcludedKeys =
         {
             "SaveDirectory",
+            "RecSaveDirectory",
+            "CaptureHistoryDirectory",
             "CloudAutoSync",
             "GoogleDriveClientId",
             "GoogleDriveClientSecret",
@@ -157,7 +155,7 @@ namespace ScreenCaptureTool.Core.CloudSync
                 string iniContent;
                 try
                 {
-                    iniContent = Encoding.UTF8.GetString(Convert.FromBase64String(base64));
+                    iniContent = new UTF8Encoding(false, true).GetString(Convert.FromBase64String(base64));
                 }
                 catch (FormatException)
                 {
@@ -166,6 +164,9 @@ namespace ScreenCaptureTool.Core.CloudSync
 
                 // 剔除云端内容中的敏感/机器特定 key（兼容历史云端文件中已包含的凭据），
                 // 再回填本地当前值，确保本机登录状态不被旧数据覆盖
+                if (CloudSnapshot.ParseSettings(iniContent).Count == 0)
+                    return CloudSyncResult.Fail("配置文件没有有效的设置");
+                CloudConfigTransaction.Recover(AppSettings.SettingsDirectory);
                 iniContent = StripIniLines(iniContent, ExcludedKeys);
                 foreach (string key in ExcludedKeys)
                 {
@@ -187,20 +188,18 @@ namespace ScreenCaptureTool.Core.CloudSync
                 // 信封未携带的密钥与凭据（选了"不同步"或 v1 老信封）保留本机现值
                 iniContent = BackfillMissingSecrets(iniContent);
 
-                // 写入 INI 文件
-                Directory.CreateDirectory(AppSettings.SettingsDirectory);
-                File.WriteAllText(AppSettings.SettingsPath, iniContent, Encoding.UTF8);
-
-                bool actionsRestored = TryRestoreSidecar(root, "actions", ActionsIniPath, ActionsHeader);
-                bool shortcutsRestored = TryRestoreSidecar(root, "shortcuts", ShortcutsIniPath, ShortcutsHeader);
-                // 老信封没有这一段 ⇒ 不动本机预设（TryRestoreSidecar 缺段即返回 false）
-                bool presetsRestored = TryRestoreSidecar(root, "recordPresets", RecordPresetsIniPath, Recording.RecordPresets.FileHeader);
-                if (presetsRestored) Recording.RecordPresets.Reload();
+                // 全部校验通过再开始写入，避免附带段损坏时只恢复了主配置。
+                string? actions = ReadSidecar(root, "actions", 1);
+                string? shortcuts = ReadSidecar(root, "shortcuts", 2);
+                string? presets = ReadSidecar(root, "recordPresets", 3);
+                CloudConfigTransaction.ApplyFilesLocked(AppSettings.SettingsDirectory,
+                    [iniContent, actions, shortcuts, presets]);
+                if (presets != null) Recording.RecordPresets.Reload();
 
                 var result = CloudSyncResult.Success();
                 // v1 老信封只含 settings 段，动作表与快捷键未被恢复，供调用方如实提示
                 result.LegacyEnvelope = version < 2;
-                result.SidecarsRestored = actionsRestored || shortcutsRestored || presetsRestored;
+                result.SidecarsRestored = actions != null || shortcuts != null || presets != null;
                 return result;
             }
             catch (JsonException ex)
@@ -213,43 +212,16 @@ namespace ScreenCaptureTool.Core.CloudSync
             }
         }
 
-        /// <summary>
-        /// 恢复信封中的附带段（动作表 / 内置快捷键）。段缺失或为空表示"本次不涉及"，本机文件保持原样。
-        /// </summary>
-        private static bool TryRestoreSidecar(JsonElement root, string sectionName, string targetPath, string expectedHeader)
+        // 老备份可以缺段。非空段必须符合与自动同步相同的格式与版本，写回时保留注释。
+        private static string? ReadSidecar(JsonElement root, string sectionName, int index)
         {
-            try
-            {
-                if (!root.TryGetProperty(sectionName, out var section)) return false;
-                string base64 = section.GetString() ?? "";
-                if (string.IsNullOrWhiteSpace(base64)) return false;
-
-                string content;
-                try
-                {
-                    content = Encoding.UTF8.GetString(Convert.FromBase64String(base64));
-                }
-                catch (FormatException)
-                {
-                    AppLogger.Warn($"CloudConfigHelper：{sectionName} 段 Base64 解码失败，跳过该项恢复");
-                    return false;
-                }
-
-                if (!content.TrimStart('\uFEFF', ' ', '\t', '\r', '\n').StartsWith(expectedHeader, StringComparison.Ordinal))
-                {
-                    AppLogger.Warn($"CloudConfigHelper：{sectionName} 段缺少预期文件头标记，跳过该项恢复以免覆盖本机数据");
-                    return false;
-                }
-
-                Directory.CreateDirectory(AppSettings.SettingsDirectory);
-                File.WriteAllText(targetPath, content, new UTF8Encoding(false));
-                return true;
-            }
-            catch (Exception ex)
-            {
-                AppLogger.Warn($"CloudConfigHelper：恢复 {sectionName} 段失败：" + ex.Message);
-                return false;
-            }
+            if (!root.TryGetProperty(sectionName, out var section)) return null;
+            string? encoded = section.GetString();
+            if (string.IsNullOrWhiteSpace(encoded)) return null;
+            string content = new UTF8Encoding(false, true).GetString(Convert.FromBase64String(encoded));
+            if (string.IsNullOrWhiteSpace(content)) return null;
+            CloudSnapshot.CanonicalSidecar(content, index);
+            return content;
         }
 
         /// <summary>

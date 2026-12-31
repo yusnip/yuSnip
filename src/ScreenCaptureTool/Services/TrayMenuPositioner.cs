@@ -10,17 +10,15 @@ using ScreenCaptureTool.Platform;
 namespace ScreenCaptureTool.Services;
 
 /// <summary>
-/// 托盘右键菜单原位稳锚定位（Issue #146）。
+/// 托盘右键菜单固定到所选显示器的任务栏角落（Issue #146）。
 ///
 /// 背景：Avalonia 11.2.8 的 <c>TrayIconImpl.OnRightClicked()</c> 先把 <c>TrayPopupRoot.Position</c>
 /// 设为光标位置再 <c>Show()</c>，而 <c>TrayPopupRoot.ArrangeCore()</c> 每次重排都会把当前
 /// <c>Position</c> 重新当成锚点喂给 <c>ManagedPopupPositioner.Update</c>（且硬编码使用主屏缩放），
 /// 导致菜单在多次重排、多屏异 DPI、图标偏左或「∧」折叠区点击时发生漂移。
 ///
-/// 这里在右键瞬间快照光标物理坐标与目标屏真实工作区/缩放，通过公开的
-/// <see cref="Win32Properties.AddWndProcHookCallback"/> 拦截 <c>WM_WINDOWPOSCHANGING</c>，
-/// 在窗口落屏前把本次弹出锁死在贴近点击位置的一次性稳锚点上：
-/// 既跟手又零漂移、零闪跳、零私有反射、NativeAOT 安全。
+/// 右键位置只决定显示器与缩放。每次 WM_WINDOWPOSCHANGING 都按工作区和菜单实际大小
+/// 重新计算同一个边角，避免点击位置、菜单宽度或折叠区位置改变定位基准。
 /// </summary>
 internal static class TrayMenuPositioner
 {
@@ -39,7 +37,6 @@ internal static class TrayMenuPositioner
         bool hasScreenScaling = false;
 
         bool hasCursor = NativeMethods.GetCursorPos(out NativeMethods.POINT pt);
-        System.Drawing.Point? anchorCursor = hasCursor ? new System.Drawing.Point(pt.X, pt.Y) : null;
         if (hasCursor)
         {
             (monitor, work) = MonitorHelper.GetMonitorAndWorkAreaForRegion(new Rectangle(pt.X, pt.Y, 1, 1));
@@ -105,7 +102,7 @@ internal static class TrayMenuPositioner
                     height = currentRect.Height;
                 }
 
-                var (targetX, targetY) = ComputeAnchoredPosition(monitor, work, anchorCursor, width, height, marginPx);
+                var (targetX, targetY) = ComputeAnchoredPosition(monitor, work, width, height, marginPx);
 
                 bool changingPosOrSize = (wp.flags & (NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE))
                     != (NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE);
@@ -152,91 +149,22 @@ internal static class TrayMenuPositioner
         }
     }
 
-    /// <summary>
-    /// 按右键快照光标、目标显示器及工作区计算原位稳锚坐标（物理像素）。
-    /// - 有光标：贴近任务栏或折叠区点击点弹出，靠工作区边缘自动贴齐，不溢出；
-    /// - 无光标（兜底）：回退到任务栏托盘角（顶部→右上、左侧→左下、其余→右下）。
-    /// </summary>
+    /// <summary>物理像素坐标。顶部任务栏靠右上，左侧靠左下，其余靠右下。</summary>
     internal static (int X, int Y) ComputeAnchoredPosition(
-        Rectangle monitor,
-        Rectangle work,
-        System.Drawing.Point? cursor,
-        int menuWidth,
-        int menuHeight,
-        int marginPx)
+        Rectangle monitor, Rectangle work, int menuWidth, int menuHeight, int marginPx)
     {
-        if (work.Width <= 0 || work.Height <= 0)
-            work = monitor;
+        if (work.Width <= 0 || work.Height <= 0) work = monitor;
 
-        int x;
-        int y;
+        bool bottomBar = work.Bottom < monitor.Bottom;
+        bool topBar = !bottomBar && work.Top > monitor.Top;
+        bool leftBar = !bottomBar && !topBar && work.Left > monitor.Left && work.Right == monitor.Right;
 
-        if (!cursor.HasValue)
-        {
-            bool bottomBar = monitor.Bottom - work.Bottom > 0;
-            bool topBar = work.Top - monitor.Top > 0;
-            bool leftBar = work.Left - monitor.Left > 0;
-            bool rightBar = monitor.Right - work.Right > 0;
-
-            if (topBar && !bottomBar)
-            {
-                x = work.Right - menuWidth - marginPx;
-                y = work.Top + marginPx;
-            }
-            else if (leftBar && !rightBar && !bottomBar)
-            {
-                x = work.Left + marginPx;
-                y = work.Bottom - menuHeight - marginPx;
-            }
-            else
-            {
-                x = work.Right - menuWidth - marginPx;
-                y = work.Bottom - menuHeight - marginPx;
-            }
-        }
-        else
-        {
-            System.Drawing.Point pt = cursor.Value;
-
-            if (pt.Y >= work.Bottom)
-            {
-                // 底部任务栏：菜单底边紧贴任务栏上方（不受图标内上下点击像素波动影响）
-                y = work.Bottom - menuHeight - marginPx;
-            }
-            else if (pt.Y < work.Top)
-            {
-                // 顶部任务栏：菜单顶边紧贴任务栏下方
-                y = work.Top + marginPx;
-            }
-            else
-            {
-                // 工作区内部（如 Windows 11「∧」折叠托盘区或自动隐藏任务栏）：优先向上展开
-                int aboveY = pt.Y - menuHeight - marginPx;
-                y = aboveY >= work.Top + marginPx ? aboveY : pt.Y + marginPx;
-            }
-
-            if (pt.X < work.Left)
-            {
-                // 左侧任务栏：紧贴任务栏右侧
-                x = work.Left + marginPx;
-            }
-            else if (pt.X >= work.Right)
-            {
-                // 右侧任务栏：紧贴任务栏左侧
-                x = work.Right - menuWidth - marginPx;
-            }
-            else
-            {
-                // 以点击点水平居中，后续由安全钳制自然贴紧工作区左右边缘
-                x = pt.X - menuWidth / 2;
-            }
-        }
-
-        int minX = work.Left + marginPx;
-        int maxX = Math.Max(minX, work.Right - menuWidth - marginPx);
-        int minY = work.Top + marginPx;
-        int maxY = Math.Max(minY, work.Bottom - menuHeight - marginPx);
-
-        return (Math.Clamp(x, minX, maxX), Math.Clamp(y, minY, maxY));
+        // 工作区较小时先收掉边距，尽量让菜单完整可见。
+        int availableX = Math.Max(0, work.Width - menuWidth);
+        int availableY = Math.Max(0, work.Height - menuHeight);
+        int insetX = Math.Min(marginPx, availableX / 2);
+        int insetY = Math.Min(marginPx, availableY / 2);
+        return (work.Left + (leftBar ? insetX : availableX - insetX),
+                work.Top + (topBar ? insetY : availableY - insetY));
     }
 }

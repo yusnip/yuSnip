@@ -5456,6 +5456,7 @@ public partial class CaptureHistoryWindow : Window
 
 
         CaptureHistoryStore.ItemRecorded -= OnHistoryItemRecorded;
+        CaptureHistoryStore.ItemUpdated -= OnHistoryItemUpdated;
 
 
 
