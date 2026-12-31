@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Avalonia;
@@ -75,6 +76,14 @@ public partial class SettingsWindow : Window
     private bool _aiLoaded;
     private bool _toolbarLoaded;
     private bool _statsLoaded;
+    private bool _recPresetsLoaded;
+    private bool _translateLoaded;
+    private bool _cloudSyncLoaded;
+    private bool _depTrackHandlersAttached;
+    private bool _searchIndexBuilt;
+
+    private static string? _cachedGDriveAvatarUrl;
+    private static Avalonia.Media.Imaging.Bitmap? _cachedGDriveAvatarBitmap;
 
     // —— 快捷键与动作页状态 ——
     // 列表直接在内存中维护，发生变动时实时落盘并通知宿主重新注册热键
@@ -118,18 +127,54 @@ public partial class SettingsWindow : Window
     public event EventHandler? ActionsChanged;
 
     private readonly SettingsPage? _initialPage;
-    private readonly System.Drawing.Point? _launchCursor;
+    private System.Drawing.Point? _launchCursor;
+    private Win32Properties.CustomWndProcHookCallback? _initialPosGuardHook;
+    private DispatcherTimer? _initialPosGuardTimer;
+    private bool _initialPosGuardActive;
+    private bool _selfPositioning;
+    private int _externalMoveInterceptLogs;
+    private System.Drawing.Rectangle _guardWorkArea;
+    private DateTime _lastLoadedSettingsWriteUtc;
 
-    public SettingsWindow(bool initialNavigateToStats = false, SettingsPage? initialPage = null)
-        : this(initialNavigateToStats, initialPage, initializeRuntime: true)
+    // —— 隐藏复用与空闲预热状态 ——
+    private bool _allowRealClose;
+    private bool _preparingForFirstShow;
+    private bool _prewarmCompleted;
+    private TaskCompletionSource? _firstShowPrewarmTcs;
+    private IDisposable? _firstShowPrewarmTimeout;
+    private bool _settingsDirtyWhileHidden;
+
+    internal bool IsOpenToUser => IsVisible && !_preparingForFirstShow;
+    public event EventHandler? HiddenByUser;
+    internal void MarkSettingsDirty() => _settingsDirtyWhileHidden = true;
+
+    public SettingsWindow(bool initialNavigateToStats = false, SettingsPage? initialPage = null, System.Drawing.Point? launchCursor = null)
+        : this(initialNavigateToStats, initialPage, initializeRuntime: true, launchCursor: launchCursor)
     {
     }
 
     /// <summary>离屏验收使用真实窗口与导航，但不读写配置、不连接账户、不启动后台服务。</summary>
-    internal SettingsWindow(bool initialNavigateToStats, SettingsPage? initialPage, bool initializeRuntime)
+    internal SettingsWindow(bool initialNavigateToStats, SettingsPage? initialPage, bool initializeRuntime, System.Drawing.Point? launchCursor = null)
     {
         _runtimeEnabled = initializeRuntime;
         _initialPage = initialPage ?? (initialNavigateToStats ? SettingsPage.Stats : null);
+        // 在 InitializeComponent()（耗时 200~500ms）之前快照光标坐标，避免多屏下快速移鼠跑屏
+        if (initializeRuntime)
+        {
+            if (launchCursor.HasValue)
+            {
+                _launchCursor = launchCursor;
+            }
+            else if (NativeMethods.TryGetFreshMessagePos(out var msgPt, 250)
+                && ScreenCaptureTool.Platform.MonitorHelper.GetMonitorInfoAtPoint(msgPt.X, msgPt.Y).HasValue)
+            {
+                _launchCursor = new System.Drawing.Point(msgPt.X, msgPt.Y);
+            }
+            else if (NativeMethods.GetCursorPos(out NativeMethods.POINT cursorPt))
+            {
+                _launchCursor = new System.Drawing.Point(cursorPt.X, cursorPt.Y);
+            }
+        }
         InitializeComponent();
         AddHandler(PointerPressedEvent, OnWeatherSearchFollowupPressed, Avalonia.Interactivity.RoutingStrategies.Tunnel);
         AddHandler(PointerReleasedEvent, OnWeatherSearchFollowupReleased, Avalonia.Interactivity.RoutingStrategies.Tunnel, handledEventsToo: true);
@@ -140,16 +185,14 @@ public partial class SettingsWindow : Window
             _isLoading = true;
             SetNavActiveOnly(_initialPage ?? SettingsPage.Overview);
             BuildSearchIndex();
+            _searchIndexBuilt = true;
             AddHandler(KeyDownEvent, OnGlobalKeyDown, Avalonia.Interactivity.RoutingStrategies.Tunnel);
             return;
         }
         _toolbarDrag.Canceled += ResetToolbarDrag;
 
-        // 1. 尺寸自适应提前执行：快照打开瞬间鼠标所在显示器，在 Native HWND 建立前锁定最终尺寸与居中位置，
+        // 1. 尺寸自适应提前执行：按构造初期快照的鼠标所在显示器，在 Native HWND 建立前锁定最终尺寸与居中位置，
         // 彻底消除 Show 之后的窗口二次跳变、跨屏跑回主屏及与 CenterScreen 打架偏位。
-        _launchCursor = NativeMethods.GetCursorPos(out NativeMethods.POINT cursorPt)
-            ? new System.Drawing.Point(cursorPt.X, cursorPt.Y)
-            : null;
         FitWindowToScreen();
 
         // 2. 数据与图标预载：在 Show 之前完成 UI 控件赋值，首帧绘制即呈现完整内容。
@@ -161,6 +204,8 @@ public partial class SettingsWindow : Window
         Opened += OnWindowOpened;
         PropertyChanged += (_, e) =>
         {
+            if (e.Property == WindowStateProperty && WindowState != WindowState.Normal)
+                DisarmInitialPositionGuard();
             if (e.Property == WindowStateProperty || e.Property == IsVisibleProperty) UpdateOverviewMotion();
         };
         Classes.CollectionChanged += (_, _) => UpdateOverviewMotion();
@@ -175,6 +220,11 @@ public partial class SettingsWindow : Window
         _automaticCloud = (Application.Current as App)?.AutoCloudSync;
         if (_automaticCloud != null) _automaticCloud.Changed += UpdateAutomaticCloudUi;
         UpdateAutomaticCloudUi();
+        if (Application.Current is App perfApp)
+        {
+            perfApp.PerformanceOverlayStateChanged += OnPerformanceOverlayStateChanged;
+            SyncPerfOverlayButtonUi(perfApp.IsPerformanceOverlayOpen);
+        }
 
         // 大数值仪表盘：滑块值变化 → 同步大数值显示并实时保存
         NsdElementDwellMs.ValueChanged += (_, _) =>
@@ -208,8 +258,6 @@ public partial class SettingsWindow : Window
 
         // 录制热键时在窗口级别捕获按键
         AddHandler(KeyDownEvent, OnGlobalKeyDown, Avalonia.Interactivity.RoutingStrategies.Tunnel);
-        
-        BuildSearchIndex();
 
         this.PropertyChanged += (s, e) =>
         {
@@ -236,12 +284,280 @@ public partial class SettingsWindow : Window
 
     private void OnWindowOpened(object? sender, EventArgs e)
     {
+        if (_preparingForFirstShow) return;
         if (_initialPage.HasValue)
         {
             NavigateToPage(_initialPage.Value);
         }
         if (_activePage == SettingsPage.Overview) RefreshOverviewUi();
         UpdateOverviewMotion();
+    }
+
+    /// <summary>
+    /// 启动空闲离屏预热：提前完成 HWND、样式模板与首帧渲染管线准备，
+    /// 不激活、不占任务栏、不触发概览天气/更新检查/位置守卫拦截。
+    /// </summary>
+    internal Task PrepareForFirstShowAsync()
+    {
+        Dispatcher.UIThread.VerifyAccess();
+        if (_prewarmCompleted || IsVisible || !_runtimeEnabled)
+            return Task.CompletedTask;
+
+        _preparingForFirstShow = true;
+        _firstShowPrewarmTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var completion = _firstShowPrewarmTcs.Task;
+
+        var virtualScreen = ScreenCaptureTool.Platform.MonitorHelper.GetVirtualScreenRect();
+        DisarmInitialPositionGuard();
+        ShowInTaskbar = false;
+        ShowActivated = false;
+        IsHitTestVisible = false;
+        Position = new PixelPoint(checked(virtualScreen.Right + 64), virtualScreen.Y);
+
+        if (!Services.WindowPresentationHelper.TrySetCloaked(this, true))
+        {
+            ShowInTaskbar = true;
+            ShowActivated = true;
+            IsHitTestVisible = true;
+            _preparingForFirstShow = false;
+            _firstShowPrewarmTcs.TrySetResult();
+            _firstShowPrewarmTcs = null;
+            AppLogger.Warn("SettingsWindow: 原生隐匿不可用，跳过离屏预热");
+            return completion;
+        }
+
+        try
+        {
+            Show();
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("SettingsWindow: 离屏预热 Show 失败: " + ex.Message);
+            FinishFirstShowPrewarm(forImmediateShow: false);
+            return completion;
+        }
+
+        try
+        {
+            RequestAnimationFrame(_ =>
+            {
+                if (!_preparingForFirstShow) return;
+                RequestAnimationFrame(__ => FinishFirstShowPrewarm(forImmediateShow: false));
+            });
+        }
+        catch
+        {
+            FinishFirstShowPrewarm(forImmediateShow: false);
+            return completion;
+        }
+
+        _firstShowPrewarmTimeout = DispatcherTimer.RunOnce(
+            () => FinishFirstShowPrewarm(forImmediateShow: false), TimeSpan.FromMilliseconds(1000));
+        return completion;
+    }
+
+    private void FinishFirstShowPrewarm(bool forImmediateShow)
+    {
+        if (!_preparingForFirstShow) return;
+        _firstShowPrewarmTimeout?.Dispose();
+        _firstShowPrewarmTimeout = null;
+
+        try
+        {
+            if (!forImmediateShow)
+            {
+                Hide();
+            }
+        }
+        catch { }
+
+        ShowInTaskbar = true;
+        ShowActivated = true;
+        IsHitTestVisible = true;
+        if (!forImmediateShow)
+        {
+            var (work, scale) = ResolveTargetWorkAreaAndScaling();
+            if (work.Width > 0 && work.Height > 0)
+            {
+                var (tw, th, x, y) = ComputeCenteredPlacement(work, scale, Width, Height, MinWidth, MinHeight);
+                IntPtr hwnd = TryGetPlatformHandle()?.Handle ?? IntPtr.Zero;
+                if (hwnd != IntPtr.Zero && NativeMethods.GetWindowRect(hwnd, out var rc) && rc.Width > 0 && rc.Height > 0)
+                {
+                    x = work.Left + Math.Max(0, (work.Width - rc.Width) / 2);
+                    y = work.Top + Math.Max(0, (work.Height - rc.Height) / 2);
+                }
+                _selfPositioning = true;
+                try
+                {
+                    if (Math.Abs(tw - Width) > 0.5) Width = tw;
+                    if (Math.Abs(th - Height) > 0.5) Height = th;
+                    if (hwnd != IntPtr.Zero)
+                        NativeMethods.SetWindowPos(hwnd, IntPtr.Zero, x, y, 0, 0,
+                            NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOZORDER | NativeMethods.SWP_NOACTIVATE);
+                    Position = new PixelPoint(x, y);
+                }
+                finally { _selfPositioning = false; }
+            }
+            DisarmInitialPositionGuard();
+        }
+        Services.WindowPresentationHelper.TrySetCloaked(this, false);
+        _preparingForFirstShow = false;
+        _prewarmCompleted = true;
+        _firstShowPrewarmTcs?.TrySetResult();
+        _firstShowPrewarmTcs = null;
+    }
+
+    internal void ForceRealClose()
+    {
+        if (_preparingForFirstShow)
+            FinishFirstShowPrewarm(forImmediateShow: false);
+        _allowRealClose = true;
+        Close();
+    }
+
+    protected override void OnClosing(WindowClosingEventArgs e)
+    {
+        if (_runtimeEnabled && !_allowRealClose && !App.IsShuttingDown)
+        {
+            e.Cancel = true;
+            SuspendForHide();
+            base.OnClosing(e);
+            return;
+        }
+        base.OnClosing(e);
+    }
+
+    private void SuspendForHide()
+    {
+        DisarmInitialPositionGuard();
+        _overviewClosed = true;
+        if (_recordingBuiltin != null)
+        {
+            _recordingBuiltin = null;
+            UpdateBuiltinRecordingTip(null);
+        }
+        if (ConfirmOverlay != null) ConfirmOverlay.IsVisible = false;
+        _confirmAction = null;
+        _confirmCancelAction = null;
+        _uninstallId = null;
+        ClearSearchHighlight();
+        ClearSearchState();
+        if (TxtSearchBox != null) TxtSearchBox.Text = string.Empty;
+        HideStatus();
+        _weatherCts?.Cancel();
+        CloseWeatherPicker(false);
+        SkyOverview.IsAnimated = false;
+        _overviewClock?.Stop();
+        _overviewUpdateCts?.Cancel();
+        if (_overviewSubscribed)
+        {
+            DependencyManager.Changed -= OnOverviewDependencyChanged;
+            DependencyManager.ProgressTick -= OnOverviewDependencyChanged;
+            _overviewSubscribed = false;
+        }
+        if (_depsSubscribed)
+        {
+            DependencyManager.Changed -= OnDependencyChanged;
+            DependencyManager.ProgressTick -= OnDependencyProgress;
+            _depsSubscribed = false;
+        }
+        _gdriveService?.CancelLogin();
+        AutoSaveSettings();
+        Hide();
+        HiddenByUser?.Invoke(this, EventArgs.Empty);
+        Services.TranslationFlow.TryResumePendingIfReady();
+    }
+
+    internal void PrepareForReopen(SettingsPage? targetPage, System.Drawing.Point? launchCursor)
+    {
+        if (_preparingForFirstShow)
+        {
+            FinishFirstShowPrewarm(forImmediateShow: true);
+            try { Hide(); } catch { }
+        }
+
+        if (launchCursor.HasValue)
+        {
+            _launchCursor = launchCursor;
+        }
+        else if (NativeMethods.TryGetFreshMessagePos(out var msgPt, 250)
+            && ScreenCaptureTool.Platform.MonitorHelper.GetMonitorInfoAtPoint(msgPt.X, msgPt.Y).HasValue)
+        {
+            _launchCursor = new System.Drawing.Point(msgPt.X, msgPt.Y);
+        }
+        else if (NativeMethods.GetCursorPos(out NativeMethods.POINT cursorPt))
+        {
+            _launchCursor = new System.Drawing.Point(cursorPt.X, cursorPt.Y);
+        }
+
+        _overviewClosed = false;
+        if (!ShowInTaskbar) ShowInTaskbar = true;
+        ShowActivated = true;
+        IsHitTestVisible = true;
+        if (WindowState == WindowState.Minimized)
+            WindowState = WindowState.Normal;
+
+        bool needReload = _settingsDirtyWhileHidden || TryGetSettingsWriteUtc() != _lastLoadedSettingsWriteUtc;
+        if (_settingsDirtyWhileHidden)
+        {
+            _settingsDirtyWhileHidden = false;
+            AppLogger.Info("SettingsWindow.PrepareForReopen: 同步隐藏期间的云端配置变更");
+        }
+        if (needReload)
+            ReloadAllFromDisk(preserveIdentity: true);
+
+        UpdateAutomaticCloudUi();
+        if (Application.Current is App perfApp)
+            SyncPerfOverlayButtonUi(perfApp.IsPerformanceOverlayOpen);
+
+        SettingsPage page = targetPage ?? SettingsPage.Overview;
+        HideStatus();
+        EnsurePageLoaded(page);
+        SetNavActiveOnly(page);
+        FitWindowToScreen();
+    }
+
+    internal void OnPresentedToUser()
+    {
+        if (_preparingForFirstShow) return;
+        Classes.Set("reduceMotion", !SystemMotionEnabled());
+        if (_activePage == SettingsPage.Overview) RefreshOverviewUi();
+        UpdateOverviewMotion();
+        DispatcherTimer.RunOnce(() =>
+        {
+            if (!IsOpenToUser || !_initialPosGuardActive || WindowState != WindowState.Normal) return;
+            IntPtr hwnd = TryGetPlatformHandle()?.Handle ?? IntPtr.Zero;
+            if (hwnd == IntPtr.Zero || !NativeMethods.GetWindowRect(hwnd, out var rc) || rc.Width <= 0 || rc.Height <= 0) return;
+            if (_guardWorkArea.Width <= 0 || _guardWorkArea.Height <= 0) return;
+            int targetX = _guardWorkArea.Left + Math.Max(0, (_guardWorkArea.Width - rc.Width) / 2);
+            int targetY = _guardWorkArea.Top + Math.Max(0, (_guardWorkArea.Height - rc.Height) / 2);
+            if (rc.Left != targetX || rc.Top != targetY)
+            {
+                AppLogger.Info($"SettingsWindow: 呈现后 250ms 复核纠正偏移 ({rc.Left},{rc.Top}) → ({targetX},{targetY})");
+                EnsureCenteredBeforeReveal();
+            }
+        }, TimeSpan.FromMilliseconds(250));
+    }
+
+    internal string FormatCurrentWindowRect()
+    {
+        try
+        {
+            IntPtr hwnd = TryGetPlatformHandle()?.Handle ?? IntPtr.Zero;
+            if (hwnd != IntPtr.Zero && NativeMethods.GetWindowRect(hwnd, out var rc))
+                return $"({rc.Left},{rc.Top}){rc.Width}x{rc.Height}";
+        }
+        catch { }
+        return "unknown";
+    }
+
+    private static DateTime TryGetSettingsWriteUtc()
+    {
+        try
+        {
+            return File.Exists(AppSettings.SettingsPath) ? File.GetLastWriteTimeUtc(AppSettings.SettingsPath) : DateTime.MinValue;
+        }
+        catch { return DateTime.MinValue; }
     }
 
     private static Avalonia.Controls.WindowIcon? _cachedDarkIcon;
@@ -363,9 +679,35 @@ public partial class SettingsWindow : Window
             var (targetWidth, targetHeight, x, y) = ComputeCenteredPlacement(
                 work, scale, Width, Height, MinWidth, MinHeight);
 
-            if (Math.Abs(targetWidth - Width) > 0.5) Width = targetWidth;
-            if (Math.Abs(targetHeight - Height) > 0.5) Height = targetHeight;
-            Position = new PixelPoint(x, y);
+            ArmInitialPositionGuard(work);
+            _selfPositioning = true;
+            try
+            {
+                bool resized = false;
+                if (Math.Abs(targetWidth - Width) > 0.5) { Width = targetWidth; resized = true; }
+                if (Math.Abs(targetHeight - Height) > 0.5) { Height = targetHeight; resized = true; }
+
+                IntPtr hwnd = TryGetPlatformHandle()?.Handle ?? IntPtr.Zero;
+                if (!resized && hwnd != IntPtr.Zero && NativeMethods.GetWindowRect(hwnd, out var rc)
+                    && rc.Width > 0 && rc.Height > 0)
+                {
+                    x = work.Left + Math.Max(0, (work.Width - rc.Width) / 2);
+                    y = work.Top + Math.Max(0, (work.Height - rc.Height) / 2);
+                }
+
+                if (hwnd != IntPtr.Zero && NativeMethods.GetWindowRect(hwnd, out var curRc)
+                    && (curRc.Left != x || curRc.Top != y))
+                {
+                    NativeMethods.SetWindowPos(hwnd, IntPtr.Zero, x, y, 0, 0,
+                        NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOZORDER | NativeMethods.SWP_NOACTIVATE);
+                }
+
+                Position = new PixelPoint(x, y);
+            }
+            finally
+            {
+                _selfPositioning = false;
+            }
         }
         catch (Exception ex)
         {
@@ -375,7 +717,7 @@ public partial class SettingsWindow : Window
 
     /// <summary>
     /// 在 DWM 揭开 cloak 前最后一瞬按实际物理窗口尺寸复核居中位置，
-    /// 兜底跨不同 DPI 副屏触发 WM_DPICHANGED 后的微调偏差。
+    /// 兜底跨不同 DPI 副屏触发 WM_DPICHANGED 后的微调偏差及外部钩子篡改。
     /// </summary>
     internal void EnsureCenteredBeforeReveal()
     {
@@ -384,30 +726,181 @@ public partial class SettingsWindow : Window
             var (work, _) = ResolveTargetWorkAreaAndScaling();
             if (work.Width <= 0 || work.Height <= 0) return;
 
+            _guardWorkArea = work;
             double actualScale = DesktopScaling > 0 ? DesktopScaling : 1.0;
             var (targetWidth, targetHeight, x, y) = ComputeCenteredPlacement(
                 work, actualScale, Width, Height, MinWidth, MinHeight);
 
-            bool resized = false;
-            if (Math.Abs(targetWidth - Width) > 0.5) { Width = targetWidth; resized = true; }
-            if (Math.Abs(targetHeight - Height) > 0.5) { Height = targetHeight; resized = true; }
-
-            if (!resized)
+            _selfPositioning = true;
+            try
             {
+                bool resized = false;
+                if (Math.Abs(targetWidth - Width) > 0.5) { Width = targetWidth; resized = true; }
+                if (Math.Abs(targetHeight - Height) > 0.5) { Height = targetHeight; resized = true; }
+
                 IntPtr hwnd = TryGetPlatformHandle()?.Handle ?? IntPtr.Zero;
-                if (hwnd != IntPtr.Zero && NativeMethods.GetWindowRect(hwnd, out var rc)
+                if (!resized && hwnd != IntPtr.Zero && NativeMethods.GetWindowRect(hwnd, out var rc)
                     && rc.Width > 0 && rc.Height > 0)
                 {
                     x = work.Left + Math.Max(0, (work.Width - rc.Width) / 2);
                     y = work.Top + Math.Max(0, (work.Height - rc.Height) / 2);
                 }
+
+                // 若 Avalonia 缓存的 Position 已等于目标值而原生 HWND 已被外部挪走，直接补一次 SetWindowPos
+                if (hwnd != IntPtr.Zero && NativeMethods.GetWindowRect(hwnd, out var curRc)
+                    && (curRc.Left != x || curRc.Top != y))
+                {
+                    NativeMethods.SetWindowPos(hwnd, IntPtr.Zero, x, y, 0, 0,
+                        NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOZORDER | NativeMethods.SWP_NOACTIVATE);
+                }
+
+                Position = new PixelPoint(x, y);
+            }
+            finally
+            {
+                _selfPositioning = false;
             }
 
-            Position = new PixelPoint(x, y);
+            ScheduleInitialPositionGuardDisarm();
         }
         catch (Exception ex)
         {
             AppLogger.Warn("SettingsWindow.EnsureCenteredBeforeReveal 失败：" + ex.Message);
+        }
+    }
+
+    private void ArmInitialPositionGuard(System.Drawing.Rectangle work)
+    {
+        if (!_runtimeEnabled) return;
+        _guardWorkArea = work;
+        _externalMoveInterceptLogs = 0;
+        _initialPosGuardActive = true;
+        if (_initialPosGuardHook != null) return;
+
+        _initialPosGuardHook = (IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam, ref bool handled) =>
+        {
+            if (!_initialPosGuardActive) return IntPtr.Zero;
+            if (msg == NativeMethods.WM_ENTERSIZEMOVE || msg == NativeMethods.WM_NCLBUTTONDOWN)
+            {
+                DisarmInitialPositionGuard();
+                return IntPtr.Zero;
+            }
+            if (msg == NativeMethods.WM_WINDOWPOSCHANGED)
+            {
+                if (lParam == IntPtr.Zero || _selfPositioning || WindowState != WindowState.Normal)
+                    return IntPtr.Zero;
+                try
+                {
+                    var changedWp = Marshal.PtrToStructure<NativeMethods.WINDOWPOS>(lParam);
+                    if ((changedWp.flags & NativeMethods.SWP_HIDEWINDOW) != 0)
+                        return IntPtr.Zero;
+                    if (_guardWorkArea.Width > 0 && _guardWorkArea.Height > 0
+                        && NativeMethods.GetWindowRect(hWnd, out var rc) && rc.Width > 0 && rc.Height > 0)
+                    {
+                        int targetX = _guardWorkArea.Left + Math.Max(0, (_guardWorkArea.Width - rc.Width) / 2);
+                        int targetY = _guardWorkArea.Top + Math.Max(0, (_guardWorkArea.Height - rc.Height) / 2);
+                        if (rc.Left != targetX || rc.Top != targetY)
+                        {
+                            if (_externalMoveInterceptLogs < 5)
+                            {
+                                _externalMoveInterceptLogs++;
+                                AppLogger.Info($"SettingsWindow: 兜底回正开窗期外部偏移 ({rc.Left},{rc.Top}) → ({targetX},{targetY})");
+                            }
+                            _selfPositioning = true;
+                            try
+                            {
+                                NativeMethods.SetWindowPos(hWnd, IntPtr.Zero, targetX, targetY, 0, 0,
+                                    NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOZORDER | NativeMethods.SWP_NOACTIVATE);
+                                Position = new PixelPoint(targetX, targetY);
+                            }
+                            finally
+                            {
+                                _selfPositioning = false;
+                            }
+                        }
+                    }
+                }
+                catch { }
+                return IntPtr.Zero;
+            }
+            if (msg != NativeMethods.WM_WINDOWPOSCHANGING || lParam == IntPtr.Zero || _selfPositioning || WindowState != WindowState.Normal)
+                return IntPtr.Zero;
+
+            try
+            {
+                var wp = Marshal.PtrToStructure<NativeMethods.WINDOWPOS>(lParam);
+                if ((wp.flags & NativeMethods.SWP_HIDEWINDOW) != 0 || (wp.flags & NativeMethods.SWP_NOMOVE) != 0)
+                    return IntPtr.Zero;
+
+                int w, h;
+                if ((wp.flags & NativeMethods.SWP_NOSIZE) == 0 && wp.cx > 0 && wp.cy > 0)
+                {
+                    w = wp.cx;
+                    h = wp.cy;
+                }
+                else if (NativeMethods.GetWindowRect(hWnd, out var rc) && rc.Width > 0 && rc.Height > 0)
+                {
+                    w = rc.Width;
+                    h = rc.Height;
+                }
+                else
+                {
+                    return IntPtr.Zero;
+                }
+
+                if (_guardWorkArea.Width <= 0 || _guardWorkArea.Height <= 0) return IntPtr.Zero;
+                int targetX = _guardWorkArea.Left + Math.Max(0, (_guardWorkArea.Width - w) / 2);
+                int targetY = _guardWorkArea.Top + Math.Max(0, (_guardWorkArea.Height - h) / 2);
+                if (wp.x != targetX || wp.y != targetY)
+                {
+                    if (_externalMoveInterceptLogs < 5)
+                    {
+                        _externalMoveInterceptLogs++;
+                        AppLogger.Info($"SettingsWindow: 拦截开窗期外部偏移 ({wp.x},{wp.y}) → ({targetX},{targetY})");
+                    }
+                    wp.x = targetX;
+                    wp.y = targetY;
+                    Marshal.StructureToPtr(wp, lParam, fDeleteOld: false);
+                }
+            }
+            catch { }
+
+            return IntPtr.Zero;
+        };
+
+        try
+        {
+            Win32Properties.AddWndProcHookCallback(this, _initialPosGuardHook);
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("SettingsWindow: 注册开窗位置守卫失败: " + ex.Message);
+            _initialPosGuardHook = null;
+            _initialPosGuardActive = false;
+        }
+    }
+
+    private void ScheduleInitialPositionGuardDisarm()
+    {
+        if (!_initialPosGuardActive) return;
+        if (_initialPosGuardTimer == null)
+        {
+            _initialPosGuardTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1200) };
+            _initialPosGuardTimer.Tick += (_, _) => DisarmInitialPositionGuard();
+        }
+        _initialPosGuardTimer.Stop();
+        _initialPosGuardTimer.Start();
+    }
+
+    private void DisarmInitialPositionGuard()
+    {
+        _initialPosGuardActive = false;
+        _initialPosGuardTimer?.Stop();
+        if (_initialPosGuardHook != null)
+        {
+            var hook = _initialPosGuardHook;
+            _initialPosGuardHook = null;
+            try { Win32Properties.RemoveWndProcHookCallback(this, hook); } catch { }
         }
     }
 
@@ -435,7 +928,9 @@ public partial class SettingsWindow : Window
         ReloadAllFromDisk();
 
         HideStatus();
-        SetNavActiveOnly(_initialPage ?? SettingsPage.Overview);
+        SettingsPage initial = _initialPage ?? SettingsPage.Overview;
+        EnsurePageLoaded(initial);
+        SetNavActiveOnly(initial);
     }
 
     private void ApplySettingsToUi(AppSettings s)
@@ -632,7 +1127,8 @@ public partial class SettingsWindow : Window
 
         RadCaptureAutoOcrOn.IsChecked = s.CaptureAutoOcr;
         RadCaptureAutoOcrOff.IsChecked = !s.CaptureAutoOcr;
-        RefreshHistoryUsageUi();
+        if (_activePage == SettingsPage.Basic)
+            RefreshHistoryUsageUi();
 
         // 翻译设置
         string activeProvider = s.ResolveActiveTranslationProvider();
@@ -645,7 +1141,8 @@ public partial class SettingsWindow : Window
         string localTier = AppSettings.NormalizeTranslateLocalTier(s.TranslateLocalTier);
         if (RadLocalMtLite != null) RadLocalMtLite.IsChecked = localTier == "Lite";
         if (RadLocalMtPro != null) RadLocalMtPro.IsChecked = localTier == "Pro";
-        PopulateTranslateAiModels(s.TranslateAiConfigId, s.TranslateAiModel);
+        if (_translateLoaded)
+            PopulateTranslateAiModels(s.TranslateAiConfigId, s.TranslateAiModel);
         if (RadTranslateAiThinkingOff != null) RadTranslateAiThinkingOff.IsChecked = s.TranslateAiDisableThinking;
         if (RadTranslateAiThinkingOn != null) RadTranslateAiThinkingOn.IsChecked = !s.TranslateAiDisableThinking;
         int idleMins = AppSettings.NormalizeTranslateLocalIdleMinutes(s.TranslateLocalIdleMinutes);
@@ -701,9 +1198,12 @@ public partial class SettingsWindow : Window
         if (RadOcrToastClickThroughOn != null) RadOcrToastClickThroughOn.IsChecked = s.OcrToastClickThrough;
         UpdateOcrOutputOptionsVisibility();
 
-        PopulateTranslateLanguages(s.TranslateTargetLanguage);
-        PopulateTranslateSecondaryLanguages(s.TranslateSecondaryTargetLanguage);
-        PopulateTranslateSourceLanguages(s.TranslateSourceLanguage);
+        if (_translateLoaded)
+        {
+            PopulateTranslateLanguages(s.TranslateTargetLanguage);
+            PopulateTranslateSecondaryLanguages(s.TranslateSecondaryTargetLanguage);
+            PopulateTranslateSourceLanguages(s.TranslateSourceLanguage);
+        }
 
         // AI 大模型 / 识图
         RadAiUseDefaultPromptOn.IsChecked = s.AiUseDefaultPrompt;
@@ -740,8 +1240,11 @@ public partial class SettingsWindow : Window
         TxtCloudConfigPath.Text = AppSettings.SettingsPath;
 
         // Google Drive 连接状态
-        _gdriveService = new GoogleDriveSyncService(_settings);
-        UpdateGDriveStatusUi(null);
+        if (_cloudSyncLoaded)
+        {
+            _gdriveService ??= new GoogleDriveSyncService(_settings);
+            UpdateGDriveStatusUi(null);
+        }
 
         // 云存储服务商选择
         string provider = _settings.CloudSyncProvider ?? "none";
@@ -780,7 +1283,8 @@ public partial class SettingsWindow : Window
         RadRecCursorOff.IsChecked = !s.RecVisCursor;
 
         // 画质预设走独立文件 record_presets.ini（不在 settings.ini 里），这里只触发一次重铺
-        RebuildRecPresetList();
+        if (_recPresetsLoaded)
+            RebuildRecPresetList();
 
         int micVol = Math.Clamp(s.RecMicVolume, 40, 100);
         if (NsdRecMicVol != null) NsdRecMicVol.Value = micVol;
@@ -792,7 +1296,8 @@ public partial class SettingsWindow : Window
         //   `AppSettings.ResolveRecordSaveDir` 的remarks）。水印只在框子为空时露出，选过目录就自动让位。
         TxtRecSaveDir.Watermark = "留空则用 " + AppSettings.ResolveRecordSaveDir("");
 
-        RefreshDepsUi();
+        if (_depsSubscribed)
+            RefreshDepsUi();
     }
 
     /// <summary>
@@ -830,6 +1335,7 @@ public partial class SettingsWindow : Window
                 LoadActionsDraft();
                 LoadBuiltinShortcutsDraft();
             }
+            _lastLoadedSettingsWriteUtc = TryGetSettingsWriteUtc();
         }
         finally
         {
@@ -1359,6 +1865,7 @@ public partial class SettingsWindow : Window
             // （预览贴图窗循环播放、录制中 REC 时长角标）都留着，只是界面上不再给第二份入口。
 
             _settings.Save();
+            _lastLoadedSettingsWriteUtc = TryGetSettingsWriteUtc();
             // 只有开关变化才维护启动载体，普通字段保存不得绕过协调器重建 Run 键。
             if (_settings.RunOnStartup != _lastAutosaveRunOnStartup)
             {
@@ -1791,6 +2298,26 @@ public partial class SettingsWindow : Window
     {
         var win = new UpdateWindow(silentAutoCheck: false);
         win.Show(this);
+    }
+
+    private void OnTogglePerfOverlayClick(object? sender, RoutedEventArgs e)
+    {
+        if (Application.Current is App app)
+        {
+            app.TogglePerformanceOverlay();
+            SyncPerfOverlayButtonUi(app.IsPerformanceOverlayOpen);
+        }
+    }
+
+    private void OnPerformanceOverlayStateChanged(bool isOpen)
+    {
+        Dispatcher.UIThread.Post(() => SyncPerfOverlayButtonUi(isOpen));
+    }
+
+    private void SyncPerfOverlayButtonUi(bool isOpen)
+    {
+        if (BtnTogglePerfOverlay != null)
+            BtnTogglePerfOverlay.Content = isOpen ? "关闭帧率悬浮窗" : "打开帧率悬浮窗";
     }
 
     private void OpenUrl(string url)
@@ -3799,12 +4326,50 @@ public partial class SettingsWindow : Window
         // 只生成当前页内容，不再为垂直长页面补齐所有前置面板。
         switch (page)
         {
+            case SettingsPage.Basic: RefreshHistoryUsageUi(); break;
+            case SettingsPage.Interact: EnsureRecPresetsLoaded(); break;
             case SettingsPage.Actions: EnsureActionsLoaded(); break;
+            case SettingsPage.Translate: EnsureTranslateLoaded(); break;
             case SettingsPage.Ai: EnsureAiLoaded(); break;
+            case SettingsPage.CloudSync: EnsureCloudSyncLoaded(); break;
             case SettingsPage.Deps: EnsureDepsLoaded(); break;
             case SettingsPage.Toolbar: EnsureToolbarLoaded(); break;
             case SettingsPage.Stats: EnsureStatsLoaded(); break;
         }
+    }
+
+    private void EnsureRecPresetsLoaded()
+    {
+        if (_recPresetsLoaded) return;
+        _recPresetsLoaded = true;
+        RebuildRecPresetList();
+    }
+
+    private void EnsureTranslateLoaded()
+    {
+        if (_translateLoaded) return;
+        _translateLoaded = true;
+        bool prev = _isLoading;
+        _isLoading = true;
+        try
+        {
+            PopulateTranslateAiModels(_settings.TranslateAiConfigId, _settings.TranslateAiModel);
+            PopulateTranslateLanguages(_settings.TranslateTargetLanguage);
+            PopulateTranslateSecondaryLanguages(_settings.TranslateSecondaryTargetLanguage);
+            PopulateTranslateSourceLanguages(_settings.TranslateSourceLanguage);
+        }
+        finally
+        {
+            _isLoading = prev;
+        }
+    }
+
+    private void EnsureCloudSyncLoaded()
+    {
+        if (_cloudSyncLoaded) return;
+        _cloudSyncLoaded = true;
+        _gdriveService ??= new GoogleDriveSyncService(_settings);
+        UpdateGDriveStatusUi(null);
     }
 
     private void EnsureActionsLoaded()
@@ -3932,17 +4497,21 @@ public partial class SettingsWindow : Window
 
     private void EnsureDepsLoaded()
     {
-        if (!_depsSubscribed)
+        if (!_depTrackHandlersAttached)
         {
-            _depsSubscribed = true;
-            DependencyManager.Changed += OnDependencyChanged;
-            DependencyManager.ProgressTick += OnDependencyProgress;
+            _depTrackHandlersAttached = true;
             TrackDepOcr.SizeChanged += (_, _) => ApplyTrackFill(DepIds.Ocr);
             TrackDepMatting.SizeChanged += (_, _) => ApplyTrackFill(DepIds.Matting);
             TrackDepInpaint.SizeChanged += (_, _) => ApplyTrackFill(DepIds.Inpaint);
             TrackDepMtLite.SizeChanged += (_, _) => ApplyTrackFill(DepIds.MtLite);
             TrackDepMtPro.SizeChanged += (_, _) => ApplyTrackFill(DepIds.MtPro);
             TrackDepFfmpeg.SizeChanged += (_, _) => ApplyTrackFill(DepIds.Ffmpeg);
+        }
+        if (!_depsSubscribed)
+        {
+            _depsSubscribed = true;
+            DependencyManager.Changed += OnDependencyChanged;
+            DependencyManager.ProgressTick += OnDependencyProgress;
         }
         RefreshDepsUi();
         _ = RefreshFfmpegSourceAsync();
@@ -4355,6 +4924,8 @@ public partial class SettingsWindow : Window
 
     protected override void OnClosed(EventArgs e)
     {
+        if (Application.Current is App perfApp)
+            perfApp.PerformanceOverlayStateChanged -= OnPerformanceOverlayStateChanged;
         ClearSearchHighlight();
         HideStatus(); // 顺带取消并释放状态条的淡出计时 CTS，防止关闭后延时回调打到已销毁控件
         base.OnClosed(e);
@@ -6921,6 +7492,7 @@ public partial class SettingsWindow : Window
 
     private void OnWindowClosed(object? sender, EventArgs e)
     {
+        DisarmInitialPositionGuard();
         _overviewClosed = true;
         _weatherCts?.Cancel();
         CloseWeatherPicker(false);
@@ -7090,8 +7662,16 @@ public partial class SettingsWindow : Window
     /// 中文词元走子串匹配；纯英文字母词元额外支持关键词整词前缀与拼音声母简拼（如 zt 命中 zhuti）。
     /// 命中后按相关度降序排列：标题命中 > 关键词命中 > 说明命中，前缀命中 > 子串命中。
     /// </summary>
+    private void EnsureSearchIndexBuilt()
+    {
+        if (_searchIndexBuilt) return;
+        _searchIndexBuilt = true;
+        BuildSearchIndex();
+    }
+
     private void ExecuteSearch(string keyword)
     {
+        EnsureSearchIndexBuilt();
         _searchResults.Clear();
         _searchIndexCursor = -1;
 
@@ -8356,6 +8936,16 @@ public partial class SettingsWindow : Window
             Keywords = "guanyu about banben version 开源协议 更新 日志 版本号",
             GetTarget = () => PanelAbout
         });
+        _searchIndex.Add(new SettingSearchItem
+        {
+            Id = "about.perf_overlay",
+            Page = SettingsPage.About,
+            Category = "关于",
+            Title = "帧率与鼠标监控悬浮窗",
+            Description = "弹出置顶帧率悬浮窗，实时查看帧率、帧耗时、鼠标回报率、全局钩子与 Quicker 状态曲线，并支持导出数据记录。",
+            Keywords = "fps zhenlv 帧率 悬浮窗 卡顿 掉帧 鼠标 回报率 性能 诊断 quicker 导出",
+            GetTarget = () => BtnTogglePerfOverlay
+        });
 
         // 预计算匹配缓存：子串域 / 关键词词元 / 拼音声母简拼链（每项只算一次）
         foreach (var item in _searchIndex)
@@ -8380,6 +8970,7 @@ public partial class SettingsWindow : Window
     {
         if (e.GetCurrentPoint(this).Properties.IsLeftButtonPressed && e.ClickCount == 1)
         {
+            DisarmInitialPositionGuard();
             try { BeginMoveDrag(e); } catch { }
         }
     }
@@ -8406,7 +8997,7 @@ public partial class SettingsWindow : Window
             RenderBuiltinShortcutList();
         }
 
-        if (page == SettingsPage.Overview) RefreshOverviewUi();
+        if (page == SettingsPage.Overview && IsVisible) RefreshOverviewUi();
         bool changed = _activePage != page;
         // 未完成布局的中间页仍持有上一页 Offset，快速连点时不能记到它名下。
         if (changed && !_isNavigating) _pageOffsets[_activePage] = MainScrollViewer.Offset.Y;
@@ -8535,16 +9126,19 @@ public partial class SettingsWindow : Window
             _overviewSubscribed = true;
             DependencyManager.Changed += OnOverviewDependencyChanged;
             DependencyManager.ProgressTick += OnOverviewDependencyChanged;
-            _overviewClock = new DispatcherTimer { Interval = TimeSpan.FromMinutes(1) };
-            _overviewClock.Tick += (_, _) =>
+            if (_overviewClock == null)
             {
-                if (_activePage == SettingsPage.Overview)
+                _overviewClock = new DispatcherTimer { Interval = TimeSpan.FromMinutes(1) };
+                _overviewClock.Tick += (_, _) =>
                 {
-                    RenderOverviewWeather(DateTimeOffset.Now);
-                    RefreshOverviewClock(DateTime.Now);
-                    _ = RefreshOverviewWeatherAsync();
-                }
-            };
+                    if (_activePage == SettingsPage.Overview)
+                    {
+                        RenderOverviewWeather(DateTimeOffset.Now);
+                        RefreshOverviewClock(DateTime.Now);
+                        _ = RefreshOverviewWeatherAsync();
+                    }
+                };
+            }
             _overviewClock.Start();
         }
         // 尊重已有更新策略（关闭时不自动检查），每个设置窗口只自动检查一次，不循环请求。
@@ -9232,6 +9826,12 @@ public partial class SettingsWindow : Window
 
         if (!string.IsNullOrWhiteSpace(status.UserAvatar))
         {
+            if (string.Equals(_cachedGDriveAvatarUrl, status.UserAvatar, StringComparison.Ordinal)
+                && _cachedGDriveAvatarBitmap != null)
+            {
+                GDriveAvatar.Fill = new Avalonia.Media.ImageBrush(_cachedGDriveAvatarBitmap) { Stretch = Avalonia.Media.Stretch.UniformToFill };
+                return;
+            }
             try
             {
                 AppLogger.Info("开始加载 Google 头像，URL=" + status.UserAvatar);
@@ -9240,6 +9840,8 @@ public partial class SettingsWindow : Window
                 resp.EnsureSuccessStatusCode();
                 using var stream = await resp.Content.ReadAsStreamAsync();
                 var bitmap = new Avalonia.Media.Imaging.Bitmap(stream);
+                _cachedGDriveAvatarUrl = status.UserAvatar;
+                _cachedGDriveAvatarBitmap = bitmap;
                 GDriveAvatar.Fill = new Avalonia.Media.ImageBrush(bitmap) { Stretch = Avalonia.Media.Stretch.UniformToFill };
                 AppLogger.Info("Google 头像加载成功");
             }

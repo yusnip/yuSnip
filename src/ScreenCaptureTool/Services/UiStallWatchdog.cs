@@ -136,6 +136,7 @@ public static class UiStallWatchdog
     private static void ReportStall(double delayMs, bool ongoing)
     {
         int count = Interlocked.Increment(ref _stallCount);
+        PerformanceDiagnosticsHub.RecordUiStall(delayMs, ongoing);
         AppLogger.Warn($"UI卡顿哨兵: 主线程无响应 {delayMs:F0}ms（{(ongoing ? "仍在持续" : "已恢复")}）"
             + $"，本次运行第 {count} 次，{StartupProfiler.GcSnapshot()}");
     }

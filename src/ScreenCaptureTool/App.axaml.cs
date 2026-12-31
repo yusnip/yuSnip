@@ -29,6 +29,13 @@ public partial class App : Application
     private int _nextActionHotKeyId = 0x5350; // 动作热键 ID 起点（0x5343/0x5344 为历史遗留）
     private SettingsWindow? _settingsWindow;
     private Windows.UpdateWindow? _updateWindow;
+    private Windows.PerformanceOverlayWindow? _performanceOverlayWindow;
+    private DispatcherTimer? _settingsWindowPrewarmTimer;
+    private bool _settingsWindowPrewarmRetried;
+    private bool IsSettingsWindowOpen => _settingsWindow != null && _settingsWindow.IsOpenToUser;
+    internal bool IsCaptureRunning => _captureRunning;
+    public bool IsPerformanceOverlayOpen => _performanceOverlayWindow != null;
+    public event Action<bool>? PerformanceOverlayStateChanged;
     internal CloudAutoSyncService? AutoCloudSync { get; private set; }
     internal string AutoCloudSyncError { get; private set; } = "";
     private int _runningScripts;
@@ -509,7 +516,7 @@ public partial class App : Application
         try
         {
             AutoCloudSync = new CloudAutoSyncService(
-                () => _settingsWindow == null && !_captureRunning && !RecordFlow.IsBusy && _runningScripts == 0,
+                () => !IsSettingsWindowOpen && !_captureRunning && !RecordFlow.IsBusy && _runningScripts == 0,
                 ApplyAutomaticCloudConfigurationAsync);
         }
         catch (Exception ex)
@@ -589,6 +596,7 @@ public partial class App : Application
             StartupProfiler.Mark("CaptureWindowPrewarm");
             if (AppLogger.DetailedLoggingEnabled) AppLogger.Debug("App.OnFrameworkInitializationCompleted: 启动预热完成，已排队基础内存清理");
             StartupProfiler.Summary();
+            ScheduleSettingsWindowPrewarm();
         }, DispatcherPriority.Background);
     }
 
@@ -649,11 +657,11 @@ public partial class App : Application
         var old = _preparedCaptureWindow;
         _preparedCaptureWindow = null;
         try { old?.Close(); } catch { }
-        if (reschedule) ScheduleNextCaptureWindowPrewarm(1500);
+        if (reschedule) ScheduleNextCaptureWindowPrewarm(300);
     }
 
     /// <summary>截图结束后空闲片刻在后台优先级补建下一张干净预备窗，消除后续全局鼠标/热键起手的建窗卡顿。</summary>
-    private void ScheduleNextCaptureWindowPrewarm(int delayMs = 1500)
+    private void ScheduleNextCaptureWindowPrewarm(int delayMs = 150)
     {
         if (IsShuttingDown) return;
         int version = ++_preparedCapturePrewarmVersion;
@@ -663,7 +671,7 @@ public partial class App : Application
             Dispatcher.UIThread.Post(async () =>
             {
                 if (version != _preparedCapturePrewarmVersion || _captureRunning || IsShuttingDown
-                    || RecordFlow.IsBusy || _preparedCaptureWindow != null || _settingsWindow != null)
+                    || RecordFlow.IsBusy || _preparedCaptureWindow != null)
                     return;
                 CaptureWindow? prepared = null;
                 try
@@ -671,7 +679,7 @@ public partial class App : Application
                     prepared = new CaptureWindow();
                     await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
                     if (version != _preparedCapturePrewarmVersion || _captureRunning || IsShuttingDown
-                        || RecordFlow.IsBusy || _preparedCaptureWindow != null || _settingsWindow != null)
+                        || RecordFlow.IsBusy || _preparedCaptureWindow != null)
                     {
                         try { prepared.Close(); } catch { }
                         prepared = null;
@@ -680,7 +688,7 @@ public partial class App : Application
                     prepared.InitTextToolControls();
                     prepared.MarkPreparedIdleWindow();
                     if (version != _preparedCapturePrewarmVersion || _captureRunning || IsShuttingDown
-                        || RecordFlow.IsBusy || _preparedCaptureWindow != null || _settingsWindow != null)
+                        || RecordFlow.IsBusy || _preparedCaptureWindow != null)
                     {
                         try { prepared.Close(); } catch { }
                         prepared = null;
@@ -765,7 +773,7 @@ public partial class App : Application
 
     private bool CanAutoRestartForUpdate() =>
         !IsShuttingDown
-        && _settingsWindow == null
+        && !IsSettingsWindowOpen
         && _updateWindow == null
         && !_captureRunning
         && !RecordFlow.IsBusy
@@ -1097,7 +1105,7 @@ public partial class App : Application
             try
             {
                 var input = EnsureKeyboardInputService();
-                input.SetSettingsWindow(_settingsWindow?.TryGetPlatformHandle()?.Handle ?? IntPtr.Zero);
+                input.SetSettingsWindow(IsSettingsWindowOpen ? (_settingsWindow?.TryGetPlatformHandle()?.Handle ?? IntPtr.Zero) : IntPtr.Zero);
                 input.Configure(_actions);
             }
             catch (Exception ex)
@@ -1359,8 +1367,43 @@ public partial class App : Application
     /// b) 否则取剪贴板内容生成贴图（图片优先，其次文本）。
     /// c) 都没有 → 提示"无可贴图内容"。
     /// </summary>
-    private void HandleQuickSticker()
+    /// <summary>快照触发瞬间的光标物理坐标（优先消息产生时刻，避免延迟后读取新位置）。</summary>
+    private static System.Drawing.Point? CaptureLaunchCursor()
     {
+        if (NativeMethods.TryGetFreshMessagePos(out var msgPt, 250)
+            && Platform.MonitorHelper.GetMonitorInfoAtPoint(msgPt.X, msgPt.Y).HasValue)
+        {
+            return new System.Drawing.Point(msgPt.X, msgPt.Y);
+        }
+        if (NativeMethods.GetCursorPos(out var curPt))
+        {
+            return new System.Drawing.Point(curPt.X, curPt.Y);
+        }
+        return null;
+    }
+
+    private static (System.Drawing.Rectangle Monitor, System.Drawing.Rectangle Work, double Scaling) ResolveTargetScreenForCursor(System.Drawing.Point? cursor)
+    {
+        System.Drawing.Rectangle monitor, work;
+        if (cursor.HasValue)
+        {
+            (monitor, work) = Platform.MonitorHelper.GetMonitorAndWorkAreaForRegion(
+                new System.Drawing.Rectangle(cursor.Value.X, cursor.Value.Y, 1, 1));
+        }
+        else
+        {
+            monitor = Platform.MonitorHelper.GetMonitorAtCursor();
+            (_, work) = Platform.MonitorHelper.GetMonitorAndWorkAreaForRegion(monitor);
+        }
+        if (work.Width <= 0 || work.Height <= 0) work = monitor;
+        double scaling = Platform.DpiHelper.GetScaleForPoint(
+            work.Left + work.Width / 2, work.Top + work.Height / 2);
+        return (monitor, work, scaling);
+    }
+
+    private void HandleQuickSticker(System.Drawing.Point? launchCursor = null)
+    {
+        launchCursor ??= CaptureLaunchCursor();
         try
         {
             // 分支 a：截图进行中
@@ -1380,11 +1423,11 @@ public partial class App : Application
                     AppLogger.Info("App.HandleQuickSticker: 上一次抓词仍在进行，忽略本次触发");
                     return;
                 }
-                _ = GrabSelectedTextThenPinAsync();
+                _ = GrabSelectedTextThenPinAsync(launchCursor);
                 return;
             }
 
-            PinFromClipboardContent();
+            PinFromClipboardContent(launchCursor);
         }
         catch (Exception ex)
         {
@@ -1401,8 +1444,9 @@ public partial class App : Application
     /// 前台权限更高 → 只提示，不偷偷贴一份旧剪贴板内容；
     /// 其余（没复制成功 / 复制的不是文本）→ 原样落到 <see cref="PinFromClipboardContent"/>，行为与开关无关。
     /// </summary>
-    private async Task<Platform.SelectedTextGrabStatus> GrabSelectedTextThenPinAsync()
+    private async Task<Platform.SelectedTextGrabStatus> GrabSelectedTextThenPinAsync(System.Drawing.Point? launchCursor = null)
     {
+        launchCursor ??= CaptureLaunchCursor();
         _grabbingSelectedText = true;
         Platform.SelectedTextGrabResult grab;
         try
@@ -1434,7 +1478,7 @@ public partial class App : Application
                 Dispatcher.UIThread.Post(() =>
                 {
                     AppLogger.Info("App.HandleQuickSticker: 选区文本 → 贴图，长度=" + text.Length);
-                    ShowStickerFromClipboardText(text, html);
+                    ShowStickerFromClipboardText(text, html, launchCursor);
                 });
                 return grab.Status;
 
@@ -1442,7 +1486,7 @@ public partial class App : Application
                 if (ClipboardService.HasImageContent())
                 {
                     AppLogger.Info("App.GrabSelectedTextThenPinAsync: 前台窗口已提权，但剪贴板存在图片，直接回落贴图");
-                    Dispatcher.UIThread.Post(PinFromClipboardContent);
+                    Dispatcher.UIThread.Post(() => PinFromClipboardContent(launchCursor));
                     return Platform.SelectedTextGrabStatus.NothingChanged;
                 }
                 Dispatcher.UIThread.Post(() =>
@@ -1451,7 +1495,7 @@ public partial class App : Application
 
             default:
                 // NothingChanged / ChangedNotText / BlockedForeground / Failed：与开关关闭时完全一致
-                Dispatcher.UIThread.Post(PinFromClipboardContent);
+                Dispatcher.UIThread.Post(() => PinFromClipboardContent(launchCursor));
                 return grab.Status;
         }
     }
@@ -1459,7 +1503,7 @@ public partial class App : Application
     /// <summary>
     /// 快速贴图的剪贴板兜底通路（原「分支 b / 分支 c」）：图片文件 &gt; 剪贴板图片 &gt; 剪贴板文本 &gt; 提示无内容。
     /// </summary>
-    private void PinFromClipboardContent()
+    private void PinFromClipboardContent(System.Drawing.Point? launchCursor = null)
     {
         try
         {
@@ -1491,7 +1535,7 @@ public partial class App : Application
                     img = downscaled;
                 }
 
-                ShowStickerFromClipboardImage(img);
+                ShowStickerFromClipboardImage(img, launchCursor);
                 return;
             }
 
@@ -1499,7 +1543,7 @@ public partial class App : Application
             if (!string.IsNullOrEmpty(text))
             {
                 AppLogger.Info("App.HandleQuickSticker: 剪贴板文本 → 贴图，长度=" + text.Length);
-                ShowStickerFromClipboardText(text);
+                ShowStickerFromClipboardText(text, launchCursor: launchCursor);
                 return;
             }
 
@@ -1516,9 +1560,9 @@ public partial class App : Application
     /// <summary>
     /// 剪贴板图片生成贴图。
     /// 若该图是"最近一次截图"（尺寸匹配且未过期），还原到原位置、原尺寸（不缩放）；
-    /// 否则保持宽高比缩放（≤屏宽60%/屏高70%），居中于鼠标所在屏。
+    /// 否则保持宽高比缩放（≤屏宽60%/屏高70%），居中于触发瞬间鼠标所在屏工作区。
     /// </summary>
-    private void ShowStickerFromClipboardImage(System.Drawing.Bitmap bitmap)
+    private void ShowStickerFromClipboardImage(System.Drawing.Bitmap bitmap, System.Drawing.Point? launchCursor = null)
     {
         // 判重（2026-09-29 用户口径「同一张图片已经贴过，就不要重复贴图」）：屏幕上已有逐像素相同的那张
         // → 定位过去就完事。必须在录历史之前判：为重复贴图再灌一条同图历史，是把历史列表灌满垃圾的成因。
@@ -1530,15 +1574,16 @@ public partial class App : Application
             return;
         }
 
-        // 历史：必须在所有权交给贴图窗口之前记录（内部同步克隆，不动原图）
-        string? historyId = CaptureHistoryStore.TryRecord(bitmap, CaptureHistorySource.Sticker, null, AppSettings.Current);
-
-        var sticker = new Windows.StickerWindow(bitmap);
-        sticker.SetHistoryId(historyId);
-
         // 先尝试匹配"最近截图"——还原原位置。卡片几何（内容圆角 + 描边宽）也一并从这份记忆里取：
         // 剪贴板裸图不带这些参数，只有尺寸匹配上"刚刚自己复制出去的那张"时才拿得到确定值。
         System.Drawing.Point? remembered = LastCaptureMemory.TryMatch(bitmap.Width, bitmap.Height);
+        var (monitor, work, targetScale) = ResolveTargetScreenForCursor(remembered ?? launchCursor);
+
+        // 历史：必须在所有权交给贴图窗口之前记录（内部同步克隆，不动原图）
+        string? historyId = CaptureHistoryStore.TryRecord(bitmap, CaptureHistorySource.Sticker, null, AppSettings.Current);
+
+        var sticker = new Windows.StickerWindow(bitmap, preShowScaling: targetScale);
+        sticker.SetHistoryId(historyId);
 
         if (ClipboardService.LastWritePreservedAlpha && IsCornerTransparent(bitmap))
         {
@@ -1565,21 +1610,20 @@ public partial class App : Application
         }
         else
         {
-            // 无记忆 → 居中 + 按需缩放。
-            var monitor = ScreenCaptureTool.Platform.MonitorHelper.GetMonitorAtCursor();
-            int maxW = (int)(monitor.Width * 0.6);
-            int maxH = (int)(monitor.Height * 0.7);
+            // 无记忆 → 居中于工作区 + 按需缩放。
+            int maxW = (int)(work.Width * 0.6);
+            int maxH = (int)(work.Height * 0.7);
 
             double scale = Math.Min((double)maxW / bitmap.Width, (double)maxH / bitmap.Height);
             if (scale < 1.0)
             {
                 int targetW = Math.Max(1, (int)(bitmap.Width * scale));
                 int targetH = Math.Max(1, (int)(bitmap.Height * scale));
-                PositionStickerCentered(sticker, monitor, targetW, targetH);
+                PositionStickerCentered(sticker, work, targetW, targetH);
             }
             else
             {
-                PositionStickerCentered(sticker, monitor, bitmap.Width, bitmap.Height);
+                PositionStickerCentered(sticker, work, bitmap.Width, bitmap.Height);
             }
         }
 
@@ -1612,7 +1656,7 @@ public partial class App : Application
     /// 「选中文本贴图」抓完词会把原剪贴板还原，那时现读到的 HTML 属于上一个复制者，
     /// 与新文本配成一张贴图就是图文错配。传 null 则保持现读剪贴板的老行为。
     /// </summary>
-    internal void ShowStickerFromClipboardText(string text, string? htmlOverride = null)
+    internal void ShowStickerFromClipboardText(string text, string? htmlOverride = null, System.Drawing.Point? launchCursor = null)
     {
         // 判重（与图片贴图同一条口径）：文本 / Markdown / 颜色贴图按<b>源文本</b>判，
         // 命中就定位过去，省掉一次整版排版与一条同内容历史。
@@ -1623,13 +1667,13 @@ public partial class App : Application
             return;
         }
 
-        var monitor = ScreenCaptureTool.Platform.MonitorHelper.GetMonitorAtCursor();
+        var (monitor, work, targetScale) = ResolveTargetScreenForCursor(launchCursor);
         
         // 版宽上限＝屏宽的 2/3。旧值取"屏幕宽高较小边的 1/3"（1080 高屏＝360px），
         // 长文本被这条窄栏拉成两三千 px 高，反而更容易整幅超出工作区（窗口被
         // StickerWindow.ClampRectToWorkArea 夹住后，越出窗口的部分不在绘制表面上＝真丢字）。
         // EstimateOptimalStickerWidth 把它当**上限**而非固定值，短文本仍按内容自动取窄。
-        int monitorLimit = (int)(monitor.Width * 2.0 / 3.0);
+        int monitorLimit = (int)(work.Width * 2.0 / 3.0);
         int maxContentW = EstimateOptimalStickerWidth(text, monitorLimit);
 
         string? htmlText = htmlOverride ?? ClipboardService.TryGetHtml();
@@ -1654,8 +1698,8 @@ public partial class App : Application
                 avaBgColor = ComposeStickerCanvas(gdiBgColor);
             }
 
-            var sticker = Windows.StickerWindow.FromMarkdown(text, maxContentW, avaBgColor);
-            PositionStickerCentered(sticker, monitor, sticker.SourcePixelWidth, sticker.SourcePixelHeight);
+            var sticker = Windows.StickerWindow.FromMarkdown(text, maxContentW, avaBgColor, preShowScaling: targetScale);
+            PositionStickerCentered(sticker, work, sticker.SourcePixelWidth, sticker.SourcePixelHeight);
             sticker.Show();
             StickerFocusManager.SetFocus(sticker);
             // Markdown 贴图创建时没有位图（活体控件渲染），排版完成后由贴图自身拍快照补录历史
@@ -1673,8 +1717,8 @@ public partial class App : Application
                 AppLogger.Info("App.ShowStickerFromClipboardText: 路由 → HTML→Markdown 转换贴图");
                 Core.TextStickerRenderer.ParseHtmlToLines(htmlText, out var gdiBgColor);
                 Avalonia.Media.Color? avaBgColor = ComposeStickerCanvas(gdiBgColor);
-                var sticker = Windows.StickerWindow.FromMarkdown(convertedMd, maxContentW, avaBgColor);
-                PositionStickerCentered(sticker, monitor, sticker.SourcePixelWidth, sticker.SourcePixelHeight);
+                var sticker = Windows.StickerWindow.FromMarkdown(convertedMd, maxContentW, avaBgColor, preShowScaling: targetScale);
+                PositionStickerCentered(sticker, work, sticker.SourcePixelWidth, sticker.SourcePixelHeight);
                 sticker.Show();
                 StickerFocusManager.SetFocus(sticker);
                 sticker.ScheduleHistoryRecord();
@@ -1697,8 +1741,8 @@ public partial class App : Application
         // 此处不得 using/Dispose result——TextStickerResult.Dispose 会释放 Bitmap，
         // 会导致贴图后续使用 _bitmap 的功能（另存为等）拿到已释放对象而抛
         // "Parameter is not valid"。LayoutInfo 为纯托管类，无需额外释放。
-        var textSticker = new Windows.StickerWindow(result.Bitmap, text, result.LayoutInfo);
-        PositionStickerCentered(textSticker, monitor, result.Bitmap.Width, result.Bitmap.Height);
+        var textSticker = new Windows.StickerWindow(result.Bitmap, text, result.LayoutInfo, preShowScaling: targetScale);
+        PositionStickerCentered(textSticker, work, result.Bitmap.Width, result.Bitmap.Height);
         textSticker.Show();
         StickerFocusManager.SetFocus(textSticker);
         // 交贴图自己录：位图贴图直接入历史，颜色贴图（屏幕上显示的是色卡不是这张位图）
@@ -1785,13 +1829,13 @@ public partial class App : Application
         return false;
     }
 
-    /// <summary>把贴图 Image 定位到指定显示器中央（窗口本身会带阴影边距，由 SetStickerScreenPosition 处理）。</summary>
-    private static void PositionStickerCentered(Windows.StickerWindow sticker, System.Drawing.Rectangle monitor, int bmpW, int bmpH)
+    /// <summary>把贴图 Image 居中到指定工作区中央（窗口本身会带阴影边距，由 SetStickerScreenPosition 处理）。</summary>
+    private static void PositionStickerCentered(Windows.StickerWindow sticker, System.Drawing.Rectangle work, int bmpW, int bmpH)
     {
-        // Image 目标位置 = 显示器中央（按位图尺寸居中，物理像素）。
-        int x = monitor.X + (monitor.Width - bmpW) / 2;
-        int y = monitor.Y + (monitor.Height - bmpH) / 2;
-        sticker.SetStickerScreenPosition(new Avalonia.PixelPoint(Math.Max(0, x), Math.Max(0, y)));
+        // Image 目标位置 = 工作区中央（按位图尺寸居中，物理像素，保留副屏负坐标）。
+        int x = work.Left + Math.Max(0, (work.Width - bmpW) / 2);
+        int y = work.Top + Math.Max(0, (work.Height - bmpH) / 2);
+        sticker.SetStickerScreenPosition(new Avalonia.PixelPoint(x, y));
     }
 
     /// <summary>
@@ -1855,7 +1899,8 @@ public partial class App : Application
 
     private void OnMenuStickerClick(object? sender, EventArgs e)
     {
-        Dispatcher.UIThread.Post(HandleQuickSticker);
+        var launchCursor = CaptureLaunchCursor();
+        Dispatcher.UIThread.Post(() => HandleQuickSticker(launchCursor));
     }
 
     /// <summary>托盘「截图历史」：打开历史窗口（静态单例，重复点击只激活）。</summary>
@@ -1990,10 +2035,130 @@ public partial class App : Application
     /// </summary>
     public void OpenLogWindow() => LogWindow.ShowLogs();
 
+    /// <summary>切换性能诊断悬浮窗（打开即开始记录，关闭即停止并释放）。</summary>
+    public void TogglePerformanceOverlay()
+    {
+        if (_performanceOverlayWindow != null) ClosePerformanceOverlay();
+        else OpenPerformanceOverlay();
+    }
+
+    public void OpenPerformanceOverlay()
+    {
+        if (_performanceOverlayWindow != null)
+        {
+            WindowPresentationHelper.BringToForeground(_performanceOverlayWindow);
+            return;
+        }
+        var win = new Windows.PerformanceOverlayWindow();
+        _performanceOverlayWindow = win;
+        win.Opened += (_, _) =>
+            _mouseActions?.SetDiagnosticOverlayWindow(win.TryGetPlatformHandle()?.Handle ?? IntPtr.Zero);
+        win.Closed += (_, _) =>
+        {
+            _mouseActions?.SetDiagnosticOverlayWindow(IntPtr.Zero);
+            if (ReferenceEquals(_performanceOverlayWindow, win))
+                _performanceOverlayWindow = null;
+            PerformanceOverlayStateChanged?.Invoke(false);
+        };
+        win.Show();
+        PerformanceOverlayStateChanged?.Invoke(true);
+    }
+
+    public void ClosePerformanceOverlay()
+    {
+        var win = _performanceOverlayWindow;
+        if (win == null) return;
+        try { win.Close(); } catch { }
+    }
+
+    internal bool ForceRefreshGlobalMouseHooks() => _mouseActions?.ForceRefreshHooks() ?? false;
+
+    private SettingsWindow CreateSettingsWindowInstance(bool navigateToStats, SettingsPage? initialPage, System.Drawing.Point? launchCursor)
+    {
+        var win = new SettingsWindow(initialNavigateToStats: navigateToStats, initialPage: initialPage, launchCursor: launchCursor);
+        win.ActionsChanged += OnSettingsActionsChanged;
+        win.Opened += (_, _) =>
+        {
+            if (win.IsOpenToUser)
+                _mouseActions?.SetSettingsWindow(win.TryGetPlatformHandle()?.Handle ?? IntPtr.Zero);
+        };
+        win.HiddenByUser += (_, _) =>
+        {
+            AppLogger.Info("App.ShowSettingsWindow: 设置窗口已隐藏待复用");
+            _mouseActions?.SetSettingsWindow(IntPtr.Zero);
+            AutoCloudSync?.RequestCheck();
+        };
+        win.Closed += (_, _) =>
+        {
+            AppLogger.Info("App.ShowSettingsWindow: 设置窗口已关闭");
+            win.ActionsChanged -= OnSettingsActionsChanged;
+            _mouseActions?.SetSettingsWindow(IntPtr.Zero);
+            if (ReferenceEquals(_settingsWindow, win))
+                _settingsWindow = null;
+            AutoCloudSync?.RequestCheck();
+            if (!IsShuttingDown)
+                RequestMemoryCleanup("SettingsClosed");
+        };
+        return win;
+    }
+
+    private void ScheduleSettingsWindowPrewarm(int delayMs = 800)
+    {
+        if (IsShuttingDown || _settingsWindow != null) return;
+        if (_settingsWindowPrewarmTimer == null)
+        {
+            _settingsWindowPrewarmTimer = new DispatcherTimer
+            {
+                Interval = TimeSpan.FromMilliseconds(delayMs)
+            };
+            _settingsWindowPrewarmTimer.Tick += async (_, _) =>
+            {
+                _settingsWindowPrewarmTimer?.Stop();
+                if (IsShuttingDown || _settingsWindow != null) return;
+                if (_captureRunning || RecordFlow.IsBusy)
+                {
+                    if (!_settingsWindowPrewarmRetried)
+                    {
+                        _settingsWindowPrewarmRetried = true;
+                        ScheduleSettingsWindowPrewarm(1500);
+                    }
+                    return;
+                }
+                try
+                {
+                    var sw = System.Diagnostics.Stopwatch.StartNew();
+                    await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
+                    if (IsShuttingDown || _settingsWindow != null || _captureRunning || RecordFlow.IsBusy) return;
+                    var win = CreateSettingsWindowInstance(false, null, null);
+                    _settingsWindow = win;
+                    await Task.Delay(30);
+                    await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
+                    if (IsShuttingDown || _captureRunning || !ReferenceEquals(_settingsWindow, win) || win.IsOpenToUser)
+                        return;
+                    await win.PrepareForFirstShowAsync();
+                    AppLogger.Info($"App.ScheduleSettingsWindowPrewarm: 设置窗口空闲预热完成 {sw.ElapsedMilliseconds}ms");
+                }
+                catch (Exception ex)
+                {
+                    AppLogger.Warn("App.ScheduleSettingsWindowPrewarm: 设置窗口预热失败: " + ex.Message);
+                }
+            };
+        }
+        else
+        {
+            _settingsWindowPrewarmTimer.Interval = TimeSpan.FromMilliseconds(delayMs);
+        }
+        _settingsWindowPrewarmTimer.Stop();
+        _settingsWindowPrewarmTimer.Start();
+    }
+
     private void ShowSettingsWindow(bool navigateToStats = false, SettingsPage? initialPage = null)
     {
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var launchCursor = CaptureLaunchCursor();
         SettingsPage? targetPage = initialPage ?? (navigateToStats ? SettingsPage.Stats : null);
-        if (_settingsWindow != null)
+
+        if (_settingsWindow != null && _settingsWindow.IsOpenToUser)
         {
             AppLogger.Info("App.ShowSettingsWindow: 复用已有设置窗口");
             WindowPresentationHelper.BringToForeground(_settingsWindow);
@@ -2004,24 +2169,36 @@ public partial class App : Application
             return;
         }
 
-        AppLogger.Info("App.ShowSettingsWindow: 创建设置窗口");
-        _settingsWindow = new SettingsWindow(initialNavigateToStats: navigateToStats, initialPage: targetPage);
-        _settingsWindow.ActionsChanged += OnSettingsActionsChanged;
-        _settingsWindow.Opened += (_, _) =>
-            _mouseActions?.SetSettingsWindow(_settingsWindow?.TryGetPlatformHandle()?.Handle ?? IntPtr.Zero);
-        _settingsWindow.Closed += (_, _) =>
+        if (_settingsWindow != null && !_settingsWindow.IsOpenToUser)
         {
-            AppLogger.Info("App.ShowSettingsWindow: 设置窗口已关闭");
-            if (_settingsWindow != null)
+            var reused = _settingsWindow;
+            reused.PrepareForReopen(targetPage, launchCursor);
+            long prepMs = sw.ElapsedMilliseconds;
+            WindowPresentationHelper.ShowSmoothly(
+                reused,
+                beforeReveal: reused.EnsureCenteredBeforeReveal,
+                onPresented: () =>
+                {
+                    reused.OnPresentedToUser();
+                    _mouseActions?.SetSettingsWindow(reused.TryGetPlatformHandle()?.Handle ?? IntPtr.Zero);
+                    AppLogger.Info($"App.ShowSettingsWindow: 复用呈现完成 prep={prepMs}ms total={sw.ElapsedMilliseconds}ms rect={reused.FormatCurrentWindowRect()}");
+                });
+            return;
+        }
+
+        AppLogger.Info("App.ShowSettingsWindow: 创建设置窗口");
+        var created = CreateSettingsWindowInstance(navigateToStats, targetPage, launchCursor);
+        _settingsWindow = created;
+        long ctorMs = sw.ElapsedMilliseconds;
+        WindowPresentationHelper.ShowSmoothly(
+            created,
+            beforeReveal: created.EnsureCenteredBeforeReveal,
+            onPresented: () =>
             {
-                _settingsWindow.ActionsChanged -= OnSettingsActionsChanged;
-            }
-            _mouseActions?.SetSettingsWindow(IntPtr.Zero);
-            _settingsWindow = null;
-            AutoCloudSync?.RequestCheck();
-            RequestMemoryCleanup("SettingsClosed");
-        };
-        WindowPresentationHelper.ShowSmoothly(_settingsWindow, beforeReveal: _settingsWindow.EnsureCenteredBeforeReveal);
+                created.OnPresentedToUser();
+                _mouseActions?.SetSettingsWindow(created.TryGetPlatformHandle()?.Handle ?? IntPtr.Zero);
+                AppLogger.Info($"App.ShowSettingsWindow: 首次创建呈现完成 ctor={ctorMs}ms total={sw.ElapsedMilliseconds}ms rect={created.FormatCurrentWindowRect()}");
+            });
     }
 
     /// <summary>
@@ -2079,6 +2256,10 @@ public partial class App : Application
     private async Task ShutdownAfterTrayClose()
     {
         IsShuttingDown = true;
+        _settingsWindowPrewarmTimer?.Stop();
+        _idleMemoryCleanupTimer?.Stop();
+        try { _performanceOverlayWindow?.Close(); } catch { }
+        try { _settingsWindow?.ForceRealClose(); } catch { }
         _commandIpc?.Dispose();
         _capturePipelineWarmupCancellation?.Cancel();
         Utils.BitmapConversion.ShutdownCaptureTargetPreparation();
@@ -2105,6 +2286,8 @@ public partial class App : Application
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
             IsShuttingDown = true;
+            _settingsWindowPrewarmTimer?.Stop();
+            try { _settingsWindow?.ForceRealClose(); } catch { }
             Services.StickerArchiveStore.SaveActiveSession();
             desktop.Shutdown();
         }
@@ -2133,7 +2316,9 @@ public partial class App : Application
             mouseGesture?.Cancel();
             return false;
         }
+        _idleMemoryCleanupTimer?.Stop();
         _captureRunning = true;
+        _mouseActions?.NotifyOwnCaptureStarted();
         _preparedCapturePrewarmVersion++;
         Services.CaptureAutoOcrService.NotifyCaptureStarted();
 
@@ -2214,7 +2399,7 @@ public partial class App : Application
             _captureRunning = false;
             _mouseActions?.NotifyOwnWindowClosed();
             Services.CaptureAutoOcrService.NotifyCaptureEnded();
-            ScheduleNextCaptureWindowPrewarm(1500);
+            ScheduleNextCaptureWindowPrewarm(150);
             sessionSw.Stop();
             AppLogger.Info("App.RunCaptureAsync: 截图会话结束，总耗时 " + sessionSw.ElapsedMilliseconds + "ms");
             if (AppLogger.DetailedLoggingEnabled) AppLogger.Debug("PERF CaptureSession.Memory " + StartupProfiler.GcSnapshot());
@@ -2319,16 +2504,39 @@ public partial class App : Application
     /// <summary>距上次内存回收的最小间隔（毫秒）。节流避免连续截图时反复做昂贵的 LOH 压缩。</summary>
     private const long MemoryCleanupMinIntervalMs = 5000;
     private static long _lastMemoryCleanupTick;
+    private static DispatcherTimer? _idleMemoryCleanupTimer;
+    private static string _pendingCleanupReason = "";
 
     /// <summary>
-    /// 请求一次内存回收。<b>刻意不就地执行</b>：四个调用点里「截图会话结束的 finally」正是用户
-    /// 能立刻感知的时刻（刚松手、很可能马上按第二次 F1），而阻塞式压缩 GC 会冻结全部线程——
-    /// 4K 截图刚释放多个 33MB 位图、LOH 满是碎片时，压缩是 O(LOH 大小) 的内存搬移，实测可上百毫秒。
-    /// 这里投到 <see cref="DispatcherPriority.ApplicationIdle"/>（空闲才跑，绝不打断交互）并做最小间隔节流。
-    /// 回收口径本身（阻塞压缩 + 一次性 LOH 压缩，把常驻工作集压回基线）保持不变。
+    /// 请求一次内存回收。截图会话刚结束时走 2s 防抖 + 非阻塞背景 GC，
+    /// 绝不在连续截图热路径上执行阻塞式 LOH 压缩（否则会连带冻结 WH_MOUSE_LL/WH_KEYBOARD_LL 钩子线程）。
+    /// 非截图热路径（如 OCR 空闲卸载、启动预热、设置窗关闭）仍保留空闲时压缩回收。
     /// </summary>
     private static void RequestMemoryCleanup(string reason)
     {
+        if (reason == "CaptureSessionEnd")
+        {
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (IsShuttingDown) return;
+                _pendingCleanupReason = reason;
+                if (_idleMemoryCleanupTimer == null)
+                {
+                    _idleMemoryCleanupTimer = new DispatcherTimer
+                    {
+                        Interval = TimeSpan.FromMilliseconds(2000)
+                    };
+                    _idleMemoryCleanupTimer.Tick += (_, _) =>
+                    {
+                        _idleMemoryCleanupTimer?.Stop();
+                        ForceMemoryCleanup(_pendingCleanupReason);
+                    };
+                }
+                _idleMemoryCleanupTimer.Stop();
+                _idleMemoryCleanupTimer.Start();
+            }, DispatcherPriority.Background);
+            return;
+        }
         Dispatcher.UIThread.Post(() => ForceMemoryCleanup(reason), DispatcherPriority.ApplicationIdle);
     }
 
@@ -2336,21 +2544,30 @@ public partial class App : Application
     {
         try
         {
-            // 空闲优先级不代表截图没有进行：截屏任务 await 期间消息泵仍可能进入空闲。
-            // 阻塞式 GC 会连钩子线程一起暂停，当前会话结束后已有清理请求接手回收。
             if (Application.Current is App app && app._captureRunning) return;
             long now = Environment.TickCount64;
             long last = System.Threading.Interlocked.Read(ref _lastMemoryCleanupTick);
-            // last == 0 表示进程内首次，放行
             if (last != 0 && now - last < MemoryCleanupMinIntervalMs) return;
             System.Threading.Interlocked.Exchange(ref _lastMemoryCleanupTick, now);
 
             var sw = System.Diagnostics.Stopwatch.StartNew();
-            System.Runtime.GCSettings.LargeObjectHeapCompactionMode = System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce;
-            GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+            if (reason == "CaptureSessionEnd")
+            {
+                GC.Collect(2, GCCollectionMode.Optimized, blocking: false);
+            }
+            else
+            {
+                System.Runtime.GCSettings.LargeObjectHeapCompactionMode = System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce;
+                GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+            }
             sw.Stop();
 
-            // 把真实代价记下来：这是判断"压缩式回收值不值得留"的唯一依据
+            if (Services.PerformanceDiagnosticsHub.IsRecording)
+            {
+                long workingSet = 0;
+                try { using var p = System.Diagnostics.Process.GetCurrentProcess(); workingSet = p.WorkingSet64; } catch { }
+                Services.PerformanceDiagnosticsHub.RecordGc(reason, sw.Elapsed.TotalMilliseconds, GC.GetTotalMemory(false), workingSet);
+            }
             if (AppLogger.DetailedLoggingEnabled) AppLogger.Debug("PERF MemoryCleanup " + reason + " " + sw.ElapsedMilliseconds + "ms " + StartupProfiler.GcSnapshot());
         }
         catch { }
@@ -2392,6 +2609,10 @@ public partial class App : Application
     private void OnDesktopExit(object? sender, ControlledApplicationLifetimeExitEventArgs e)
     {
         IsShuttingDown = true;
+        _settingsWindowPrewarmTimer?.Stop();
+        _idleMemoryCleanupTimer?.Stop();
+        try { _performanceOverlayWindow?.Close(); } catch { }
+        try { _settingsWindow?.ForceRealClose(); } catch { }
         _commandIpc?.Dispose();
         AutoCloudSync?.Dispose();
         _capturePipelineWarmupCancellation?.Cancel();
@@ -2448,7 +2669,7 @@ public partial class App : Application
     {
         // 所有调用都在 UI 调度器续接；检查与四文件提交之间不让出线程。
         if (IsShuttingDown || _captureRunning || RecordFlow.IsBusy || _runningScripts > 0
-            || (_settingsWindow != null && (!explicitChoice || _settingsWindow.HasManualCloudOperation))) return Task.FromResult(false);
+            || (IsSettingsWindowOpen && (!explicitChoice || _settingsWindow!.HasManualCloudOperation))) return Task.FromResult(false);
         lock (ScreenCaptureTool.Core.CloudSync.CloudSnapshot.FileGate)
         {
             var current = ScreenCaptureTool.Core.CloudSync.CloudSnapshot.Capture(AppSettings.SettingsDirectory, AppSettings.Current.CloudSyncSecrets);
@@ -2458,7 +2679,10 @@ public partial class App : Application
             AppSettings.ReloadInPlace();
         }
         ScreenCaptureTool.Core.Recording.RecordPresets.Reload();
-        _settingsWindow?.RefreshAfterAutomaticSync();
+        if (IsSettingsWindowOpen)
+            _settingsWindow!.RefreshAfterAutomaticSync();
+        else
+            _settingsWindow?.MarkSettingsDirty();
         ApplyThemeVariant();
         RegisterActionHotkeys();
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)

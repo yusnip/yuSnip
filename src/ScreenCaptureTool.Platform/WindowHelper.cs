@@ -301,6 +301,72 @@ namespace ScreenCaptureTool.Platform
             return len > 0 ? sb.ToString() : string.Empty;
         }
 
+        private const uint GW_HWNDPREV = 3;
+        private static IntPtr _priorityTopmostHwnd;
+
+        /// <summary>设置高优先级置顶窗口（如性能诊断悬浮窗），使其在所有受守卫置顶窗（含截图遮罩）之上。</summary>
+        public static void SetPriorityTopmostWindow(IntPtr hwnd)
+        {
+            Volatile.Write(ref _priorityTopmostHwnd, hwnd);
+            if (hwnd != IntPtr.Zero && NativeMethods.IsWindow(hwnd))
+            {
+                NativeMethods.SetWindowPos(
+                    hwnd,
+                    NativeMethods.HWND_TOPMOST,
+                    0, 0, 0, 0,
+                    NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE);
+            }
+        }
+
+        /// <summary>清除高优先级置顶窗口登记。</summary>
+        public static void ClearPriorityTopmostWindow(IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero) return;
+            Interlocked.CompareExchange(ref _priorityTopmostHwnd, IntPtr.Zero, hwnd);
+        }
+
+        /// <summary>若已登记的高优先级置顶窗口存活且可见，立即将其重新抬回 Z 序最顶端。</summary>
+        public static void RaisePriorityTopmost()
+        {
+            IntPtr priority = Volatile.Read(ref _priorityTopmostHwnd);
+            if (priority == IntPtr.Zero || !NativeMethods.IsWindow(priority) || !NativeMethods.IsWindowVisible(priority))
+                return;
+            NativeMethods.SetWindowPos(
+                priority,
+                NativeMethods.HWND_TOPMOST,
+                0, 0, 0, 0,
+                NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE);
+        }
+
+        private static IntPtr EffectiveTopmostInsertAfter(IntPtr targetHwnd)
+        {
+            IntPtr priority = Volatile.Read(ref _priorityTopmostHwnd);
+            if (priority != IntPtr.Zero && targetHwnd != priority
+                && NativeMethods.IsWindow(priority) && NativeMethods.IsWindowVisible(priority))
+            {
+                long pEx = NativeMethods.GetWindowLongPtr(priority, NativeMethods.GWL_EXSTYLE).ToInt64();
+                if ((pEx & NativeMethods.WS_EX_TOPMOST) != 0)
+                    return priority;
+            }
+            return NativeMethods.HWND_TOPMOST;
+        }
+
+        private static bool HasVisibleTopmostWindowAbove(IntPtr hwnd)
+        {
+            IntPtr prev = NativeMethods.GetWindow(hwnd, GW_HWNDPREV);
+            while (prev != IntPtr.Zero)
+            {
+                if (NativeMethods.IsWindowVisible(prev))
+                {
+                    long ex = NativeMethods.GetWindowLongPtr(prev, NativeMethods.GWL_EXSTYLE).ToInt64();
+                    if ((ex & NativeMethods.WS_EX_TOPMOST) != 0)
+                        return true;
+                }
+                prev = NativeMethods.GetWindow(prev, GW_HWNDPREV);
+            }
+            return false;
+        }
+
         /// <summary>
         /// 把窗口放入 Topmost Z 序组，但不移动、不改变大小、不抢焦点、<b>也不显示</b>。
         /// ⚠ 这里禁止带 <c>SWP_SHOWWINDOW</c>：置顶守卫的 1 秒定时器会对一个可能已被系统回收复用的
@@ -316,9 +382,12 @@ namespace ScreenCaptureTool.Platform
 
             bool ok = NativeMethods.SetWindowPos(
                 hwnd,
-                NativeMethods.HWND_TOPMOST,
+                EffectiveTopmostInsertAfter(hwnd),
                 0, 0, 0, 0,
                 flags);
+
+            if (hwnd != Volatile.Read(ref _priorityTopmostHwnd))
+                RaisePriorityTopmost();
 
             return ok;
         }
@@ -374,7 +443,7 @@ namespace ScreenCaptureTool.Platform
                             var wp = Marshal.PtrToStructure<NativeMethods.WINDOWPOS>(lParam);
                             if ((wp.flags & NativeMethods.SWP_NOZORDER) == 0)
                             {
-                                wp.hwndInsertAfter = NativeMethods.HWND_TOPMOST;
+                                wp.hwndInsertAfter = EffectiveTopmostInsertAfter(hWnd);
                                 Marshal.StructureToPtr(wp, lParam, fDeleteOld: false);
                             }
                         }
@@ -406,7 +475,14 @@ namespace ScreenCaptureTool.Platform
                             return;
                         }
                         IntPtr exStyle = NativeMethods.GetWindowLongPtr(hwnd, NativeMethods.GWL_EXSTYLE);
-                        if ((exStyle.ToInt64() & NativeMethods.WS_EX_TOPMOST) != 0) return;
+                        bool isTopmost = (exStyle.ToInt64() & NativeMethods.WS_EX_TOPMOST) != 0;
+                        if (hwnd == Volatile.Read(ref _priorityTopmostHwnd))
+                        {
+                            if (!isTopmost || (NativeMethods.IsWindowVisible(hwnd) && HasVisibleTopmostWindowAbove(hwnd)))
+                                RaisePriorityTopmost();
+                            return;
+                        }
+                        if (isTopmost) return;
                         ForceTopmost(hwnd);
                     }
                     catch { }

@@ -99,9 +99,12 @@ internal sealed class LayeredPinSurface : IDisposable
     private static readonly object ClassLock = new();
     private static bool _classRegistered;
     private static readonly NativeMethods.WndProcDelegate WndProcKeepAlive = SurfaceWndProc;
+    private static readonly Dictionary<IntPtr, LayeredPinSurface> ActiveSurfaces = new();
 
     private readonly IntPtr _owner;
     private IntPtr _hwnd;
+    private bool _selfMoving;
+    private int _expectedWinL, _expectedWinT;
 
     // —— DIB（ULW 的像素来源，顶向 32bpp 预乘 BGRA，恰好就是 Skia 的 Bgra8888/Premul）——
     private IntPtr _hdcMem, _hBitmap, _hOldBitmap, _bits;
@@ -184,7 +187,9 @@ internal sealed class LayeredPinSurface : IDisposable
                 AppLogger.Warn("LayeredPinSurface: CreateWindowExW 失败 err=" + Marshal.GetLastWin32Error());
                 return null;
             }
-            return new LayeredPinSurface(owner, hwnd);
+            var surface = new LayeredPinSurface(owner, hwnd);
+            ActiveSurfaces[hwnd] = surface;
+            return surface;
         }
         catch (Exception ex)
         {
@@ -213,8 +218,22 @@ internal sealed class LayeredPinSurface : IDisposable
 
     private static IntPtr SurfaceWndProc(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam)
     {
-        if (msg == NativeMethods.WM_WINDOWPOSCHANGING)
+        if (msg == NativeMethods.WM_WINDOWPOSCHANGING && lParam != IntPtr.Zero)
+        {
             StickerWindow.KeepStickerBelowFloatingTools(lParam);
+            if (ActiveSurfaces.TryGetValue(hWnd, out var surface) && !surface._selfMoving && surface._hasLast)
+            {
+                var wp = Marshal.PtrToStructure<NativeMethods.WINDOWPOS>(lParam);
+                if ((wp.flags & NativeMethods.SWP_HIDEWINDOW) == 0
+                    && (wp.flags & NativeMethods.SWP_NOMOVE) == 0
+                    && (wp.x != surface._expectedWinL || wp.y != surface._expectedWinT))
+                {
+                    wp.x = surface._expectedWinL;
+                    wp.y = surface._expectedWinT;
+                    Marshal.StructureToPtr(wp, lParam, fDeleteOld: false);
+                }
+            }
+        }
         // 双保险：WS_EX_TRANSPARENT 已让系统跳过本窗，这里再答"透明"与"不激活"
         if (msg == WM_NCHITTEST) return (IntPtr)HTTRANSPARENT;
         if (msg == WM_MOUSEACTIVATE) return (IntPtr)MA_NOACTIVATE;
@@ -508,8 +527,19 @@ internal sealed class LayeredPinSurface : IDisposable
             SourceConstantAlpha = lay.Alpha,
             AlphaFormat = NativeMethods.AC_SRC_ALPHA,
         };
-        bool ok = NativeMethods.UpdateLayeredWindow(_hwnd, IntPtr.Zero, ref dst, ref sz, _hdcMem, ref src,
-            0, ref blend, NativeMethods.ULW_ALPHA);
+        _expectedWinL = lay.WinL;
+        _expectedWinT = lay.WinT;
+        bool ok;
+        _selfMoving = true;
+        try
+        {
+            ok = NativeMethods.UpdateLayeredWindow(_hwnd, IntPtr.Zero, ref dst, ref sz, _hdcMem, ref src,
+                0, ref blend, NativeMethods.ULW_ALPHA);
+        }
+        finally
+        {
+            _selfMoving = false;
+        }
         double commitMs = Stopwatch.GetElapsedTime(t1).TotalMilliseconds;
         if (!ok)
         {
@@ -523,7 +553,12 @@ internal sealed class LayeredPinSurface : IDisposable
 
         _last = lay;
         _hasLast = true;
-        if (!_shown && _ownerVisible) ShowSurface();
+        if (!_shown && _ownerVisible)
+        {
+            _selfMoving = true;
+            try { ShowSurface(); }
+            finally { _selfMoving = false; }
+        }
         if (!_firstFrameLogged)
         {
             _firstFrameLogged = true;
@@ -697,13 +732,27 @@ internal sealed class LayeredPinSurface : IDisposable
     {
         if (_disposed || !_hasLast || !_shown) return false;
         const uint flags = NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOZORDER | NativeMethods.SWP_NOACTIVATE;
-        IntPtr batch = NativeMethods.BeginDeferWindowPos(2);
-        if (batch == IntPtr.Zero) { _hasLast = false; return false; }
-        batch = NativeMethods.DeferWindowPos(batch, _owner, IntPtr.Zero, ownerX, ownerY, 0, 0, flags);
-        if (batch == IntPtr.Zero) { _hasLast = false; return false; }
-        batch = NativeMethods.DeferWindowPos(batch, _hwnd, IntPtr.Zero, _last.WinL + dx, _last.WinT + dy, 0, 0, flags);
-        if (batch == IntPtr.Zero) { _hasLast = false; return false; }
-        if (!NativeMethods.EndDeferWindowPos(batch)) { _hasLast = false; return false; }
+        int prevL = _expectedWinL, prevT = _expectedWinT;
+        _expectedWinL = _last.WinL + dx;
+        _expectedWinT = _last.WinT + dy;
+        bool ok = false;
+        _selfMoving = true;
+        try
+        {
+            IntPtr batch = NativeMethods.BeginDeferWindowPos(2);
+            if (batch == IntPtr.Zero) { _hasLast = false; return false; }
+            batch = NativeMethods.DeferWindowPos(batch, _owner, IntPtr.Zero, ownerX, ownerY, 0, 0, flags);
+            if (batch == IntPtr.Zero) { _hasLast = false; return false; }
+            batch = NativeMethods.DeferWindowPos(batch, _hwnd, IntPtr.Zero, _expectedWinL, _expectedWinT, 0, 0, flags);
+            if (batch == IntPtr.Zero) { _hasLast = false; return false; }
+            if (!NativeMethods.EndDeferWindowPos(batch)) { _hasLast = false; return false; }
+            ok = true;
+        }
+        finally
+        {
+            _selfMoving = false;
+            if (!ok) { _expectedWinL = prevL; _expectedWinT = prevT; }
+        }
         _last = _last.Shifted(dx, dy);
         // 画布各图层使用屏幕坐标；同批挪窗成功后同步缓存，后续 SetPictures 才不会误判为换帧。
         for (int i = 0; i < _pictures.Length; i++)
@@ -1213,6 +1262,7 @@ internal sealed class LayeredPinSurface : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        if (_hwnd != IntPtr.Zero) ActiveSurfaces.Remove(_hwnd);
         try
         {
             if (_hwnd != IntPtr.Zero) NativeMethods.DestroyWindow(_hwnd);

@@ -79,6 +79,11 @@ internal sealed class KeyboardPeerStartupMonitor : IDisposable
         lock (_gate) { if (_pending == request) _pending = 0; }
     }
 
+    internal int[] GetKnownPeerPids()
+    {
+        lock (_gate) return _known.ToArray();
+    }
+
     private static int[] ReadPeers()
     {
         var processes = Process.GetProcessesByName("Quicker");

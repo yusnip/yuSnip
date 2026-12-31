@@ -1,0 +1,221 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:controls="using:ScreenCaptureTool.Controls"
+        x:Class="ScreenCaptureTool.Windows.PerformanceOverlayWindow"
+        Title="yuSnip 性能诊断悬浮窗"
+        Width="428"
+        SizeToContent="Height"
+        WindowStartupLocation="Manual"
+        SystemDecorations="None"
+        CanResize="False"
+        ShowInTaskbar="False"
+        ShowActivated="False"
+        Topmost="True"
+        Background="Transparent"
+        TransparencyLevelHint="Transparent"
+        FontFamily="Microsoft YaHei UI"
+        FontSize="12">
+    <Window.Styles>
+        <Style Selector="Button.hudBtn">
+            <Setter Property="Background" Value="#1FFFFFFF" />
+            <Setter Property="Foreground" Value="#E6FFFFFF" />
+            <Setter Property="BorderBrush" Value="#26FFFFFF" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="5" />
+            <Setter Property="Padding" Value="6,2" />
+            <Setter Property="FontSize" Value="11" />
+            <Setter Property="MinHeight" Value="22" />
+            <Setter Property="MinWidth" Value="0" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+            <Setter Property="HorizontalContentAlignment" Value="Center" />
+        </Style>
+        <Style Selector="Button.hudBtn:pointerover /template/ ContentPresenter">
+            <Setter Property="Background" Value="#38FFFFFF" />
+            <Setter Property="BorderBrush" Value="#55FFFFFF" />
+        </Style>
+        <Style Selector="Button.hudBtn:pressed /template/ ContentPresenter">
+            <Setter Property="Background" Value="#22FFFFFF" />
+        </Style>
+        <Style Selector="Button.hudClose">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Foreground" Value="#B8FFFFFF" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="CornerRadius" Value="5" />
+            <Setter Property="Width" Value="22" />
+            <Setter Property="Height" Value="22" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+            <Setter Property="HorizontalContentAlignment" Value="Center" />
+        </Style>
+        <Style Selector="Button.hudClose:pointerover /template/ ContentPresenter">
+            <Setter Property="Background" Value="#CCEF4444" />
+            <Setter Property="TextBlock.Foreground" Value="#FFFFFFFF" />
+        </Style>
+        <Style Selector="Border.metricCard">
+            <Setter Property="Background" Value="#14FFFFFF" />
+            <Setter Property="BorderBrush" Value="#1FFFFFFF" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="7" />
+            <Setter Property="Padding" Value="8,6" />
+        </Style>
+        <Style Selector="TextBlock.metricTitle">
+            <Setter Property="Foreground" Value="#99FFFFFF" />
+            <Setter Property="FontSize" Value="10" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+        </Style>
+        <Style Selector="TextBlock.metricMono">
+            <Setter Property="FontFamily" Value="Consolas" />
+            <Setter Property="Foreground" Value="#E8FFFFFF" />
+            <Setter Property="FontSize" Value="11" />
+        </Style>
+        <Style Selector="TextBlock.summaryLbl">
+            <Setter Property="Foreground" Value="#88FFFFFF" />
+            <Setter Property="FontSize" Value="9.5" />
+        </Style>
+        <Style Selector="TextBlock.summaryVal">
+            <Setter Property="FontFamily" Value="Consolas" />
+            <Setter Property="Foreground" Value="#F5FFFFFF" />
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+        </Style>
+    </Window.Styles>
+
+    <Border Margin="8"
+            Background="#E8181A20"
+            BorderBrush="#38FFFFFF"
+            BorderThickness="1"
+            CornerRadius="12"
+            BoxShadow="0 8 24 0 #66000000"
+            ClipToBounds="True">
+        <StackPanel Spacing="8" Margin="10,8,10,10">
+            <!-- 标题栏（可拖拽移动） -->
+            <Grid x:Name="HeaderDragBar"
+                  ColumnDefinitions="Auto,*,Auto"
+                  Background="Transparent"
+                  Cursor="SizeAll"
+                  PointerPressed="OnHeaderPointerPressed">
+                <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                    <Ellipse x:Name="StatusDot" Width="8" Height="8" Fill="#22C55E" VerticalAlignment="Center" />
+                    <TextBlock Text="帧率与鼠标监控" Foreground="#F0FFFFFF" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" />
+                    <TextBlock x:Name="TxtElapsed" Text="00:00" FontFamily="Consolas" Foreground="#99FFFFFF" FontSize="11" VerticalAlignment="Center" />
+                </StackPanel>
+                <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                    <Button x:Name="BtnPause" Classes="hudBtn" Content="暂停" Click="OnPauseClick" ToolTip.Tip="暂停或继续记录" />
+                    <Button Classes="hudBtn" Content="清空" Click="OnClearClick" ToolTip.Tip="清空当前采样与事件" />
+                    <Button Classes="hudBtn" Content="刷钩子" Click="OnRefreshHooksClick" ToolTip.Tip="手动刷新全局键鼠钩子顺序" />
+                    <Button x:Name="BtnExport" Classes="hudBtn" Content="导出" Click="OnExportClick" ToolTip.Tip="选择保存位置并导出 JSON/CSV 性能记录" />
+                    <Button x:Name="BtnCompact" Classes="hudBtn" Content="精简" Click="OnCompactClick" ToolTip.Tip="展开或收起曲线与详情" />
+                    <Button Classes="hudClose" Content="×" Click="OnCloseClick" ToolTip.Tip="关闭并停止记录" />
+                </StackPanel>
+            </Grid>
+
+            <!-- 紧凑摘要条（精简/展开态均可见） -->
+            <Border Background="#18FFFFFF" BorderBrush="#20FFFFFF" BorderThickness="1" CornerRadius="8" Padding="10,6">
+                <Grid ColumnDefinitions="*,*,*,*">
+                    <StackPanel Grid.Column="0" Spacing="1">
+                        <TextBlock Text="UI FPS" Classes="summaryLbl" />
+                        <TextBlock x:Name="TxtSumFps" Text="--" Classes="summaryVal" Foreground="#4ADE80" />
+                    </StackPanel>
+                    <StackPanel Grid.Column="1" Spacing="1">
+                        <TextBlock Text="帧耗时" Classes="summaryLbl" />
+                        <TextBlock x:Name="TxtSumFrame" Text="-- ms" Classes="summaryVal" Foreground="#FBBF24" />
+                    </StackPanel>
+                    <StackPanel Grid.Column="2" Spacing="1">
+                        <TextBlock Text="鼠标回报" Classes="summaryLbl" />
+                        <TextBlock x:Name="TxtSumMouse" Text="-- Hz" Classes="summaryVal" Foreground="#38BDF8" />
+                    </StackPanel>
+                    <StackPanel Grid.Column="3" Spacing="1">
+                        <TextBlock Text="钩子峰值" Classes="summaryLbl" />
+                        <TextBlock x:Name="TxtSumHook" Text="-- ms" Classes="summaryVal" Foreground="#F472B6" />
+                    </StackPanel>
+                </Grid>
+            </Border>
+
+            <!-- 展开体：2×2 详细指标 + 双曲线图 + 最近事件 -->
+            <StackPanel x:Name="ExpandedBody" Spacing="8">
+                <Grid ColumnDefinitions="*,6,*" RowDefinitions="Auto,6,Auto">
+                    <!-- 帧率与渲染 -->
+                    <Border Grid.Row="0" Grid.Column="0" Classes="metricCard">
+                        <StackPanel Spacing="2">
+                            <TextBlock Text="帧率与渲染" Classes="metricTitle" />
+                            <TextBlock x:Name="TxtCardFpsLine1" Text="均 -- · 低 -- · 屏 --Hz" Classes="metricMono" />
+                            <TextBlock x:Name="TxtCardFpsLine2" Text="P95 --ms · 掉帧 0" Classes="metricMono" Foreground="#C8FFFFFF" />
+                            <TextBlock x:Name="TxtCardFpsLine3" Text="调度 --ms · 卡顿 0次" Classes="metricMono" Foreground="#C8FFFFFF" />
+                        </StackPanel>
+                    </Border>
+                    <!-- 鼠标与钩子 -->
+                    <Border Grid.Row="0" Grid.Column="2" Classes="metricCard">
+                        <StackPanel Spacing="2">
+                            <TextBlock Text="鼠标与钩子" Classes="metricTitle" />
+                            <TextBlock x:Name="TxtCardMouseLine1" Text="LL --Hz · Raw --Hz" Classes="metricMono" />
+                            <TextBlock x:Name="TxtCardMouseLine2" Text="最大间隔 --ms" Classes="metricMono" Foreground="#C8FFFFFF" />
+                            <TextBlock x:Name="TxtCardMouseLine3" Text="鼠钩 --/-- · 键钩 --" Classes="metricMono" Foreground="#C8FFFFFF" />
+                        </StackPanel>
+                    </Border>
+                    <!-- 全局鼠标与 Quicker 状态 -->
+                    <Border Grid.Row="2" Grid.Column="0" Classes="metricCard">
+                        <StackPanel Spacing="2">
+                            <TextBlock Text="钩子与 Quicker" Classes="metricTitle" />
+                            <TextBlock x:Name="TxtCardHookLine1" Text="M#-- K#-- · Raw:--" Classes="metricMono" />
+                            <TextBlock x:Name="TxtCardHookLine2" Text="Quicker: 检测中" Classes="metricMono" Foreground="#C8FFFFFF" />
+                            <TextBlock x:Name="TxtCardHookLine3" Text="状态: Idle" Classes="metricMono" Foreground="#C8FFFFFF" />
+                        </StackPanel>
+                    </Border>
+                    <!-- 内存与 GC -->
+                    <Border Grid.Row="2" Grid.Column="2" Classes="metricCard">
+                        <StackPanel Spacing="2">
+                            <TextBlock Text="内存与记录" Classes="metricTitle" />
+                            <TextBlock x:Name="TxtCardMemLine1" Text="堆 --MB · WS --MB" Classes="metricMono" />
+                            <TextBlock x:Name="TxtCardMemLine2" Text="GC: --/--/--" Classes="metricMono" Foreground="#C8FFFFFF" />
+                            <TextBlock x:Name="TxtCardMemLine3" Text="样本 0 · 事件 0" Classes="metricMono" Foreground="#C8FFFFFF" />
+                        </StackPanel>
+                    </Border>
+                </Grid>
+
+                <!-- 曲线 1：帧率与帧耗时 -->
+                <controls:PerformanceChartControl x:Name="ChartFps" Height="88" />
+
+                <!-- 曲线 2：鼠标回报率与钩子峰值 -->
+                <controls:PerformanceChartControl x:Name="ChartMouse" Height="88" />
+
+                <!-- 最近事件 -->
+                <Border Classes="metricCard" Padding="8,6">
+                    <StackPanel Spacing="3">
+                        <Grid ColumnDefinitions="*,Auto">
+                            <TextBlock Grid.Column="0" Text="最近事件（捕获 / 钩子 / Quicker / 卡顿 / GC）" Classes="metricTitle" />
+                            <TextBlock Grid.Column="1" x:Name="TxtEventLegend" Text="紫:截图 橙:卡顿 红:钩子 青:GC" FontSize="9.5" Foreground="#7AFFFFFF" />
+                        </Grid>
+                        <TextBlock x:Name="TxtRecentEvents"
+                                   Text="等待采样数据…"
+                                   FontFamily="Consolas"
+                                   FontSize="10"
+                                   LineHeight="14"
+                                   Foreground="#C8FFFFFF"
+                                   TextTrimming="CharacterEllipsis"
+                                   MaxLines="4" />
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+
+            <!-- 状态提示栏（导出 / 刷新钩子结果） -->
+            <Grid x:Name="StatusFooter" ColumnDefinitions="*,Auto" IsVisible="False">
+                <TextBlock x:Name="TxtFooterStatus"
+                           Grid.Column="0"
+                           FontSize="10.5"
+                           Foreground="#93C5FD"
+                           VerticalAlignment="Center"
+                           TextTrimming="CharacterEllipsis" />
+                <Button x:Name="BtnOpenExportLocation"
+                        Grid.Column="1"
+                        Classes="hudBtn"
+                        Content="打开位置"
+                        Margin="6,0,0,0"
+                        IsVisible="False"
+                        Click="OnOpenExportLocationClick" />
+            </Grid>
+        </StackPanel>
+    </Border>
+</Window>

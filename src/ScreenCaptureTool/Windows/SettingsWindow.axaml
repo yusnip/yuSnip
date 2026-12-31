@@ -1183,7 +1183,7 @@
                             </Grid>
 
                             <!-- ============ 通用与存储 ============ -->
-                            <StackPanel x:Name="PanelBasic" Spacing="24">
+                            <StackPanel x:Name="PanelBasic" Spacing="24" IsVisible="False">
                                 <StackPanel Spacing="8" Margin="0,0,0,4">
                                     <TextBlock Text="通用与存储" Classes="pageTitle" />
                                     <TextBlock Text="启动行为、通知提示与文件保存选项。" Classes="pageDescription" />
@@ -3766,6 +3766,16 @@
                                             </controls:ContinuousBorder>
                                         </Grid>
                                     </StackPanel>
+                                </controls:ContinuousBorder>
+
+                                <controls:ContinuousBorder Classes="card">
+                                    <Grid ColumnDefinitions="*,Auto">
+                                        <StackPanel Grid.Column="0" VerticalAlignment="Center" Spacing="4" Margin="0,0,16,0">
+                                            <TextBlock Text="性能诊断与帧率监控" FontSize="16" FontWeight="SemiBold" />
+                                            <TextBlock Text="弹出置顶帧率悬浮窗，实时查看帧率、帧耗时、鼠标回报率、全局钩子与 Quicker 状态曲线，并支持导出数据记录。仅在打开悬浮窗时记录，关闭即停，不影响日常性能。" Classes="fieldHint" Margin="0" TextWrapping="Wrap" />
+                                        </StackPanel>
+                                        <Button x:Name="BtnTogglePerfOverlay" Grid.Column="1" Content="打开帧率悬浮窗" Classes="secondary" VerticalAlignment="Center" Click="OnTogglePerfOverlayClick" />
+                                    </Grid>
                                 </controls:ContinuousBorder>
 
                                 <Grid ColumnDefinitions="*,Auto" Margin="4,4">
