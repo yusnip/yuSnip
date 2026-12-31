@@ -371,6 +371,7 @@ public partial class CaptureWindow : Window
                 if (!orderedControls.Contains(divider)) orderedControls.Add(divider);
             ToolbarItemsPanel.Children.AddRange(orderedControls);
             UpdateGroupChevronVisuals();
+            _preparedToolbarLayout = AppSettings.Current.ToolbarLayout;
         }
         catch (Exception ex)
         {
@@ -1340,9 +1341,16 @@ public partial class CaptureWindow : Window
         FrozenScreenImage.Source = Utils.BitmapConversion.ToAvaloniaBitmap(bitmap);
     }
 
+    private Avalonia.Media.Imaging.WriteableBitmap? _reusableFrozenScreenBitmap;
+
     /// <summary>设置截图选择界面的冻结背景（直接消费后台线程已转换好的 Avalonia 位图，消除 UI 线程转换开销）。</summary>
     public void SetFrozenScreenBitmap(Avalonia.Media.Imaging.Bitmap? avaloniaBitmap)
+        => SetFrozenScreenBitmap(avaloniaBitmap, reusable: false);
+
+    /// <summary>设置冻结背景，并标记是否可在窗口关闭后清空像素并归还缓冲池复用（减少 33MB 级 4K LOH 分配与 Gen2 GC）。</summary>
+    internal void SetFrozenScreenBitmap(Avalonia.Media.Imaging.Bitmap? avaloniaBitmap, bool reusable)
     {
+        _reusableFrozenScreenBitmap = reusable ? avaloniaBitmap as Avalonia.Media.Imaging.WriteableBitmap : null;
         FrozenScreenImage.Source = avaloniaBitmap;
     }
 
@@ -1418,6 +1426,10 @@ public partial class CaptureWindow : Window
             {
                 Hide();
                 throw new InvalidOperationException("截图首帧无法解除隐匿");
+            }
+            if (IsVisible)
+            {
+                SelectionLayer.BeginMaskFadeInIfPrepared();
             }
         }
     }
@@ -2108,9 +2120,14 @@ public partial class CaptureWindow : Window
     /// 在 Show() 之前预置窗口的虚拟屏幕物理位置与 DIP 尺寸，
     /// 消除窗口默认尺寸弹出后在 Opened 触发的二次布局与重排闪烁。
     /// </summary>
+    private System.Drawing.Rectangle _preLaidOutVirtualRect;
+    private double _preLaidOutScale;
+
     public void PreLayoutVirtualScreen(System.Drawing.Rectangle virt, double dpiScale)
     {
         double scale = dpiScale > 0 ? dpiScale : SafeScaling;
+        _preLaidOutVirtualRect = virt;
+        _preLaidOutScale = scale;
         Position = new PixelPoint(virt.X, virt.Y);
         Width = virt.Width / scale;
         Height = virt.Height / scale;
@@ -4103,19 +4120,22 @@ public partial class CaptureWindow : Window
 
             // Position 是物理像素（PixelPoint），Width/Height 是 DIP
             long stageStarted = System.Diagnostics.Stopwatch.GetTimestamp();
-            Position = new PixelPoint(virt.X, virt.Y);
-            Width = virt.Width / scale;
-            Height = virt.Height / scale;
+            if (_preLaidOutVirtualRect != virt || Math.Abs(_preLaidOutScale - scale) >= 0.001)
+            {
+                Position = new PixelPoint(virt.X, virt.Y);
+                Width = virt.Width / scale;
+                Height = virt.Height / scale;
+            }
             UpdateAnnotationTransform();
             layoutTicks = System.Diagnostics.Stopwatch.GetTimestamp() - stageStarted;
             IntPtr hwnd = GetWindowHwnd();
             _openedHwnd = hwnd;
             stageStarted = System.Diagnostics.Stopwatch.GetTimestamp();
-            ForceTopmostSafely("Opened");
-            _ = ForceTopmostAgainAsync();
-            // 启用持久置顶：防止被其他前台窗口挤到后面。
+            // EnforceTopmost 内部已立即断言 ForceTopmost；避免重复断言及拖框中途 50ms 的 Z 序重排抖动。
             try { WindowHelper.EnforceTopmost(hwnd); } catch { }
             if (hwnd != IntPtr.Zero) _topmostGuardArmed = true;
+            if (hwnd == IntPtr.Zero || !_topmostGuardArmed)
+                _ = ForceTopmostAgainAsync();
             topmostTicks = System.Diagnostics.Stopwatch.GetTimestamp() - stageStarted;
 
             // 解除 IME 关联：中文输入法激活时字母键不再被组字拦截，
@@ -4126,7 +4146,7 @@ public partial class CaptureWindow : Window
             imeTicks = System.Diagnostics.Stopwatch.GetTimestamp() - stageStarted;
 
             stageStarted = System.Diagnostics.Stopwatch.GetTimestamp();
-            EvaluateShortcutHintVisibility();
+            if (!GlobalMouseDragActive) EvaluateShortcutHintVisibility();
             hintTicks = System.Diagnostics.Stopwatch.GetTimestamp() - stageStarted;
         }
         catch (Exception ex)
@@ -4441,11 +4461,21 @@ public partial class CaptureWindow : Window
         base.OnClosed(e);
         try
         {
-            if (FrozenScreenImage.Source is IDisposable disposableSource)
+            var source = FrozenScreenImage.Source;
+            FrozenScreenImage.Source = null;
+            var reusable = _reusableFrozenScreenBitmap;
+            _reusableFrozenScreenBitmap = null;
+            if (reusable != null && ReferenceEquals(source, reusable))
+            {
+                // 延迟到本轮关闭帧结束之后再清零并归还缓冲池，避免合成器仍在读取表面时被清空。
+                Dispatcher.UIThread.Post(() =>
+                    _ = System.Threading.Tasks.Task.Run(() => Utils.BitmapConversion.ReturnCaptureTarget(reusable)),
+                    DispatcherPriority.Background);
+            }
+            else if (source is IDisposable disposableSource)
             {
                 disposableSource.Dispose();
             }
-            FrozenScreenImage.Source = null;
             if (CapturedCursorPreview.Source is IDisposable disposableCursor)
             {
                 disposableCursor.Dispose();

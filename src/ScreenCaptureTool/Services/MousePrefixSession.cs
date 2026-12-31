@@ -23,6 +23,7 @@ internal sealed class MousePrefixSession
     private bool _replayInterrupted;
     private int _outstanding;
     private long _sentAt;
+    private long _disabledUntilTick;
     internal bool IsHeld => _held;
     internal bool Disabled { get; private set; }
     internal bool NeedsHook => _key.IsValid || IsDraining;
@@ -89,7 +90,7 @@ internal sealed class MousePrefixSession
         return true;
     }
 
-    internal void ResetFailure() { if (!NeedsHook) Disabled = false; }
+    internal void ResetFailure() { if (!NeedsHook) { Disabled = false; _disabledUntilTick = 0; } }
 
     internal bool Keyboard(ActionMouseKey key, bool up, NativeMethods.INPUT input)
     {
@@ -115,9 +116,9 @@ internal sealed class MousePrefixSession
                 if (!_held) ClearKey();
                 return own;
             }
-            // CapsLock 长按产生的高频系统自动重复按下没有输入语义；
-            // 不追加进 _pending，避免按住超过 ~2 秒挑区域时触及 64 条上限被迫 Replay 而失灵。
-            if (alreadyHeld && key.VirtualKey == 0x14)
+            // 键盘引导键（如 CapsLock/Tab 等）长按产生的高频系统自动重复按下没有触发语义；
+            // 不追加进 _pending，避免按住超过 ~2 秒挑区域或连续截图时触及 64 条上限被迫 Replay 而失灵。
+            if (alreadyHeld)
                 return true;
             _pending.Add(input);
             if (!own || up || _pending.Count >= 64) Replay();
@@ -270,6 +271,12 @@ internal sealed class MousePrefixSession
     {
         if (_outstanding != 0 && Stopwatch.GetElapsedTime(_sentAt).TotalMilliseconds > 500)
             Fail($"引导键补发确认超时，尚待 {_outstanding} 个事件；停止本次入口，交付状态未知，不自动重发");
+        if (Disabled && !NeedsHook && _disabledUntilTick != 0 && Environment.TickCount64 >= _disabledUntilTick)
+        {
+            Disabled = false;
+            _disabledUntilTick = 0;
+            ScreenCaptureTool.Core.AppLogger.Info("引导键状态已自动恢复");
+        }
         if (_pending.Count != 0 && !_sameContext())
         {
             _pending.Clear(); _consumed = true;
@@ -287,7 +294,8 @@ internal sealed class MousePrefixSession
 
     internal void Fail(string reason)
     {
-        Disabled = true; _pending.Clear(); _queue.Clear(); _outstanding = 0; _posted = false;
+        Disabled = true; _disabledUntilTick = Environment.TickCount64 + 3000;
+        _pending.Clear(); _queue.Clear(); _outstanding = 0; _posted = false;
         // 只补配对松开，不重放任何失败的按下；防部分 SendInput 成功后遗留逻辑粘键。
         if (_forwardedDowns.Count != 0)
         {

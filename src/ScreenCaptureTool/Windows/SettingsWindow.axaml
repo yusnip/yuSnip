@@ -1183,7 +1183,7 @@
                             </Grid>
 
                             <!-- ============ 通用与存储 ============ -->
-                            <StackPanel x:Name="PanelBasic" Spacing="24">
+                            <StackPanel x:Name="PanelBasic" Spacing="24" IsVisible="False">
                                 <StackPanel Spacing="8" Margin="0,0,0,4">
                                     <TextBlock Text="通用与存储" Classes="pageTitle" />
                                     <TextBlock Text="启动行为、通知提示与文件保存选项。" Classes="pageDescription" />

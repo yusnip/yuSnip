@@ -1559,9 +1559,9 @@ private bool _needsMarkdownHeightCapture;
         }, DispatcherPriority.Loaded);
     }
 
-    public static StickerWindow FromMarkdown(string markdown, int maxContentWidth, Avalonia.Media.Color? bgColor = null)
+    public static StickerWindow FromMarkdown(string markdown, int maxContentWidth, Avalonia.Media.Color? bgColor = null, double preShowScaling = 0)
     {
-        var win = new StickerWindow(null, markdown);
+        var win = new StickerWindow(null, markdown, preShowScaling: preShowScaling);
         win.TextViewbox.IsVisible = true;
         win.TextStickerContainer.IsVisible = true;
         win.StickerMarkdownViewer.IsVisible = true;
@@ -2068,6 +2068,99 @@ _sourcePixelHeight = _bitmap.Height;
         }
     }
 
+    private PixelPoint? _pendingInitialImageTopLeft;
+    private Win32Properties.CustomWndProcHookCallback? _initialPosGuardHook;
+    private DispatcherTimer? _initialPosGuardTimer;
+    private bool _initialPosGuardActive;
+    private bool _initialPosGuardSelfMove;
+    private int _initialPosGuardX, _initialPosGuardY;
+    private bool _loggedInitialPosGuard;
+
+    private void ArmInitialPositionGuard(int targetX, int targetY, bool startTimer)
+    {
+        _initialPosGuardX = targetX;
+        _initialPosGuardY = targetY;
+        _initialPosGuardActive = true;
+
+        if (_initialPosGuardHook == null)
+        {
+            _initialPosGuardHook = (IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam, ref bool handled) =>
+            {
+                if (!_initialPosGuardActive || _initialPosGuardSelfMove
+                    || _isDragging || _isResizing || _isDraggingThumbCorner || _wheelGestureActive)
+                    return IntPtr.Zero;
+
+                if (msg == ScreenCaptureTool.Platform.NativeMethods.WM_ENTERSIZEMOVE
+                    || msg == ScreenCaptureTool.Platform.NativeMethods.WM_NCLBUTTONDOWN)
+                {
+                    DisarmInitialPositionGuard();
+                    return IntPtr.Zero;
+                }
+
+                if (msg != ScreenCaptureTool.Platform.NativeMethods.WM_WINDOWPOSCHANGING || lParam == IntPtr.Zero)
+                    return IntPtr.Zero;
+
+                try
+                {
+                    var wp = Marshal.PtrToStructure<ScreenCaptureTool.Platform.NativeMethods.WINDOWPOS>(lParam);
+                    if ((wp.flags & ScreenCaptureTool.Platform.NativeMethods.SWP_HIDEWINDOW) != 0
+                        || (wp.flags & ScreenCaptureTool.Platform.NativeMethods.SWP_NOMOVE) != 0)
+                        return IntPtr.Zero;
+
+                    if (wp.x != _initialPosGuardX || wp.y != _initialPosGuardY)
+                    {
+                        if (!_loggedInitialPosGuard)
+                        {
+                            _loggedInitialPosGuard = true;
+                            WheelDiag($"拦截贴图开窗期外部偏移 ({wp.x},{wp.y}) → ({_initialPosGuardX},{_initialPosGuardY})");
+                        }
+                        wp.x = _initialPosGuardX;
+                        wp.y = _initialPosGuardY;
+                        Marshal.StructureToPtr(wp, lParam, fDeleteOld: false);
+                    }
+                }
+                catch { }
+
+                return IntPtr.Zero;
+            };
+
+            try
+            {
+                Win32Properties.AddWndProcHookCallback(this, _initialPosGuardHook);
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Warn("StickerWindow: 注册开窗位置守卫失败: " + ex.Message);
+                _initialPosGuardHook = null;
+                _initialPosGuardActive = false;
+                return;
+            }
+        }
+
+        if (startTimer)
+        {
+            if (_initialPosGuardTimer == null)
+            {
+                _initialPosGuardTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(450) };
+                _initialPosGuardTimer.Tick += (_, _) => DisarmInitialPositionGuard();
+            }
+            _initialPosGuardTimer.Stop();
+            _initialPosGuardTimer.Start();
+        }
+    }
+
+    private void DisarmInitialPositionGuard()
+    {
+        _initialPosGuardActive = false;
+        _initialPosGuardTimer?.Stop();
+        if (_initialPosGuardHook != null)
+        {
+            var hook = _initialPosGuardHook;
+            _initialPosGuardHook = null;
+            try { Win32Properties.RemoveWndProcHookCallback(this, hook); } catch { }
+        }
+    }
+
     /// <summary>
     /// 设置贴图 Image 左上角在屏幕的目标位置（物理像素）。
     /// 调用方传入"希望图片出现在哪"，本方法自动把窗口左上角左移/上移阴影边距，
@@ -2083,10 +2176,37 @@ _sourcePixelHeight = _bitmap.Height;
         if (_handleReady && IsVisible)
         {
             // 存档／历史定位沿用移动通路，位置和屏幕几何簿记一起落地。
-            _lastAppliedDragPos = new PixelPoint(int.MinValue, int.MinValue);
-            ApplyDragMove(target);
+            _initialPosGuardSelfMove = true;
+            try
+            {
+                _lastAppliedDragPos = new PixelPoint(int.MinValue, int.MinValue);
+                ApplyDragMove(target);
+                if (_initialPosGuardActive)
+                {
+                    var landed = GetWindowOriginPx();
+                    _initialPosGuardX = landed.X;
+                    _initialPosGuardY = landed.Y;
+                }
+            }
+            finally
+            {
+                _initialPosGuardSelfMove = false;
+            }
         }
-        else Position = target;
+        else
+        {
+            _pendingInitialImageTopLeft = imageTopLeft;
+            ArmInitialPositionGuard(target.X, target.Y, startTimer: false);
+            _initialPosGuardSelfMove = true;
+            try
+            {
+                Position = target;
+            }
+            finally
+            {
+                _initialPosGuardSelfMove = false;
+            }
+        }
     }
 
     /// <summary>窗口是否仍有效（未关闭）。供 StickerFocusManager 判断弱引用是否存活。</summary>
@@ -2530,6 +2650,7 @@ _sourcePixelHeight = _bitmap.Height;
     /// </summary>
     private void StartThumbCornerDrag(WindowEdge edge, PointerPressedEventArgs e)
     {
+        DisarmInitialPositionGuard();
         _isDraggingThumbCorner = true;
         _thumbFrameCustomized = true;
         _thumbCorner = edge;
@@ -2856,10 +2977,35 @@ _sourcePixelHeight = _bitmap.Height;
         // 刻意**不改 ApplyScale 的 Manual 分支**：那条公式被构造 / Opened / SizeChanged / 换图 /
         // 存档恢复 / 缩略图等 7 条通路共用，在里面塞夹制会牵动全部创建时序。这里是"窗口已开、
         // 句柄与 DPI 均可靠、几何已定"的单一时点，收口一次即可，其余通路一行不动。
-        ClampOversizedWindowIntoWorkArea();
-        // 普通大小的贴图也可能由脚本或旧存档定位在屏间空洞，只修正最小可见区域。
-        _lastAppliedDragPos = new PixelPoint(int.MinValue, int.MinValue);
-        ApplyDragMove(GetWindowOriginPx());
+        PixelPoint intendedOrigin;
+        if (_pendingInitialImageTopLeft.HasValue)
+        {
+            int marginPx = (int)Math.Round(ShadowMargin * SafeScaling);
+            intendedOrigin = new PixelPoint(
+                _pendingInitialImageTopLeft.Value.X - marginPx,
+                _pendingInitialImageTopLeft.Value.Y - marginPx);
+            _pendingInitialImageTopLeft = null;
+        }
+        else
+        {
+            intendedOrigin = Position;
+        }
+
+        _initialPosGuardSelfMove = true;
+        try
+        {
+            ClampOversizedWindowIntoWorkArea();
+            // 普通大小的贴图也可能由脚本或旧存档定位在屏间空洞，或被外部钩子在 Show 期间挪走。
+            _lastAppliedDragPos = new PixelPoint(int.MinValue, int.MinValue);
+            ApplyDragMove(_wheelVisualOverride ? GetWindowOriginPx() : intendedOrigin);
+        }
+        finally
+        {
+            _initialPosGuardSelfMove = false;
+        }
+
+        var landedOrigin = GetWindowOriginPx();
+        ArmInitialPositionGuard(landedOrigin.X, landedOrigin.Y, startTimer: true);
 
         UpdateHitRegion();
 
@@ -2884,6 +3030,12 @@ _sourcePixelHeight = _bitmap.Height;
         InitLayeredPinSurface();
         double pinMs = System.Diagnostics.Stopwatch.GetElapsedTime(pinT0).TotalMilliseconds;
         BringStickerToFront();
+
+        // 开窗后做一次轻量延迟对账：若外部钩子在首帧提交瞬间干扰了双窗几何，无需等用户点击即可自愈
+        DispatcherTimer.RunOnce(() =>
+        {
+            if (!_isClosed && IsVisible) VerifyPinAlignmentOnInput();
+        }, TimeSpan.FromMilliseconds(120));
 
         double openMs = System.Diagnostics.Stopwatch.GetElapsedTime(openT0).TotalMilliseconds;
         AppLogger.Info($"[贴图诊断] 开窗完成 kind={StickerKindTag} img={_sourcePixelWidth}x{_sourcePixelHeight} "
@@ -3616,22 +3768,30 @@ _sourcePixelHeight = _bitmap.Height;
         int cyPx = (int)Math.Round(newHeightPx);
 
         IntPtr hwnd = TryGetPlatformHandle()?.Handle ?? IntPtr.Zero;
-        if (hwnd != IntPtr.Zero)
+        _initialPosGuardSelfMove = true;
+        try
         {
-            // Atomically resize and position window in a single native call to prevent layout stutter
-            // SWP_NOZORDER = 0x0004, SWP_NOACTIVATE = 0x0010
-            ScreenCaptureTool.Platform.NativeMethods.SetWindowPos(hwnd, IntPtr.Zero, xPx, yPx, cxPx, cyPx, StickerStyling.ResizeSwpFlags);
-            
-            // Sync properties to Avalonia immediately
-            Width = clientW + ShadowMargin * 2;
-            Height = clientH + ShadowMargin * 2;
-            Position = new PixelPoint(xPx, yPx);
+            if (hwnd != IntPtr.Zero)
+            {
+                // Atomically resize and position window in a single native call to prevent layout stutter
+                // SWP_NOZORDER = 0x0004, SWP_NOACTIVATE = 0x0010
+                ScreenCaptureTool.Platform.NativeMethods.SetWindowPos(hwnd, IntPtr.Zero, xPx, yPx, cxPx, cyPx, StickerStyling.ResizeSwpFlags);
+                
+                // Sync properties to Avalonia immediately
+                Width = clientW + ShadowMargin * 2;
+                Height = clientH + ShadowMargin * 2;
+                Position = new PixelPoint(xPx, yPx);
+            }
+            else
+            {
+                Width = clientW + ShadowMargin * 2;
+                Height = clientH + ShadowMargin * 2;
+                Position = new PixelPoint(xPx, yPx);
+            }
         }
-        else
+        finally
         {
-            Width = clientW + ShadowMargin * 2;
-            Height = clientH + ShadowMargin * 2;
-            Position = new PixelPoint(xPx, yPx);
+            _initialPosGuardSelfMove = false;
         }
     }
 
@@ -3648,22 +3808,30 @@ _sourcePixelHeight = _bitmap.Height;
             GetVisibleContentInWindow(cxPx, cyPx, s, imageRect), s, GetStickerDisplayRects());
 
         IntPtr hwnd = TryGetPlatformHandle()?.Handle ?? IntPtr.Zero;
-        if (hwnd != IntPtr.Zero)
+        _initialPosGuardSelfMove = true;
+        try
         {
-            // SWP_NOMOVE = 0x0002, SWP_NOZORDER = 0x0004, SWP_NOACTIVATE = 0x0010 (0x0016)
-            ScreenCaptureTool.Platform.NativeMethods.SetWindowPos(hwnd, IntPtr.Zero, xPx, yPx, cxPx, cyPx,
-                xPx == origin.X && yPx == origin.Y ? 0x0016u : StickerStyling.ResizeSwpFlags);
+            if (hwnd != IntPtr.Zero)
+            {
+                // SWP_NOMOVE = 0x0002, SWP_NOZORDER = 0x0004, SWP_NOACTIVATE = 0x0010 (0x0016)
+                ScreenCaptureTool.Platform.NativeMethods.SetWindowPos(hwnd, IntPtr.Zero, xPx, yPx, cxPx, cyPx,
+                    xPx == origin.X && yPx == origin.Y ? 0x0016u : StickerStyling.ResizeSwpFlags);
 
-            // Sync properties to Avalonia immediately
-            Width = cxPx / s;
-            Height = cyPx / s;
+                // Sync properties to Avalonia immediately
+                Width = cxPx / s;
+                Height = cyPx / s;
+            }
+            else
+            {
+                Width = clientW + ShadowMargin * 2;
+                Height = clientH + ShadowMargin * 2;
+            }
+            if (xPx != origin.X || yPx != origin.Y) Position = new PixelPoint(xPx, yPx);
         }
-        else
+        finally
         {
-            Width = clientW + ShadowMargin * 2;
-            Height = clientH + ShadowMargin * 2;
+            _initialPosGuardSelfMove = false;
         }
-        if (xPx != origin.X || yPx != origin.Y) Position = new PixelPoint(xPx, yPx);
     }
 
     private void UpdateTransforms()
@@ -4125,6 +4293,7 @@ _sourcePixelHeight = _bitmap.Height;
             }
 
             _isDragging = true;
+            DisarmInitialPositionGuard();
             _lastAppliedDragPos = _dragStartWindowPosition;
             BeginDragSemantics(_dragStartScreenPoint);
             CaptureStickerDrag(e.Pointer);
@@ -4928,12 +5097,20 @@ _sourcePixelHeight = _bitmap.Height;
         if (hwnd != IntPtr.Zero)
         {
             long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
-            // 分层呈现在位：交互窗与呈现窗同一批 DeferWindowPos 只改位置，呈现窗不重画
-            bool usedPin = TryMoveWithPin(dxPx, dyPx, dxPx - before.X, dyPx - before.Y);
-            if (!usedPin)
-                ScreenCaptureTool.Platform.NativeMethods.SetWindowPos(hwnd, IntPtr.Zero,
-                    dxPx, dyPx, 0, 0, 0x0015);
-            SampleDragWindowMove(System.Diagnostics.Stopwatch.GetElapsedTime(t0).TotalMilliseconds, usedPin);
+            _initialPosGuardSelfMove = true;
+            try
+            {
+                // 分层呈现在位：交互窗与呈现窗同一批 DeferWindowPos 只改位置，呈现窗不重画
+                bool usedPin = TryMoveWithPin(dxPx, dyPx, dxPx - before.X, dyPx - before.Y);
+                if (!usedPin)
+                    ScreenCaptureTool.Platform.NativeMethods.SetWindowPos(hwnd, IntPtr.Zero,
+                        dxPx, dyPx, 0, 0, 0x0015);
+                SampleDragWindowMove(System.Diagnostics.Stopwatch.GetElapsedTime(t0).TotalMilliseconds, usedPin);
+            }
+            finally
+            {
+                _initialPosGuardSelfMove = false;
+            }
             // 系统可能在激活/Z序事务中吞掉移动请求；簿记必须跟回读的真实位置，不能跟请求值走。
             if (!ScreenCaptureTool.Platform.NativeMethods.GetWindowRect(hwnd, out var landed))
             {
@@ -4951,7 +5128,9 @@ _sourcePixelHeight = _bitmap.Height;
         }
         else
         {
-            Position = new PixelPoint(dxPx, dyPx);
+            _initialPosGuardSelfMove = true;
+            try { Position = new PixelPoint(dxPx, dyPx); }
+            finally { _initialPosGuardSelfMove = false; }
         }
 
         // 覆写态拖动：窗口移动＝图片同步移动（Margin 为窗口内坐标），视口与图片的
@@ -5387,6 +5566,7 @@ _sourcePixelHeight = _bitmap.Height;
 
     private void OnRootPointerWheelChanged(object? sender, PointerWheelEventArgs e)
     {
+        DisarmInitialPositionGuard();
         if (HandleCanvasWheel(e)) { BringStickerToFront(); return; }
         // 无条件首行日志：确认滚轮事件是否真的到达本窗口（不受下方状态拦截影响）
         WheelDiag("滚轮抵达 locked=" + _isLocked + " pen=" + _isMousePenetration + " thumb=" + _isThumbnailMode + " isImg=" + (StickerImage != null && StickerImage.IsVisible && _bitmap != null));
@@ -7867,6 +8047,7 @@ _sourcePixelHeight = _bitmap.Height;
     /// </summary>
     private void BeginEdgeResize(WindowEdge edge, PointerPressedEventArgs e)
     {
+        DisarmInitialPositionGuard();
         // 上一手势没收口就再次起手（v7 实测：PointerReleased 丢过一次，_isResizing 悬空近
         // 5 秒，期间滚轮/拖动全被 if (_isResizing) EndEdgeResize(); 那排守卫吃掉，且下面
         // ActivateWheelEnvelope 那一步会因 _wheelGestureActive 仍为真直接 return，
@@ -11217,6 +11398,7 @@ private void OnTranslateClick(object? sender, RoutedEventArgs e)
 
     private void OnClosed(object? sender, EventArgs e)
     {
+        DisarmInitialPositionGuard();
         ClearStickerBrushWheelFootprintPreview();
         if (_isCanvasMode) ExitCanvasMode();
         DisposeCanvasPictures();

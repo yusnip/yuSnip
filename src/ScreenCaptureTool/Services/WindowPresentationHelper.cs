@@ -65,8 +65,28 @@ public static class WindowPresentationHelper
             return;
         }
 
-        // 1. 调用 Avalonia 的 Show() 创建 Native HWND 并初始化呈现管线
-        window.Show();
+        // 1. 复用已存在 HWND 的窗口在 Show() 之前提前置为 Cloak（隐匿），防止旧帧在非隐匿态先闪现一帧
+        IntPtr preHwnd = window.TryGetPlatformHandle()?.Handle ?? IntPtr.Zero;
+        if (preHwnd != IntPtr.Zero)
+        {
+            int preCloak = 1;
+            NativeMethods.DwmSetWindowAttributeInt(preHwnd, DWMWA_CLOAK, ref preCloak, sizeof(int));
+        }
+
+        // 调用 Avalonia 的 Show() 创建/显示 Native HWND 并初始化呈现管线
+        try
+        {
+            window.Show();
+        }
+        catch
+        {
+            if (preHwnd != IntPtr.Zero)
+            {
+                int uncloakOnError = 0;
+                NativeMethods.DwmSetWindowAttributeInt(preHwnd, DWMWA_CLOAK, ref uncloakOnError, sizeof(int));
+            }
+            throw;
+        }
 
         IntPtr hwnd = window.TryGetPlatformHandle()?.Handle ?? IntPtr.Zero;
         if (hwnd == IntPtr.Zero)

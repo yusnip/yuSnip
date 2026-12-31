@@ -45,9 +45,11 @@ namespace ScreenCaptureTool.Services;
 /// </summary>
 public sealed class CaptureSessionResult
 {
-    public static CaptureSessionResult Saved(string path) => new CaptureSessionResult(path, false, null, false, null, false);
+    public static CaptureSessionResult Saved(string path, bool exportQueuedInBackground = false)
+        => new CaptureSessionResult(path, false, null, false, null, false, exportQueuedInBackground: exportQueuedInBackground);
 
-    public static CaptureSessionResult CopiedToClipboard() => new CaptureSessionResult(null, false, null, false, null, true);
+    public static CaptureSessionResult CopiedToClipboard(bool exportQueuedInBackground = false)
+        => new CaptureSessionResult(null, false, null, false, null, true, exportQueuedInBackground: exportQueuedInBackground);
 
     public static CaptureSessionResult StickerCreated() => new CaptureSessionResult(null, true, null, false, null, false);
 
@@ -57,7 +59,7 @@ public sealed class CaptureSessionResult
 
     public static CaptureSessionResult Record(string? message) => new CaptureSessionResult(null, false, null, false, message, false, record: true);
 
-    private CaptureSessionResult(string? savedPath, bool createdSticker, string? pickedColorHex, bool longScroll, string? message, bool clipboardCopied, bool record = false)
+    private CaptureSessionResult(string? savedPath, bool createdSticker, string? pickedColorHex, bool longScroll, string? message, bool clipboardCopied, bool record = false, bool exportQueuedInBackground = false)
     {
         SavedPath = savedPath;
         CreatedSticker = createdSticker;
@@ -66,6 +68,7 @@ public sealed class CaptureSessionResult
         Message = message;
         ClipboardCopied = clipboardCopied;
         IsRecord = record;
+        ExportQueuedInBackground = exportQueuedInBackground;
     }
 
     public string? SavedPath { get; }
@@ -81,6 +84,8 @@ public sealed class CaptureSessionResult
     public string? Message { get; }
 
     public bool ClipboardCopied { get; }
+
+    public bool ExportQueuedInBackground { get; }
 
     public bool PickedColor => !string.IsNullOrWhiteSpace(PickedColorHex);
 }
@@ -254,6 +259,12 @@ public sealed class CaptureSession
     /// <summary>选区已交给识别或翻译等后台处理；此时空返回值不代表用户取消。</summary>
     public bool OutputHandedOff { get; private set; }
 
+    /// <summary>单步截图允许将裁图、剪贴板写入与快速保存移交后台，松手后立即解锁下一轮截图。</summary>
+    public bool AllowAsyncExport { get; set; }
+
+    /// <summary>后台快速保存真正落盘后的回调（参数为最终保存路径，在后台线程触发）。</summary>
+    public Action<string>? OnAsyncSaved { get; set; }
+
     /// <summary>组合动作接收本次截图图片的所有权和含描边的屏幕位置，不通过系统剪贴板传递。</summary>
     public Action<Bitmap, Rectangle>? CapturedImageSink { get; set; }
 
@@ -272,6 +283,7 @@ public sealed class CaptureSession
 
     /// <summary>全局鼠标入口传入的原始拖动，使用屏幕物理坐标。</summary>
     public MouseActionGesture? MouseGesture { get; set; }
+    private Action? _primeMouseGestureBeforeShow;
     private Action? _refreshMouseGesture;
     private Action? _detachMouseGesture;
 
@@ -334,6 +346,8 @@ public sealed class CaptureSession
         // 全局拖框已经明确选区起点，无需先吸附其它程序的窗口或元素。
         // 普通截图仍在 Show 前预热 UIA，保留 QQ 等应用的无障碍树快照。
         bool startsWithMouseDrag = MouseGesture != null;
+        bool quickAutoConfirmMouse = startsWithMouseDrag && AutoConfirmOnSelection;
+        bool needCursorCapture = !quickAutoConfirmMouse || UseCaptureCursor;
 
         CapturedFrame? frame = null;
         CaptureWindow? window = null;
@@ -417,7 +431,9 @@ public sealed class CaptureSession
                 CapturedFrame capturedFrame;
                 using (PerformanceTimer.Measure("CaptureSession.CaptureScreen"))
                 {
-                    capturedFrame = _capturer.CaptureVirtualScreen();
+                    capturedFrame = _capturer is ScreenCapturer sc
+                        ? sc.CaptureVirtualScreen(needCursorCapture)
+                        : _capturer.CaptureVirtualScreen();
                 }
 
                 Avalonia.Media.Imaging.Bitmap? avaloniaBmp = null;
@@ -463,11 +479,14 @@ public sealed class CaptureSession
                 }
                 _activeWindow = window; // 暴露给全局热键（快速贴图 F3）使用
                 using (PerformanceTimer.Measure("CaptureSession.TextInit")) window.InitTextToolControls();
-                // 当前设置先落到控件，再绑定会话；与后台捕获重叠，Show 内不再触发整套参数初始化。
-                using (PerformanceTimer.Measure("CaptureSession.AnnotationDefaults"))
+                // 当前设置先落到控件，再绑定会话；快速全局鼠标自动确认不打开工具栏，跳过冗余初始化。
+                if (!quickAutoConfirmMouse)
                 {
-                    try { window.ApplyAnnotationDefaults(_settings); }
-                    catch (Exception ex) { AppLogger.Warn("CaptureSession.ApplyAnnotationDefaults 失败: " + ex.Message); }
+                    using (PerformanceTimer.Measure("CaptureSession.AnnotationDefaults"))
+                    {
+                        try { window.ApplyAnnotationDefaults(_settings); }
+                        catch (Exception ex) { AppLogger.Warn("CaptureSession.ApplyAnnotationDefaults 失败: " + ex.Message); }
+                    }
                 }
                 if (AppLogger.DetailedLoggingEnabled) AppLogger.Debug("CaptureSession.RunAsync: 文本工具控件初始化完成，启动预备窗口=" + usedPreparedWindow);
             }
@@ -500,8 +519,9 @@ public sealed class CaptureSession
                 if (AppLogger.DetailedLoggingEnabled) AppLogger.Debug("CaptureSession.RunAsync: 屏幕捕获完成 " + At() + ", VirtualScreen=" + frame.VirtualScreenRect + ", Bitmap=" + frame.FullScreen.Width + "x" + frame.FullScreen.Height);
                 // 预先设定物理窗口位置与尺寸，消除 Show 之后 Opened 再调整产生的重排开销与闪烁
                 window.PreLayoutVirtualScreen(frame.VirtualScreenRect, frame.DpiScale);
-                window.SetFrozenScreenBitmap(preconvertedBitmap ?? Utils.BitmapConversion.ToAvaloniaCaptureBitmap(frame));
-                if (frame.HasCursor)
+                var frozenBmp = preconvertedBitmap ?? Utils.BitmapConversion.ToAvaloniaCaptureBitmap(frame);
+                window.SetFrozenScreenBitmap(frozenBmp, reusable: frozenBmp != null);
+                if (frame.HasCursor && needCursorCapture)
                 {
                     using var cursorBmp = frame.CreateCursorPreviewBitmap();
                     window.SetCapturedCursorPreview(cursorBmp, frame.CursorScreenPos, frame.VirtualScreenRect, frame.DpiScale);
@@ -580,16 +600,29 @@ public sealed class CaptureSession
                     {
                         AppLogger.Warn("CaptureWindow.GetWindowHwnd() returned Zero! This will break AutoDetect!");
                     }
-                    autoDetect.WindowDetector.RefreshWindowSnapshot();
-                    autoDetect.Start();
-
-                    // 初始检测：遮罩打开后立即按当前光标位置推送一次检测，
-                    // Window 模式同步出结果——避免"先全屏暗、等鼠标动了才亮起窗口"的开场闪烁；
-                    // 配合 SelectionLayer 的全屏豁免（高亮覆盖整屏时不画遮罩），
-                    // 全屏窗口场景遮罩从头到尾不再出现无意义的暗→亮跳变。
-                    if (!startsWithMouseDrag && NativeMethods.GetCursorPos(out NativeMethods.POINT initialPt))
+                    if (!startsWithMouseDrag)
                     {
-                        autoDetect.NotifyPointerMoved(new System.Drawing.Point(initialPt.X, initialPt.Y));
+                        autoDetect.WindowDetector.RefreshWindowSnapshot();
+                        autoDetect.Start();
+
+                        // 初始检测：遮罩打开后立即按当前光标位置推送一次检测，
+                        // Window 模式同步出结果——避免"先全屏暗、等鼠标动了才亮起窗口"的开场闪烁。
+                        if (NativeMethods.GetCursorPos(out NativeMethods.POINT initialPt))
+                        {
+                            autoDetect.NotifyPointerMoved(new System.Drawing.Point(initialPt.X, initialPt.Y));
+                        }
+                    }
+                    else if (!AutoConfirmOnSelection)
+                    {
+                        // 带工具栏的全局鼠标拖框延后到后台刷新窗口快照，绝不阻塞 Show 首帧。
+                        Dispatcher.UIThread.Post(() =>
+                        {
+                            if (!teardownStarted && window.IsVisible)
+                            {
+                                autoDetect.WindowDetector.RefreshWindowSnapshot();
+                                autoDetect.Start();
+                            }
+                        }, DispatcherPriority.Background);
                     }
 
                 }
@@ -597,6 +630,12 @@ public sealed class CaptureSession
 
             // 🔴 性能埋点：分别记录 Show 的「提交时刻」与「返回时刻」。
             // 返回埋点紧贴 Show；全局鼠标首读单列，避免把选区更新／提前松手确认混算为显示开销。
+            // 全局鼠标首帧预置选区与准星，使 Show 解开隐匿的第一帧即带有正确选框；同时为遮罩预备快速渐黑。
+            if (startsWithMouseDrag)
+            {
+                window.Layer.PrepareMaskFadeIn(160.0);
+            }
+            _primeMouseGestureBeforeShow?.Invoke();
             if (AppLogger.DetailedLoggingEnabled) AppLogger.Debug("CaptureSession.RunAsync: 遮罩 Show 提交 " + At());
             Task firstFramePresentation;
             long showStart = Environment.TickCount64;
@@ -749,9 +788,15 @@ public sealed class CaptureSession
                 {
                     int radiusPx = CaptureCornerRadiusPx;
                     int strokePx = CaptureStrokePx;
+                    int strokeArgb = CaptureStrokeArgb;
                     bool shadow = UseCaptureShadow;
-                    Bitmap? image = CreateCroppedResultBitmap(frame, completion.Region, annotations, window?.TextLayers, "组合动作",
-                        radiusPx, shadow, strokePx, CaptureStrokeArgb, _activeWindow?.CurrentWatermark);
+                    bool useCursor = UseCaptureCursor;
+                    WatermarkConfig? watermark = _activeWindow?.CurrentWatermark;
+                    var selectionPath = _selectionPath;
+                    var textSnapshots = SnapshotTextLayers(window?.TextLayers);
+                    Bitmap? image = await Task.Run(() => CreateCroppedResultBitmapFromSnapshots(
+                        frame, completion.Region, annotations, textSnapshots, "组合动作",
+                        radiusPx, shadow, strokePx, strokeArgb, watermark, useCursor, selectionPath));
                     if (image == null) return null;
                     int padding = SelectionEffects.MarginOf(shadow, strokePx, completion.Region.Width, completion.Region.Height);
                     var imageRegion = Rectangle.Inflate(completion.Region, padding, padding);
@@ -761,6 +806,12 @@ public sealed class CaptureSession
                     UsageStatistics.RecordScreenshot();
                     return null;
                 }
+                if (AllowAsyncExport && frame != null)
+                {
+                    return QueueCopyResultToClipboardAsync(ref frame, completion.Region, annotations, window?.TextLayers)
+                        ? CaptureSessionResult.CopiedToClipboard(exportQueuedInBackground: true)
+                        : null;
+                }
                 return await CopyResultToClipboardAsync(frame, completion.Region, annotations, window?.TextLayers) ? CaptureSessionResult.CopiedToClipboard() : null;
             }
             if (completion.Action == CaptureCompletionAction.SaveAs)
@@ -769,13 +820,18 @@ public sealed class CaptureSession
                 string? savedAsPath = await SaveResultAsync(frame, completion.Region, annotations, window?.TextLayers, explicitPath);
                 return savedAsPath == null ? null : CaptureSessionResult.Saved(savedAsPath);
             }
+            if (AllowAsyncExport && frame != null)
+            {
+                string? queuedPath = QueueSaveResultAsync(ref frame, completion.Region, annotations, window?.TextLayers);
+                return queuedPath == null ? null : CaptureSessionResult.Saved(queuedPath, exportQueuedInBackground: true);
+            }
             string? savedPath = await SaveResultAsync(frame, completion.Region, annotations, window?.TextLayers);
             return savedPath == null ? null : CaptureSessionResult.Saved(savedPath);
         }
         finally
         {
             _detachMouseGesture?.Invoke();
-            _detachMouseGesture = _refreshMouseGesture = null;
+            _primeMouseGestureBeforeShow = _detachMouseGesture = _refreshMouseGesture = null;
             _activeWindow = null; // 会话结束，热键注入入口失效
             _detachRecordAction?.Invoke();
             _detachRecordAction = _startRecordFromSelection = null;
@@ -6921,7 +6977,16 @@ public sealed class CaptureSession
                     ScheduleMouseGestureFrame();
                 });
             }
-            // Show 后立即读一次，包含准备期间已松手的终态；随后每个显示帧最多更新一次。
+            // Show 前预置非终态选区，避免第一帧暗屏空跳；Show 后立即读一次含已松手终态，随后每帧最多更新一次。
+            _primeMouseGestureBeforeShow = () =>
+            {
+                if (!captureWindowAlive || !mouseDragPending) return;
+                var state = gesture.ReadTimed();
+                if (!state.Cancelled && !state.Released)
+                {
+                    ApplyMouseGesture(state.Position, released: false, cancelled: false, moved: state.Moved);
+                }
+            };
             _refreshMouseGesture = () => { RefreshMouseGesture(); ScheduleMouseGestureFrame(); };
             _detachMouseGesture = () =>
             {
@@ -7194,50 +7259,128 @@ public sealed class CaptureSession
         }
     }
 
-    private async Task<bool> CopyResultToClipboardAsync(CapturedFrame? frame, Rectangle screenRect, AnnotationDocument annotations, IReadOnlyList<TextLayerInfo>? textLayers)
+    private static readonly object PendingExportGate = new();
+    private static readonly HashSet<Task> PendingExports = new();
+    private static readonly HashSet<string> ReservedSavePaths = new(StringComparer.OrdinalIgnoreCase);
+
+    private static void TrackBackgroundExport(Task task)
     {
-        Bitmap? cropped = null;
-        try
+        lock (PendingExportGate)
         {
-            int radiusPx = CaptureCornerRadiusPx;
-            bool shadow = UseCaptureShadow;
-            int strokePx = CaptureStrokePx;
-            int strokeArgb = CaptureStrokeArgb;
-            WatermarkConfig? watermark = _activeWindow?.CurrentWatermark;
-            bool useCursor = UseCaptureCursor;
-            var textSnapshots = SnapshotTextLayers(textLayers);
-            bool noAnnotations = annotations.Count == 0 && (textSnapshots == null || textSnapshots.Count == 0);
-            double dpiScale = frame?.DpiScale ?? 1.0;
-            Rectangle virtualRect = frame?.VirtualScreenRect ?? Rectangle.Empty;
-
-            cropped = await Task.Run(() => CreateCroppedResultBitmapFromSnapshots(
-                frame, screenRect, annotations, textSnapshots, "复制剪贴板",
-                radiusPx, shadow, strokePx, strokeArgb, watermark, useCursor));
-            if (cropped == null) return false;
-
-            // 只有圆角/阴影真的生效时成品才有透明像素，才需要附加保留 alpha 的格式；
-            // 未加效果时走老的单 CF_DIB 路径，与旧实现逐字节一致。
-            if (!await ClipboardService.SetImageAsync(cropped, preserveAlpha: radiusPx > 0 || shadow)) return false;
-            // 记住截图区域，供 F3 快速贴图还原位置（剪贴板裸图不带位置信息）。
-            // 成品左上角对应的屏幕点在选区左上角的左上方一个边距处（描边外扩 + 阴影扩散各自贡献），
-            // 这里回退回去，F3 还原出来的内容才正好落在原来的选区上。
-            int pad = SelectionEffects.MarginOf(shadow, strokePx, screenRect.Width, screenRect.Height);
-            // 卡片几何一并记住：剪贴板裸图不带这些参数，F3 贴图时窗体阴影要靠它才贴着圆角+描边的外沿。
-            var card = SelectionEffects.CardGeometryOf(
-                radiusPx, strokePx, cropped.Width - pad * 2, cropped.Height - pad * 2);
-            LastCaptureMemory.Record(new Rectangle(screenRect.X - pad, screenRect.Y - pad, screenRect.Width, screenRect.Height),
-                cropped.Size, dpiScale, card);
-            if (AppLogger.DetailedLoggingEnabled) AppLogger.Debug("CaptureSession.CopyResultToClipboard: 已复制截图到剪贴板");
-            UsageStatistics.RecordScreenshot(); // 统计：截图成功输出一次
-            // 历史：内部会同步克隆位图后交给后台写盘，故 finally 照常 Dispose 不受影响
-            string? historyId = CaptureHistoryStore.TryRecord(cropped, CaptureHistorySource.Clipboard, null, _settings);
-            if (historyId != null)
+            PendingExports.Add(task);
+        }
+        task.ContinueWith(static t =>
+        {
+            lock (PendingExportGate)
             {
-                try
+                PendingExports.Remove(t);
+            }
+        }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+    }
+
+    /// <summary>退出或重启前等待尚在后台进行的裁图/剪贴板/保存任务落定。</summary>
+    internal static void FlushPendingExports(int timeoutMs = 2000)
+    {
+        Task[] snapshot;
+        lock (PendingExportGate)
+        {
+            if (PendingExports.Count == 0) return;
+            snapshot = PendingExports.ToArray();
+        }
+        try { Task.WaitAll(snapshot, Math.Max(100, timeoutMs)); } catch { }
+    }
+
+    private static string ReserveUniqueSavePath(string desiredPath)
+    {
+        lock (PendingExportGate)
+        {
+            string candidate = desiredPath;
+            string dir = Path.GetDirectoryName(desiredPath) ?? string.Empty;
+            string stem = Path.GetFileNameWithoutExtension(desiredPath);
+            string ext = Path.GetExtension(desiredPath);
+            int suffix = 1;
+            while (ReservedSavePaths.Contains(candidate) || File.Exists(candidate))
+            {
+                candidate = Path.Combine(dir, $"{stem}_{suffix}{ext}");
+                suffix++;
+            }
+            ReservedSavePaths.Add(candidate);
+            return candidate;
+        }
+    }
+
+    private static void ReleaseReservedSavePath(string path)
+    {
+        lock (PendingExportGate)
+        {
+            ReservedSavePaths.Remove(path);
+        }
+    }
+
+    /// <summary>
+    /// 接管 <paramref name="frame"/> 所有权并将裁图、圆角/阴影烘焙、剪贴板写入与历史归档全部移交后台，
+    /// 使松手后 UI 线程与 <c>_captureRunning</c> 立即解锁，支持按住引导键零等待连拖。
+    /// </summary>
+    private bool QueueCopyResultToClipboardAsync(ref CapturedFrame? frame, Rectangle screenRect, AnnotationDocument annotations, IReadOnlyList<TextLayerInfo>? textLayers)
+    {
+        if (frame == null) return false;
+        int radiusPx = CaptureCornerRadiusPx;
+        int strokePx = CaptureStrokePx;
+        int strokeArgb = CaptureStrokeArgb;
+        bool shadow = UseCaptureShadow;
+        WatermarkConfig? watermark = _activeWindow?.CurrentWatermark;
+        bool useCursor = UseCaptureCursor;
+        var selectionPath = _selectionPath;
+        var textSnapshots = SnapshotTextLayers(textLayers);
+        bool noAnnotations = annotations.Count == 0 && (textSnapshots == null || textSnapshots.Count == 0);
+        double dpiScale = frame.DpiScale;
+        Rectangle virtualRect = frame.VirtualScreenRect;
+        int pad = SelectionEffects.MarginOf(shadow, strokePx, screenRect.Width, screenRect.Height);
+        var editableShapes = TranslateAnnotations(annotations, screenRect, pad, pad);
+        var editableTexts = TranslateTextSnapshotsFromSnapshots(textSnapshots, screenRect, dpiScale, virtualRect, pad, pad);
+        var settings = _settings;
+
+        CapturedFrame? ownedFrame = frame;
+        frame = null;
+
+        Task exportTask = Task.Run(async () =>
+        {
+            Bitmap? cropped = null;
+            Bitmap? clean = null;
+            try
+            {
+                cropped = CreateCroppedResultBitmapFromSnapshots(
+                    ownedFrame, screenRect, annotations, textSnapshots, "复制剪贴板",
+                    radiusPx, shadow, strokePx, strokeArgb, watermark, useCursor, selectionPath);
+                if (cropped == null) return;
+
+                if (!noAnnotations)
                 {
-                    int annotationOffset = pad;
-                    var editableShapes = TranslateAnnotations(annotations, screenRect, annotationOffset, annotationOffset);
-                    var editableTexts = TranslateTextSnapshots(textLayers, screenRect, dpiScale, virtualRect, annotationOffset, annotationOffset);
+                    clean = CreateCroppedResultBitmapFromSnapshots(
+                        ownedFrame, screenRect, new AnnotationDocument(), null, "剪贴板干净底图",
+                        radiusPx, shadow: shadow, strokePx: strokePx, strokeArgb: strokeArgb, watermark, useCursor, selectionPath);
+                }
+
+                // 全屏 33MB DIB 裁完即放，不必等到 PNG 压缩与历史写盘完成。
+                try { ownedFrame?.Dispose(); } catch { }
+                ownedFrame = null;
+
+                bool copied = await ClipboardService.SetImageAsync(cropped, preserveAlpha: radiusPx > 0 || shadow).ConfigureAwait(false);
+                var card = SelectionEffects.CardGeometryOf(
+                    radiusPx, strokePx, cropped.Width - pad * 2, cropped.Height - pad * 2);
+                if (copied)
+                {
+                    LastCaptureMemory.Record(
+                        new Rectangle(screenRect.X - pad, screenRect.Y - pad, screenRect.Width, screenRect.Height),
+                        cropped.Size, dpiScale, card);
+                }
+                if (AppLogger.DetailedLoggingEnabled)
+                    AppLogger.Debug("CaptureSession.QueueCopyResultToClipboard: 后台导出完成 copied=" + copied);
+
+                UsageStatistics.RecordScreenshot();
+                string? historyId = CaptureHistoryStore.TryRecord(cropped, CaptureHistorySource.Clipboard, null, settings);
+                if (historyId != null)
+                {
                     int marginPx = (int)Math.Round(16.0 * dpiScale);
                     var initialArchive = new StickerArchive
                     {
@@ -7263,21 +7406,253 @@ public sealed class CaptureSession
                         }
                     };
 
-                    if (noAnnotations)
+                    if (clean != null)
                     {
-                        // 无标注与文字层时干净底图与成品逐像素一致，直接克隆交后台落盘，避免重复计算圆角/阴影。
-                        Bitmap ownedClean = cropped.Clone(new Rectangle(0, 0, cropped.Width, cropped.Height), PixelFormat.Format32bppArgb);
-                        CaptureHistoryStore.SaveCleanImageOwnedAsync(historyId, ownedClean);
+                        CaptureHistoryStore.SaveCleanImageOwnedAsync(historyId, clean);
+                        clean = null;
                         StickerArchiveStore.TryWriteAsync(initialArchive);
                     }
-                    else
+                    else if (noAnnotations)
                     {
-                        Bitmap? clean = await Task.Run(() => CreateCroppedResultBitmapFromSnapshots(
-                            frame, screenRect, new AnnotationDocument(), null, "剪贴板干净底图",
-                            radiusPx, shadow: shadow, strokePx: strokePx, strokeArgb: strokeArgb, watermark, useCursor));
-                        if (clean != null)
+                        CaptureHistoryStore.SaveCleanImageOwnedAsync(historyId, cropped);
+                        cropped = null;
+                        StickerArchiveStore.TryWriteAsync(initialArchive);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Error("CaptureSession.QueueCopyResultToClipboard 后台导出异常", ex);
+            }
+            finally
+            {
+                try { ownedFrame?.Dispose(); } catch { }
+                try { clean?.Dispose(); } catch { }
+                try { cropped?.Dispose(); } catch { }
+            }
+        });
+        TrackBackgroundExport(exportTask);
+        return true;
+    }
+
+    /// <summary>
+    /// 接管 <paramref name="frame"/> 所有权并将快速保存的裁图、写盘与历史归档全部移交后台，
+    /// 路径预先去重占位，防止连续快速保存同秒撞名覆盖。
+    /// </summary>
+    private string? QueueSaveResultAsync(ref CapturedFrame? frame, Rectangle screenRect, AnnotationDocument annotations, IReadOnlyList<TextLayerInfo>? textLayers)
+    {
+        if (frame == null) return null;
+        int radiusPx = CaptureCornerRadiusPx;
+        int strokePx = CaptureStrokePx;
+        int strokeArgb = CaptureStrokeArgb;
+        bool bakeShadow = UseCaptureShadow;
+        WatermarkConfig? watermark = _activeWindow?.CurrentWatermark;
+        bool useCursor = UseCaptureCursor;
+        var selectionPath = _selectionPath;
+        var textSnapshots = SnapshotTextLayers(textLayers);
+        bool noAnnotations = annotations.Count == 0 && (textSnapshots == null || textSnapshots.Count == 0);
+        double dpiScale = frame.DpiScale;
+        Rectangle virtualRect = frame.VirtualScreenRect;
+        int annotationOffset = SelectionEffects.MarginOf(bakeShadow, strokePx, screenRect.Width, screenRect.Height);
+        var editableShapes = TranslateAnnotations(annotations, screenRect, annotationOffset, annotationOffset);
+        var editableTexts = TranslateTextSnapshotsFromSnapshots(textSnapshots, screenRect, dpiScale, virtualRect, annotationOffset, annotationOffset);
+        CaptureMetadata metadata = new CaptureMetadata(
+            screenRect.X, screenRect.Y, screenRect.Width, screenRect.Height, frame.DpiScale, frame.CapturedAt);
+        string path = ReserveUniqueSavePath(ResolveSavePath());
+        var settings = _settings;
+        var onAsyncSaved = OnAsyncSaved;
+
+        CapturedFrame? ownedFrame = frame;
+        frame = null;
+
+        Task exportTask = Task.Run(() =>
+        {
+            Bitmap? cropped = null;
+            Bitmap? clean = null;
+            try
+            {
+                cropped = CreateCroppedResultBitmapFromSnapshots(
+                    ownedFrame, screenRect, annotations, textSnapshots, "保存",
+                    radiusPx, bakeShadow, strokePx, strokeArgb, watermark, useCursor, selectionPath);
+                if (cropped == null) return;
+
+                if (!noAnnotations)
+                {
+                    clean = CreateCroppedResultBitmapFromSnapshots(
+                        ownedFrame, screenRect, new AnnotationDocument(), null, "保存干净底图",
+                        radiusPx, shadow: bakeShadow, strokePx: strokePx,
+                        strokeArgb: strokeArgb, watermark: watermark, useCaptureCursor: useCursor, selectionPath: selectionPath);
+                }
+
+                try { ownedFrame?.Dispose(); } catch { }
+                ownedFrame = null;
+
+                ImageExportService.Save(cropped, path, metadata);
+                if (AppLogger.DetailedLoggingEnabled)
+                    AppLogger.Debug("CaptureSession.QueueSaveResult: 后台保存成功 → " + path);
+
+                UsageStatistics.RecordScreenshot();
+                string? historyId = CaptureHistoryStore.TryRecord(cropped, CaptureHistorySource.Save, path, settings);
+                if (historyId != null)
+                {
+                    int marginPx = (int)Math.Round(16.0 * dpiScale);
+                    var initialArchive = new StickerArchive
+                    {
+                        HistoryId = historyId,
+                        Kind = "image",
+                        ClosedAt = DateTime.Now,
+                        Shapes = editableShapes.Select(s => s.Clone()).ToList(),
+                        Texts = editableTexts.ToList(),
+                        Card = new StickerArchiveCard
                         {
-                            CaptureHistoryStore.SaveCleanImageOwnedAsync(historyId, clean);
+                            ContentRadiusPx = radiusPx,
+                            StrokeWidthPx = strokePx,
+                            BakedShadow = bakeShadow,
+                        },
+                        State = new StickerArchiveState
+                        {
+                            X = screenRect.X - annotationOffset - marginPx,
+                            Y = screenRect.Y - annotationOffset - marginPx,
+                            Width = cropped.Width + marginPx * 2,
+                            Height = cropped.Height + marginPx * 2,
+                            Scale = 1.0,
+                            Shadow = true,
+                        }
+                    };
+
+                    if (clean != null)
+                    {
+                        CaptureHistoryStore.SaveCleanImageOwnedAsync(historyId, clean);
+                        clean = null;
+                        StickerArchiveStore.TryWriteAsync(initialArchive);
+                    }
+                    else if (noAnnotations)
+                    {
+                        CaptureHistoryStore.SaveCleanImageOwnedAsync(historyId, cropped);
+                        cropped = null;
+                        StickerArchiveStore.TryWriteAsync(initialArchive);
+                    }
+                }
+                onAsyncSaved?.Invoke(path);
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Error("CaptureSession.QueueSaveResult 后台保存失败：" + ex.Message, ex);
+            }
+            finally
+            {
+                try { ownedFrame?.Dispose(); } catch { }
+                try { clean?.Dispose(); } catch { }
+                try { cropped?.Dispose(); } catch { }
+                ReleaseReservedSavePath(path);
+            }
+        });
+        TrackBackgroundExport(exportTask);
+        return path;
+    }
+
+    private async Task<bool> CopyResultToClipboardAsync(CapturedFrame? frame, Rectangle screenRect, AnnotationDocument annotations, IReadOnlyList<TextLayerInfo>? textLayers)
+    {
+        Bitmap? cropped = null;
+        Bitmap? clean = null;
+        try
+        {
+            int radiusPx = CaptureCornerRadiusPx;
+            int strokePx = CaptureStrokePx;
+            int strokeArgb = CaptureStrokeArgb;
+            bool shadow = UseCaptureShadow;
+            WatermarkConfig? watermark = _activeWindow?.CurrentWatermark;
+            bool useCursor = UseCaptureCursor;
+            var selectionPath = _selectionPath;
+            var textSnapshots = SnapshotTextLayers(textLayers);
+            bool noAnnotations = annotations.Count == 0 && (textSnapshots == null || textSnapshots.Count == 0);
+            double dpiScale = frame?.DpiScale ?? 1.0;
+            Rectangle virtualRect = frame?.VirtualScreenRect ?? Rectangle.Empty;
+
+            cropped = await Task.Run(() => CreateCroppedResultBitmapFromSnapshots(
+                frame, screenRect, annotations, textSnapshots, "复制剪贴板",
+                radiusPx, shadow, strokePx, strokeArgb, watermark, useCursor, selectionPath));
+            if (cropped == null) return false;
+
+            // 只有圆角/阴影真的生效时成品才有透明像素，才需要附加保留 alpha 的格式；
+            // 未加效果时走老的单 CF_DIB 路径，与旧实现逐字节一致。
+            if (!await ClipboardService.SetImageAsync(cropped, preserveAlpha: radiusPx > 0 || shadow)) return false;
+
+            // 记住截图区域，供 F3 快速贴图还原位置（剪贴板裸图不带位置信息）。
+            // 成品左上角对应的屏幕点在选区左上角的左上方一个边距处（描边外扩 + 阴影扩散各自贡献），
+            // 这里回退回去，F3 还原出来的内容才正好落在原来的选区上。
+            int pad = SelectionEffects.MarginOf(shadow, strokePx, screenRect.Width, screenRect.Height);
+            // 卡片几何一并记住：剪贴板裸图不带这些参数，F3 贴图时窗体阴影要靠它才贴着圆角+描边的外沿。
+            var card = SelectionEffects.CardGeometryOf(
+                radiusPx, strokePx, cropped.Width - pad * 2, cropped.Height - pad * 2);
+            LastCaptureMemory.Record(new Rectangle(screenRect.X - pad, screenRect.Y - pad, screenRect.Width, screenRect.Height),
+                cropped.Size, dpiScale, card);
+            if (AppLogger.DetailedLoggingEnabled) AppLogger.Debug("CaptureSession.CopyResultToClipboard: 已复制截图到剪贴板");
+            UsageStatistics.RecordScreenshot(); // 统计：截图成功输出一次
+
+            // 有标注时在 frame 释放前后台渲染干净底图；无标注时后续直接移交 cropped 所有权，零同步 Clone。
+            if (!noAnnotations)
+            {
+                clean = await Task.Run(() => CreateCroppedResultBitmapFromSnapshots(
+                    frame, screenRect, new AnnotationDocument(), null, "剪贴板干净底图",
+                    radiusPx, shadow: shadow, strokePx: strokePx, strokeArgb: strokeArgb, watermark, useCursor, selectionPath));
+            }
+
+            // UI 线程预计算存档几何与图元数据，历史克隆录入 + 干净底图 PNG + 存档队列整体移交后台。
+            var editableShapes = TranslateAnnotations(annotations, screenRect, pad, pad);
+            var editableTexts = TranslateTextSnapshotsFromSnapshots(textSnapshots, screenRect, dpiScale, virtualRect, pad, pad);
+            int marginPx = (int)Math.Round(16.0 * dpiScale);
+            int archiveX = screenRect.X - pad - marginPx;
+            int archiveY = screenRect.Y - pad - marginPx;
+            int archiveW = cropped.Width + marginPx * 2;
+            int archiveH = cropped.Height + marginPx * 2;
+            Bitmap? croppedOwned = cropped;
+            Bitmap? cleanOwned = clean;
+            cropped = null;
+            clean = null;
+
+            _ = Task.Run(() =>
+            {
+                try
+                {
+                    if (croppedOwned == null) return;
+                    string? historyId = CaptureHistoryStore.TryRecord(croppedOwned, CaptureHistorySource.Clipboard, null, _settings);
+                    if (historyId != null)
+                    {
+                        var initialArchive = new StickerArchive
+                        {
+                            HistoryId = historyId,
+                            Kind = "image",
+                            ClosedAt = DateTime.Now,
+                            Shapes = editableShapes.Select(s => s.Clone()).ToList(),
+                            Texts = editableTexts.ToList(),
+                            Card = new StickerArchiveCard
+                            {
+                                ContentRadiusPx = card.ContentRadiusPx,
+                                StrokeWidthPx = card.StrokeWidthPx,
+                                BakedShadow = shadow,
+                            },
+                            State = new StickerArchiveState
+                            {
+                                X = archiveX,
+                                Y = archiveY,
+                                Width = archiveW,
+                                Height = archiveH,
+                                Scale = 1.0,
+                                Shadow = true,
+                            }
+                        };
+
+                        if (cleanOwned != null)
+                        {
+                            CaptureHistoryStore.SaveCleanImageOwnedAsync(historyId, cleanOwned);
+                            cleanOwned = null;
+                            StickerArchiveStore.TryWriteAsync(initialArchive);
+                        }
+                        else if (noAnnotations)
+                        {
+                            CaptureHistoryStore.SaveCleanImageOwnedAsync(historyId, croppedOwned);
+                            croppedOwned = null;
                             StickerArchiveStore.TryWriteAsync(initialArchive);
                         }
                     }
@@ -7286,7 +7661,12 @@ public sealed class CaptureSession
                 {
                     AppLogger.Warn("CaptureSession.CopyResultToClipboard 备份干净底图与标注失败: " + ex.Message);
                 }
-            }
+                finally
+                {
+                    try { cleanOwned?.Dispose(); } catch { }
+                    try { croppedOwned?.Dispose(); } catch { }
+                }
+            });
             return true;
         }
         catch (Exception ex)
@@ -7296,6 +7676,7 @@ public sealed class CaptureSession
         }
         finally
         {
+            try { clean?.Dispose(); } catch { }
             try { cropped?.Dispose(); } catch { }
         }
     }
@@ -7415,6 +7796,7 @@ public sealed class CaptureSession
     private async Task<string?> SaveResultAsync(CapturedFrame? frame, Rectangle screenRect, AnnotationDocument annotations, IReadOnlyList<TextLayerInfo>? textLayers, string? explicitPath = null)
     {
         Bitmap? cropped = null;
+        Bitmap? clean = null;
         try
         {
             int radiusPx = CaptureCornerRadiusPx;
@@ -7423,6 +7805,7 @@ public sealed class CaptureSession
             int strokeArgb = CaptureStrokeArgb;
             WatermarkConfig? watermark = _activeWindow?.CurrentWatermark;
             bool useCursor = UseCaptureCursor;
+            var selectionPath = _selectionPath;
             var textSnapshots = SnapshotTextLayers(textLayers);
             bool noAnnotations = annotations.Count == 0 && (textSnapshots == null || textSnapshots.Count == 0);
             double dpiScale = frame?.DpiScale ?? 1.0;
@@ -7431,26 +7814,16 @@ public sealed class CaptureSession
 
             cropped = await Task.Run(() => CreateCroppedResultBitmapFromSnapshots(
                 frame, screenRect, annotations, textSnapshots, opName,
-                radiusPx, bakeShadow, strokePx, strokeArgb, watermark, useCursor));
+                radiusPx, bakeShadow, strokePx, strokeArgb, watermark, useCursor, selectionPath));
             if (cropped == null) return null;
 
-            // 「保存」与「另存为」按钮仅保存文件，不写入剪贴板。
-            // 剪贴板写入由「完成」按钮或双击触发（CopyResultToClipboard），职责分离。
-            string path;
+            string path = !string.IsNullOrWhiteSpace(explicitPath) ? explicitPath : ResolveSavePath();
+            CaptureMetadata? metadata = frame != null
+                ? new CaptureMetadata(screenRect.X, screenRect.Y, screenRect.Width, screenRect.Height, frame.DpiScale, frame.CapturedAt)
+                : null;
+
             try
             {
-                path = !string.IsNullOrWhiteSpace(explicitPath) ? explicitPath : ResolveSavePath();
-                // 构造截图元数据：截图区域(物理像素) + DPI + 捕获时间，供 PNG tEXt chunk 写入，
-                // 将来「从文件打开为贴图」读取后可恢复原尺寸与原位置。
-                // 注意：这里记的始终是**选区**矩形（内容来自屏幕哪里），带阴影时成品图会比它大一圈边距。
-                CaptureMetadata? metadata = null;
-                if (frame != null)
-                {
-                    metadata = new CaptureMetadata(
-                        screenRect.X, screenRect.Y, screenRect.Width, screenRect.Height,
-                        frame.DpiScale, frame.CapturedAt);
-                }
-
                 Bitmap croppedForSave = cropped;
                 await Task.Run(() => ImageExportService.Save(croppedForSave, path, metadata));
                 if (AppLogger.DetailedLoggingEnabled) AppLogger.Debug("CaptureSession: 保存成功 → " + path + (metadata != null ? "（含元数据）" : ""));
@@ -7462,55 +7835,71 @@ public sealed class CaptureSession
             }
 
             UsageStatistics.RecordScreenshot(); // 统计：截图成功输出一次
-            // 历史：记原始保存路径，供历史窗口「打开文件位置」
-            string? historyId = CaptureHistoryStore.TryRecord(cropped, CaptureHistorySource.Save, path, _settings);
-            if (historyId != null)
+
+            // 有标注时在 frame 释放前后台渲染干净底图；无标注时后续直接移交 cropped 所有权，零同步 Clone。
+            if (!noAnnotations)
+            {
+                clean = await Task.Run(() => CreateCroppedResultBitmapFromSnapshots(
+                    frame, screenRect, new AnnotationDocument(), null, "保存干净底图",
+                    radiusPx, shadow: bakeShadow, strokePx: strokePx,
+                    strokeArgb: strokeArgb, watermark: watermark, useCaptureCursor: useCursor, selectionPath: selectionPath));
+            }
+
+            int annotationOffset = SelectionEffects.MarginOf(bakeShadow, strokePx, screenRect.Width, screenRect.Height);
+            var editableShapes = TranslateAnnotations(annotations, screenRect, annotationOffset, annotationOffset);
+            var editableTexts = TranslateTextSnapshotsFromSnapshots(textSnapshots, screenRect, dpiScale, virtualRect, annotationOffset, annotationOffset);
+            int marginPx = (int)Math.Round(16.0 * dpiScale);
+            int archiveX = screenRect.X - annotationOffset - marginPx;
+            int archiveY = screenRect.Y - annotationOffset - marginPx;
+            int archiveW = cropped.Width + marginPx * 2;
+            int archiveH = cropped.Height + marginPx * 2;
+            Bitmap? croppedOwned = cropped;
+            Bitmap? cleanOwned = clean;
+            cropped = null;
+            clean = null;
+
+            _ = Task.Run(() =>
             {
                 try
                 {
-                    int annotationOffset = SelectionEffects.MarginOf(bakeShadow, strokePx, screenRect.Width, screenRect.Height);
-                    var editableShapes = TranslateAnnotations(annotations, screenRect, annotationOffset, annotationOffset);
-                    var editableTexts = TranslateTextSnapshots(textLayers, screenRect, dpiScale, virtualRect, annotationOffset, annotationOffset);
-                    int marginPx = (int)Math.Round(16.0 * dpiScale);
-                    var initialArchive = new StickerArchive
+                    if (croppedOwned == null) return;
+                    string? historyId = CaptureHistoryStore.TryRecord(croppedOwned, CaptureHistorySource.Save, path, _settings);
+                    if (historyId != null)
                     {
-                        HistoryId = historyId,
-                        Kind = "image",
-                        ClosedAt = DateTime.Now,
-                        Shapes = editableShapes.Select(s => s.Clone()).ToList(),
-                        Texts = editableTexts.ToList(),
-                        Card = new StickerArchiveCard
+                        var initialArchive = new StickerArchive
                         {
-                            ContentRadiusPx = radiusPx,
-                            StrokeWidthPx = strokePx,
-                            BakedShadow = bakeShadow,
-                        },
-                        State = new StickerArchiveState
-                        {
-                            X = screenRect.X - annotationOffset - marginPx,
-                            Y = screenRect.Y - annotationOffset - marginPx,
-                            Width = cropped.Width + marginPx * 2,
-                            Height = cropped.Height + marginPx * 2,
-                            Scale = 1.0,
-                            Shadow = true,
-                        }
-                    };
+                            HistoryId = historyId,
+                            Kind = "image",
+                            ClosedAt = DateTime.Now,
+                            Shapes = editableShapes.Select(s => s.Clone()).ToList(),
+                            Texts = editableTexts.ToList(),
+                            Card = new StickerArchiveCard
+                            {
+                                ContentRadiusPx = radiusPx,
+                                StrokeWidthPx = strokePx,
+                                BakedShadow = bakeShadow,
+                            },
+                            State = new StickerArchiveState
+                            {
+                                X = archiveX,
+                                Y = archiveY,
+                                Width = archiveW,
+                                Height = archiveH,
+                                Scale = 1.0,
+                                Shadow = true,
+                            }
+                        };
 
-                    if (noAnnotations)
-                    {
-                        Bitmap ownedClean = cropped.Clone(new Rectangle(0, 0, cropped.Width, cropped.Height), PixelFormat.Format32bppArgb);
-                        CaptureHistoryStore.SaveCleanImageOwnedAsync(historyId, ownedClean);
-                        StickerArchiveStore.TryWriteAsync(initialArchive);
-                    }
-                    else
-                    {
-                        Bitmap? clean = await Task.Run(() => CreateCroppedResultBitmapFromSnapshots(
-                            frame, screenRect, new AnnotationDocument(), null, "保存干净底图",
-                            radiusPx, shadow: bakeShadow, strokePx: strokePx,
-                            strokeArgb: strokeArgb, watermark: watermark, useCaptureCursor: useCursor));
-                        if (clean != null)
+                        if (cleanOwned != null)
                         {
-                            CaptureHistoryStore.SaveCleanImageOwnedAsync(historyId, clean);
+                            CaptureHistoryStore.SaveCleanImageOwnedAsync(historyId, cleanOwned);
+                            cleanOwned = null;
+                            StickerArchiveStore.TryWriteAsync(initialArchive);
+                        }
+                        else if (noAnnotations)
+                        {
+                            CaptureHistoryStore.SaveCleanImageOwnedAsync(historyId, croppedOwned);
+                            croppedOwned = null;
                             StickerArchiveStore.TryWriteAsync(initialArchive);
                         }
                     }
@@ -7519,7 +7908,12 @@ public sealed class CaptureSession
                 {
                     AppLogger.Warn("CaptureSession.SaveResult 备份干净底图与标注失败: " + ex.Message);
                 }
-            }
+                finally
+                {
+                    try { cleanOwned?.Dispose(); } catch { }
+                    try { croppedOwned?.Dispose(); } catch { }
+                }
+            });
             return path;
         }
         catch (Exception ex)
@@ -7529,6 +7923,7 @@ public sealed class CaptureSession
         }
         finally
         {
+            try { clean?.Dispose(); } catch { }
             try { cropped?.Dispose(); } catch { }
         }
     }
@@ -7768,29 +8163,35 @@ public sealed class CaptureSession
     private static IReadOnlyList<TextLayerSnapshot> TranslateTextSnapshots(
         IReadOnlyList<TextLayerInfo>? layers, Rectangle selectedScreenRect, double dpiScale,
         Rectangle virtualScreenRect, int dx, int dy)
+        => TranslateTextSnapshotsFromSnapshots(SnapshotTextLayers(layers), selectedScreenRect, dpiScale, virtualScreenRect, dx, dy);
+
+    private static IReadOnlyList<TextLayerSnapshot> TranslateTextSnapshotsFromSnapshots(
+        IReadOnlyList<TextLayerSnapshot>? snapshots, Rectangle selectedScreenRect, double dpiScale,
+        Rectangle virtualScreenRect, int dx, int dy)
     {
-        if (layers == null || layers.Count == 0) return Array.Empty<TextLayerSnapshot>();
-        return layers.Where(x => x?.TextBox != null && x.Root != null)
-            .Select(x =>
+        if (snapshots == null || snapshots.Count == 0) return Array.Empty<TextLayerSnapshot>();
+        double dpi = dpiScale > 0 ? dpiScale : 1.0;
+        var result = new TextLayerSnapshot[snapshots.Count];
+        for (int i = 0; i < snapshots.Count; i++)
+        {
+            var s = snapshots[i];
+            double localLeft = (s.Left * dpi + virtualScreenRect.X - selectedScreenRect.X) / dpi + dx / dpi;
+            double localTop = (s.Top * dpi + virtualScreenRect.Y - selectedScreenRect.Y) / dpi + dy / dpi;
+            result[i] = new TextLayerSnapshot
             {
-                var s = TextLayerSnapshot.FromLayer(x);
-                double dpi = dpiScale > 0 ? dpiScale : 1.0;
-                double localLeft = (s.Left * dpi + virtualScreenRect.X - selectedScreenRect.X) / dpi + dx / dpi;
-                double localTop = (s.Top * dpi + virtualScreenRect.Y - selectedScreenRect.Y) / dpi + dy / dpi;
-                return new TextLayerSnapshot
-                {
-                    Id = s.Id,
-                    Text = s.Text, Left = localLeft, Top = localTop, MaxWidth = s.MaxWidth,
-                    FontSize = s.FontSize, IsBold = s.IsBold, IsItalic = s.IsItalic,
-                    HasStroke = s.HasStroke, HasBackground = s.HasBackground,
-                    FontFamily = s.FontFamily, Color = s.Color, FillColor = s.FillColor,
-                    StrokeColor = s.StrokeColor, StrokeThickness = s.StrokeThickness,
-                    FillOpacity = s.FillOpacity, FillCornerRadius = s.FillCornerRadius,
-                    FillPadding = s.FillPadding, RotationAngle = s.RotationAngle,
-                    MeasuredWidth = s.MeasuredWidth, MeasuredHeight = s.MeasuredHeight,
-                    LineHeight = s.LineHeight
-                };
-            }).ToArray();
+                Id = s.Id,
+                Text = s.Text, Left = localLeft, Top = localTop, MaxWidth = s.MaxWidth,
+                FontSize = s.FontSize, IsBold = s.IsBold, IsItalic = s.IsItalic,
+                HasStroke = s.HasStroke, HasBackground = s.HasBackground,
+                FontFamily = s.FontFamily, Color = s.Color, FillColor = s.FillColor,
+                StrokeColor = s.StrokeColor, StrokeThickness = s.StrokeThickness,
+                FillOpacity = s.FillOpacity, FillCornerRadius = s.FillCornerRadius,
+                FillPadding = s.FillPadding, RotationAngle = s.RotationAngle,
+                MeasuredWidth = s.MeasuredWidth, MeasuredHeight = s.MeasuredHeight,
+                LineHeight = s.LineHeight
+            };
+        }
+        return result;
     }
 
     private static List<TextLayerSnapshot>? SnapshotTextLayers(IReadOnlyList<TextLayerInfo>? textLayers)
@@ -7809,12 +8210,13 @@ public sealed class CaptureSession
         IReadOnlyList<TextLayerInfo>? textLayers, string operationName, int cornerRadiusPx = 0, bool shadow = false, int strokePx = 0,
         int strokeArgb = SelectionEffects.DefaultStrokeArgb, WatermarkConfig? watermark = null)
         => CreateCroppedResultBitmapFromSnapshots(frame, screenRect, annotations, SnapshotTextLayers(textLayers),
-            operationName, cornerRadiusPx, shadow, strokePx, strokeArgb, watermark, UseCaptureCursor);
+            operationName, cornerRadiusPx, shadow, strokePx, strokeArgb, watermark, UseCaptureCursor, _selectionPath);
 
-    /// <summary>纯 CPU/GDI+ 裁图与效果合成（可安全在后台线程执行，调用方需在 UI 线程预先采集文本快照与开关）。</summary>
-    private Bitmap? CreateCroppedResultBitmapFromSnapshots(CapturedFrame? frame, Rectangle screenRect, AnnotationDocument annotations,
+    /// <summary>纯 CPU/GDI+ 裁图与效果合成（可安全在后台线程执行，调用方需在 UI 线程预先采集文本快照、开关与选区路径）。</summary>
+    private static Bitmap? CreateCroppedResultBitmapFromSnapshots(CapturedFrame? frame, Rectangle screenRect, AnnotationDocument annotations,
         IReadOnlyList<TextLayerSnapshot>? textSnapshots, string operationName, int cornerRadiusPx = 0, bool shadow = false, int strokePx = 0,
-        int strokeArgb = SelectionEffects.DefaultStrokeArgb, WatermarkConfig? watermark = null, bool useCaptureCursor = false)
+        int strokeArgb = SelectionEffects.DefaultStrokeArgb, WatermarkConfig? watermark = null, bool useCaptureCursor = false,
+        CaptureSelectionPath? selectionPath = null)
     {
         if (frame == null) return null;
 
@@ -7836,9 +8238,6 @@ public sealed class CaptureSession
         {
             frame.DrawCursor(cropped, screenRect);
         }
-        // 水印排在标注<b>之前</b>：拍板第 1 条要它盖在底图之上、所有标注之下（马赛克/模糊是对底图做处理，
-        // 字压进码块里看着就像码没打全）。此刻位图还是"纯内容"，圆角/描边/阴影那圈边距尚未展开，
-        // 故 WatermarkEffect 一律以位图自身尺寸为内容矩形。
         WatermarkEffect.Apply(cropped, watermark);
         RenderAnnotationsToBitmap(cropped, screenRect, frame.VirtualScreenRect, annotations);
         if (textSnapshots != null && textSnapshots.Count > 0)
@@ -7847,9 +8246,8 @@ public sealed class CaptureSession
                 TextBakeContext.CreateCaptureContext(cropped, screenRect, frame.DpiScale, frame.VirtualScreenRect), annotations);
         }
 
-        if (_selectionPath is { } selectionPath)
+        if (selectionPath != null)
         {
-            // 在水印／标注之后裁 Alpha，保证它们不会越出路径；矩形装饰不套在异形外接框上。
             try
             {
                 selectionPath.ApplyAlphaMask(cropped, new Rectangle(frame.VirtualScreenRect.X + bmpRect.X,
@@ -7859,8 +8257,6 @@ public sealed class CaptureSession
             catch { cropped.Dispose(); throw; }
         }
 
-        // 圆角/描边/投影放在最后一步：它们处理的是"含标注的成品"，先做后画会让标注溢出到圆角外。
-        // 返回 null 表示三项都不需要，原裁图原样交出去（逐像素与旧版一致）。
         Bitmap? effected = SelectionEffects.Create(cropped, cornerRadiusPx, shadow, strokePx, strokeArgb);
         if (effected != null)
         {

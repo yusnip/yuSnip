@@ -84,8 +84,8 @@ internal static class CaptureAutoOcrService
         }
     }
 
-    /// <summary>截图会话结束后等待一小段安静窗口再启动新的后台 OCR，避免连续截图期间抢占 CPU。</summary>
-    private const int PostCaptureQuietMs = 600;
+    /// <summary>截图会话结束后等待 5 秒安静窗口再启动新的后台 OCR，避免连续截图期间抢占 CPU。</summary>
+    private const int PostCaptureQuietMs = 5000;
     private static int _captureBusyCount;
     private static long _lastCaptureEndedTicks;
 

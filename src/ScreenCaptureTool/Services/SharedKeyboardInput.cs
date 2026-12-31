@@ -18,6 +18,8 @@ internal sealed class SharedKeyboardInput : IDisposable
     private bool _registered;
     private bool _mouseRegistered;
     private bool _draining;
+    internal bool IsKeyboardRegistered => _registered;
+    internal bool IsMouseRegistered => _mouseRegistered;
     internal readonly HashSet<uint> Held = [];
     internal readonly Dictionary<uint, ActionMouseKey> HeldKeys = [];
     internal readonly HashSet<uint> Handled = [];
@@ -31,6 +33,8 @@ internal sealed class SharedKeyboardInput : IDisposable
     internal void Configure(bool enabled)
     {
         if (_registered == enabled) return;
+        if (!enabled && _registered)
+            Drain((uint)Environment.TickCount64);
         var device = new Device { UsagePage = 1, Usage = 6, Flags = enabled ? 0x100u : 1u, Target = enabled ? _window : 0 };
         if (!RegisterRawInputDevices(ref device, 1, (uint)Marshal.SizeOf<Device>()))
         {
@@ -90,30 +94,37 @@ internal sealed class SharedKeyboardInput : IDisposable
     internal unsafe bool Read(nint input)
     {
         if (!_registered && !_mouseRegistered) return false;
-        uint size = 0, header = (uint)Marshal.SizeOf<Header>();
+        uint header = (uint)Marshal.SizeOf<Header>();
+        byte* stackBuffer = stackalloc byte[StackBufferLimit];
+        uint size = StackBufferLimit;
+        uint copied = GetRawInputData(input, 0x10000003, (nint)stackBuffer, ref size, header);
+        if (copied != uint.MaxValue)
+        {
+            if (copied < header + 16) return false;
+            return ReadFromBuffer((nint)stackBuffer, copied, header);
+        }
+
+        size = 0;
         if (GetRawInputData(input, 0x10000003, 0, ref size, header) == uint.MaxValue || size < header + 16 || size > 4096)
             return false;
 
-        if (size <= StackBufferLimit)
-        {
-            byte* stackBuffer = stackalloc byte[(int)size];
-            return ReadFromBuffer(input, (nint)stackBuffer, size, header);
-        }
-
         nint buffer = Marshal.AllocHGlobal((int)size);
-        try { return ReadFromBuffer(input, buffer, size, header); }
+        try
+        {
+            if (GetRawInputData(input, 0x10000003, buffer, ref size, header) != size) return false;
+            return ReadFromBuffer(buffer, size, header);
+        }
         finally { Marshal.FreeHGlobal(buffer); }
     }
 
-    private bool ReadFromBuffer(nint input, nint buffer, uint size, uint header)
+    private unsafe bool ReadFromBuffer(nint buffer, uint size, uint header)
     {
-        if (GetRawInputData(input, 0x10000003, buffer, ref size, header) != size) return false;
-        var source = Marshal.PtrToStructure<Header>(buffer);
+        Header source = *(Header*)buffer;
         // SendInput 也可生成 Device=0 的 Raw Input，不能把模拟／恢复流当成物理按住状态。
         if (source.Device == 0) return false;
         if (source.Type == 1 && _registered)
         {
-            var key = Marshal.PtrToStructure<Keyboard>(buffer + (int)header);
+            Keyboard key = *(Keyboard*)(buffer + (int)header);
             if (key.VirtualKey is 0 or 0xFF) return false;
             uint vk = key.VirtualKey;
             bool extended = (key.Flags & 2) != 0;
@@ -126,7 +137,7 @@ internal sealed class SharedKeyboardInput : IDisposable
         }
         if (source.Type == 0 && _mouseRegistered && size >= header + 24)
         {
-            var mouse = Marshal.PtrToStructure<RawMouse>(buffer + (int)header);
+            RawMouse mouse = *(RawMouse*)(buffer + (int)header);
             ushort flags = mouse.ButtonFlags;
             if ((flags & 0x03FF) == 0) return false;
             if ((flags & 0x0001) != 0) _observeMouse?.Invoke(ActionMouseButton.Left, false);

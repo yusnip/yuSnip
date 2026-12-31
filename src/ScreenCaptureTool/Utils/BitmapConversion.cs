@@ -20,7 +20,9 @@ public static class BitmapConversion
 {
     private static readonly object CaptureTargetGate = new();
     private static WriteableBitmap? _preparedCaptureTarget;
+    private static int _captureTargetVersion;
     private static bool _captureTargetPreparationStopped;
+    private const int ReturnedCaptureTargetIdleMs = 20_000;
 
     /// <summary>只预备一个空白目标，提前提交内存页；不缓存桌面像素，不复用已结束会话。</summary>
     internal static unsafe void PrepareCaptureTarget(PixelSize size, CancellationToken cancellation)
@@ -43,6 +45,7 @@ public static class BitmapConversion
                 if (cancellation.IsCancellationRequested || _captureTargetPreparationStopped) return;
                 previous = _preparedCaptureTarget;
                 _preparedCaptureTarget = target;
+                _captureTargetVersion++;
                 target = null;
             }
             previous?.Dispose();
@@ -54,12 +57,75 @@ public static class BitmapConversion
         finally { target?.Dispose(); }
     }
 
+    internal static unsafe void ReturnCaptureTarget(WriteableBitmap? target)
+    {
+        if (target == null) return;
+        try
+        {
+            var size = target.PixelSize;
+            if (size.Width <= 0 || size.Height <= 0 || (long)size.Width * size.Height * 4 > 64L * 1024 * 1024)
+                return;
+            lock (CaptureTargetGate)
+            {
+                if (_captureTargetPreparationStopped || _preparedCaptureTarget != null)
+                    return;
+            }
+            using (var fb = target.Lock())
+            {
+                NativeMemory.Clear((void*)fb.Address, checked((nuint)((long)fb.RowBytes * fb.Size.Height)));
+            }
+            int evictionVersion = 0;
+            lock (CaptureTargetGate)
+            {
+                if (!_captureTargetPreparationStopped && _preparedCaptureTarget == null)
+                {
+                    _preparedCaptureTarget = target;
+                    evictionVersion = ++_captureTargetVersion;
+                    target = null;
+                }
+            }
+            if (evictionVersion != 0)
+            {
+                ScheduleCaptureTargetIdleEviction(evictionVersion);
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("BitmapConversion: 回收截图缓冲失败，改为释放：" + ex.Message);
+        }
+        finally
+        {
+            target?.Dispose();
+        }
+    }
+
+    private static void ScheduleCaptureTargetIdleEviction(int evictionVersion)
+    {
+        // 连截期间零分配复用；闲置 20 秒后自动释放，避免待机常驻 33MB 级 4K 缓冲。
+        _ = System.Threading.Tasks.Task.Run(async () =>
+        {
+            await System.Threading.Tasks.Task.Delay(ReturnedCaptureTargetIdleMs).ConfigureAwait(false);
+            WriteableBitmap? stale = null;
+            lock (CaptureTargetGate)
+            {
+                if (_captureTargetVersion == evictionVersion && _preparedCaptureTarget != null)
+                {
+                    stale = _preparedCaptureTarget;
+                    _preparedCaptureTarget = null;
+                    _captureTargetVersion++;
+                }
+            }
+            stale?.Dispose();
+        });
+    }
+
     internal static void ShutdownCaptureTargetPreparation()
     {
         WriteableBitmap? target;
         lock (CaptureTargetGate)
         {
             _captureTargetPreparationStopped = true;
+            _captureTargetVersion++;
             target = _preparedCaptureTarget;
             _preparedCaptureTarget = null;
         }
@@ -81,6 +147,7 @@ public static class BitmapConversion
                 {
                     target = _preparedCaptureTarget;
                     _preparedCaptureTarget = null;
+                    if (target != null) _captureTargetVersion++;
                 }
                 if (target != null && target.PixelSize != size)
                 {

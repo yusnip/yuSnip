@@ -88,6 +88,115 @@ public sealed class SelectionLayer : Control
     private Avalonia.Threading.DispatcherTimer? _animationTimer;
     private long _lastTickTime;
 
+    // 遮罩渐黑过渡：按 alpha 索引缓存实色画刷，零逐帧堆分配，避免 PushOpacity 触发 4K 离屏 SaveLayer。
+    private static readonly SolidColorBrush?[] MaskFadeBrushes = new SolidColorBrush?[256];
+    private double _maskFadeFactor = 1.0;
+    private bool _maskFadePrepared;
+    private bool _maskFadeActive;
+    private long _maskFadeStartTicks;
+    private double _maskFadeDurationMs = 160.0;
+    private int _lastMaskFadeAlpha = -1;
+
+    /// <summary>在窗口解除隐匿前将遮罩预置为全透明，待真正可见后启动渐黑过渡。</summary>
+    internal void PrepareMaskFadeIn(double durationMs = 160.0)
+    {
+        _maskFadeDurationMs = Math.Clamp(durationMs, 40.0, 500.0);
+        _maskFadeFactor = 0.0;
+        _maskFadePrepared = true;
+        _maskFadeActive = false;
+        _lastMaskFadeAlpha = 0;
+        InvalidateVisual();
+    }
+
+    /// <summary>在窗口已可见（解除隐匿）后启动 VSync 帧同步渐黑动画。</summary>
+    internal void BeginMaskFadeInIfPrepared()
+    {
+        if (!_maskFadePrepared) return;
+        _maskFadePrepared = false;
+        if (!IsVisible || TopLevel.GetTopLevel(this) is not { } topLevel)
+        {
+            _maskFadeFactor = 1.0;
+            _maskFadeActive = false;
+            _lastMaskFadeAlpha = -1;
+            InvalidateVisual();
+            return;
+        }
+        _maskFadeActive = true;
+        _maskFadeStartTicks = Stopwatch.GetTimestamp();
+        _lastMaskFadeAlpha = 0;
+        topLevel.RequestAnimationFrame(OnMaskFadeFrame);
+    }
+
+    /// <summary>立即停止渐黑并恢复遮罩到完整不透明度。</summary>
+    internal void ResetMaskFade()
+    {
+        _maskFadePrepared = false;
+        _maskFadeActive = false;
+        _maskFadeFactor = 1.0;
+        _lastMaskFadeAlpha = -1;
+        if (TopLevel.GetTopLevel(this) != null)
+            InvalidateVisual();
+    }
+
+    private void OnMaskFadeFrame(TimeSpan _)
+    {
+        if (!_maskFadeActive || !IsVisible || TopLevel.GetTopLevel(this) is not { } topLevel)
+        {
+            _maskFadeActive = false;
+            return;
+        }
+
+        double elapsedMs = (Stopwatch.GetTimestamp() - _maskFadeStartTicks) * 1000.0 / Stopwatch.Frequency;
+        double t = Math.Clamp(elapsedMs / _maskFadeDurationMs, 0.0, 1.0);
+        // 二次缓出：起手跟手响应快、末段柔和收黑不晃眼。
+        double eased = 1.0 - (1.0 - t) * (1.0 - t);
+        _maskFadeFactor = eased;
+
+        int baseAlpha = (SelVisuals.MaskBrush as ISolidColorBrush)?.Color.A ?? 96;
+        int alpha = Math.Clamp((int)Math.Round(baseAlpha * eased), 0, baseAlpha);
+        if (t >= 1.0)
+        {
+            _maskFadeFactor = 1.0;
+            _maskFadeActive = false;
+            if (_lastMaskFadeAlpha != baseAlpha)
+            {
+                _lastMaskFadeAlpha = baseAlpha;
+                InvalidateVisual();
+            }
+            return;
+        }
+
+        if (alpha != _lastMaskFadeAlpha)
+        {
+            _lastMaskFadeAlpha = alpha;
+            InvalidateVisual();
+        }
+        topLevel.RequestAnimationFrame(OnMaskFadeFrame);
+    }
+
+    private IBrush? GetEffectiveMaskBrush()
+    {
+        if (_maskFadeFactor >= 0.999)
+            return SelVisuals.MaskBrush;
+
+        Color baseColor = (SelVisuals.MaskBrush as ISolidColorBrush)?.Color ?? Color.FromArgb(96, 0, 0, 0);
+        int alpha = Math.Clamp((int)Math.Round(baseColor.A * _maskFadeFactor), 0, baseColor.A);
+        if (alpha <= 0)
+            return null;
+        if (alpha >= baseColor.A)
+            return SelVisuals.MaskBrush;
+
+        return MaskFadeBrushes[alpha] ??= new SolidColorBrush(Color.FromArgb((byte)alpha, baseColor.R, baseColor.G, baseColor.B));
+    }
+
+    protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        base.OnDetachedFromVisualTree(e);
+        _maskFadeActive = false;
+        _maskFadePrepared = false;
+        StopAnimationTimer();
+    }
+
     protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
     {
         base.OnPropertyChanged(change);
@@ -535,7 +644,11 @@ public sealed class SelectionLayer : Control
 
         if (PathOutline != null)
         {
-            if (ShowMask && _pathMask != null) context.DrawGeometry(SelVisuals.MaskBrush, null, _pathMask);
+            if (ShowMask && _pathMask != null)
+            {
+                IBrush? pathMaskBrush = GetEffectiveMaskBrush();
+                if (pathMaskBrush != null) context.DrawGeometry(pathMaskBrush, null, _pathMask);
+            }
             context.DrawGeometry(null, GetBorderPen(), PathOutline);
             return;
         }
@@ -583,30 +696,33 @@ public sealed class SelectionLayer : Control
         bool coversFullScreen = w >= screenW - 2.0 && h >= screenH - 2.0 && x <= 1.0 && y <= 1.0;
         if (ShowMask && !coversFullScreen)
         {
-            IBrush mask = SelVisuals.MaskBrush;
-            if (w <= 0 || h <= 0)
+            IBrush? mask = GetEffectiveMaskBrush();
+            if (mask != null)
             {
-                context.DrawRectangle(mask, null, new Rect(0, 0, screenW, screenH));
-            }
-            else
-            {
-                double x1 = x + w;
-                double y1 = y + h;
-                if (y > 0) context.DrawRectangle(mask, null, new Rect(0, 0, screenW, y));
-                if (y1 < screenH) context.DrawRectangle(mask, null, new Rect(0, y1, screenW, screenH - y1));
-                if (x > 0) context.DrawRectangle(mask, null, new Rect(0, y, x, h));
-                if (x1 < screenW) context.DrawRectangle(mask, null, new Rect(x1, y, screenW - x1, h));
-                SelVisuals.MaskCornerWedges? wedges = EnsureCornerWedges(radiusDip);
-                if (wedges != null)
+                if (w <= 0 || h <= 0)
                 {
-                    using (context.PushTransform(new Matrix(1, 0, 0, 1, x, y)))
-                        context.DrawGeometry(mask, null, wedges.TopLeft);
-                    using (context.PushTransform(new Matrix(1, 0, 0, 1, x1, y)))
-                        context.DrawGeometry(mask, null, wedges.TopRight);
-                    using (context.PushTransform(new Matrix(1, 0, 0, 1, x1, y1)))
-                        context.DrawGeometry(mask, null, wedges.BottomRight);
-                    using (context.PushTransform(new Matrix(1, 0, 0, 1, x, y1)))
-                        context.DrawGeometry(mask, null, wedges.BottomLeft);
+                    context.DrawRectangle(mask, null, new Rect(0, 0, screenW, screenH));
+                }
+                else
+                {
+                    double x1 = x + w;
+                    double y1 = y + h;
+                    if (y > 0) context.DrawRectangle(mask, null, new Rect(0, 0, screenW, y));
+                    if (y1 < screenH) context.DrawRectangle(mask, null, new Rect(0, y1, screenW, screenH - y1));
+                    if (x > 0) context.DrawRectangle(mask, null, new Rect(0, y, x, h));
+                    if (x1 < screenW) context.DrawRectangle(mask, null, new Rect(x1, y, screenW - x1, h));
+                    SelVisuals.MaskCornerWedges? wedges = EnsureCornerWedges(radiusDip);
+                    if (wedges != null)
+                    {
+                        using (context.PushTransform(new Matrix(1, 0, 0, 1, x, y)))
+                            context.DrawGeometry(mask, null, wedges.TopLeft);
+                        using (context.PushTransform(new Matrix(1, 0, 0, 1, x1, y)))
+                            context.DrawGeometry(mask, null, wedges.TopRight);
+                        using (context.PushTransform(new Matrix(1, 0, 0, 1, x1, y1)))
+                            context.DrawGeometry(mask, null, wedges.BottomRight);
+                        using (context.PushTransform(new Matrix(1, 0, 0, 1, x, y1)))
+                            context.DrawGeometry(mask, null, wedges.BottomLeft);
+                    }
                 }
             }
         }

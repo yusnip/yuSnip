@@ -277,6 +277,34 @@ namespace ScreenCaptureTool.Platform
         [return: MarshalAs(UnmanagedType.Bool)]
         public static extern bool GetCursorPos(out POINT lpPoint);
 
+        [DllImport("user32.dll")]
+        public static extern uint GetMessagePos();
+
+        [DllImport("user32.dll")]
+        public static extern int GetMessageTime();
+
+        /// <summary>
+        /// 获取当前线程正在派发的窗口消息产生瞬间的光标物理坐标（带时效校验）。
+        /// 采用有符号 16 位解包以兼容副屏位于主屏左侧/上方的负坐标。
+        /// </summary>
+        public static bool TryGetFreshMessagePos(out POINT pt, int maxAgeMs = 250)
+        {
+            uint packed = GetMessagePos();
+            uint msgTime = unchecked((uint)GetMessageTime());
+            uint age = unchecked((uint)Environment.TickCount64 - msgTime);
+            if (age > (uint)maxAgeMs)
+            {
+                pt = default;
+                return false;
+            }
+            pt = new POINT
+            {
+                X = (short)(packed & 0xFFFF),
+                Y = (short)((packed >> 16) & 0xFFFF),
+            };
+            return true;
+        }
+
         [DllImport("user32.dll", SetLastError = true)]
         [return: MarshalAs(UnmanagedType.Bool)]
         public static extern bool SetCursorPos(int x, int y);
@@ -580,6 +608,12 @@ namespace ScreenCaptureTool.Platform
 
         /// <summary>WM_SYSCOMMAND：系统命令消息（最小化、最大化、关闭等）。</summary>
         public const uint WM_SYSCOMMAND = 0x0112;
+
+        /// <summary>WM_NCLBUTTONDOWN：非客户区左键按下（拖标题栏/边框）。</summary>
+        public const uint WM_NCLBUTTONDOWN = 0x00A1;
+
+        /// <summary>WM_ENTERSIZEMOVE：进入用户拖窗或调整尺寸循环。</summary>
+        public const uint WM_ENTERSIZEMOVE = 0x0231;
 
         /// <summary>SC_MINIMIZE：最小化命令。wParam 低 4 位为保留位，比较时需掩码 0xFFF0。</summary>
         public const int SC_MINIMIZE = 0xF020;
