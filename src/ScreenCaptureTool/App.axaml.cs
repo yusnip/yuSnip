@@ -41,8 +41,9 @@ public partial class App : Application
     /// <summary>当前正在运行的截图会话（RunCaptureAsync 期间非空）。供 F3 注入用。</summary>
     private volatile CaptureSession? _activeSession;
     private volatile string[] _plainCaptureActionIds = [];
-    /// <summary>启动时准备、第一次截图独占的一次性窗口；不存放任何旧截图内容。</summary>
+    /// <summary>启动时准备及空闲期补建的干净预备窗口；不存放任何旧截图内容。</summary>
     private CaptureWindow? _preparedCaptureWindow;
+    private int _preparedCapturePrewarmVersion;
     private Task<Avalonia.Media.Imaging.WriteableBitmap?>? _capturePipelineWarmup;
     private System.Threading.CancellationTokenSource? _capturePipelineWarmupCancellation;
 
@@ -67,6 +68,7 @@ public partial class App : Application
             {
                 UpdateTrayIcon();
                 UpdateTrayMenuIcons();
+                if (_preparedCaptureWindow != null) InvalidatePreparedCaptureWindow(reschedule: true);
             }
         };
     }
@@ -639,7 +641,69 @@ public partial class App : Application
         return (Task?)_capturePipelineWarmup ?? Task.CompletedTask;
     }
 
-    /// <summary>只借出一次未绑定会话的启动窗口，后续会话继续新建并按原流程销毁。</summary>
+    /// <summary>作废当前预备窗口（例如主题切换），必要时按空闲节奏重新补建。</summary>
+    private void InvalidatePreparedCaptureWindow(bool reschedule = false)
+    {
+        Dispatcher.UIThread.VerifyAccess();
+        _preparedCapturePrewarmVersion++;
+        var old = _preparedCaptureWindow;
+        _preparedCaptureWindow = null;
+        try { old?.Close(); } catch { }
+        if (reschedule) ScheduleNextCaptureWindowPrewarm(1500);
+    }
+
+    /// <summary>截图结束后空闲片刻在后台优先级补建下一张干净预备窗，消除后续全局鼠标/热键起手的建窗卡顿。</summary>
+    private void ScheduleNextCaptureWindowPrewarm(int delayMs = 1500)
+    {
+        if (IsShuttingDown) return;
+        int version = ++_preparedCapturePrewarmVersion;
+        _ = Task.Run(async () =>
+        {
+            await Task.Delay(delayMs).ConfigureAwait(false);
+            Dispatcher.UIThread.Post(async () =>
+            {
+                if (version != _preparedCapturePrewarmVersion || _captureRunning || IsShuttingDown
+                    || RecordFlow.IsBusy || _preparedCaptureWindow != null || _settingsWindow != null)
+                    return;
+                CaptureWindow? prepared = null;
+                try
+                {
+                    prepared = new CaptureWindow();
+                    await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
+                    if (version != _preparedCapturePrewarmVersion || _captureRunning || IsShuttingDown
+                        || RecordFlow.IsBusy || _preparedCaptureWindow != null || _settingsWindow != null)
+                    {
+                        try { prepared.Close(); } catch { }
+                        prepared = null;
+                        return;
+                    }
+                    prepared.InitTextToolControls();
+                    prepared.MarkPreparedIdleWindow();
+                    if (version != _preparedCapturePrewarmVersion || _captureRunning || IsShuttingDown
+                        || RecordFlow.IsBusy || _preparedCaptureWindow != null || _settingsWindow != null)
+                    {
+                        try { prepared.Close(); } catch { }
+                        prepared = null;
+                        return;
+                    }
+                    _preparedCaptureWindow = prepared;
+                    prepared = null;
+                    if (AppLogger.DetailedLoggingEnabled)
+                        AppLogger.Debug("App.ScheduleNextCaptureWindowPrewarm: 已在空闲期预建下一张 CaptureWindow");
+                }
+                catch (Exception ex)
+                {
+                    if (prepared != null)
+                    {
+                        try { prepared.Close(); } catch { }
+                    }
+                    AppLogger.Warn("App.ScheduleNextCaptureWindowPrewarm: 预建 CaptureWindow 失败: " + ex.Message);
+                }
+            }, DispatcherPriority.Background);
+        });
+    }
+
+    /// <summary>借出未绑定会话的预备窗口（启动预热或空闲补建）；取走即清空，后续空闲时自动再补一张。</summary>
     internal CaptureWindow? TakePreparedCaptureWindow()
     {
         var prepared = _preparedCaptureWindow;
@@ -918,6 +982,7 @@ public partial class App : Application
         }
         UpdateTrayIcon();
         UpdateTrayMenuIcons();
+        if (_preparedCaptureWindow != null) InvalidatePreparedCaptureWindow(reschedule: true);
     }
 
     private void TryShowStartupNotification()
@@ -2021,6 +2086,8 @@ public partial class App : Application
         _preparedCaptureWindow = null;
         try { prepared?.Close(); } catch { }
         try { Services.StickerArchiveStore.SaveActiveSession(); } catch { }
+        try { Core.History.CaptureHistoryStore.FlushPendingCleanWrites(1500); } catch { }
+        try { Services.StickerArchiveStore.FlushPendingWrites(1500); } catch { }
         await Task.Delay(40);
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
@@ -2067,6 +2134,8 @@ public partial class App : Application
             return false;
         }
         _captureRunning = true;
+        _preparedCapturePrewarmVersion++;
+        Services.CaptureAutoOcrService.NotifyCaptureStarted();
 
         // 🔴 性能埋点：会话总耗时（热键入口 → 收尾完成）。与 CaptureSession 内部的分阶段打点配合，
         // 可定位「启动慢」到底慢在遮罩出现前还是完成动作（裁剪/落盘/贴图）那一段。
@@ -2143,6 +2212,9 @@ public partial class App : Application
             mouseGesture?.Cancel();
             _activeSession = null;
             _captureRunning = false;
+            _mouseActions?.NotifyOwnWindowClosed();
+            Services.CaptureAutoOcrService.NotifyCaptureEnded();
+            ScheduleNextCaptureWindowPrewarm(1500);
             sessionSw.Stop();
             AppLogger.Info("App.RunCaptureAsync: 截图会话结束，总耗时 " + sessionSw.ElapsedMilliseconds + "ms");
             if (AppLogger.DetailedLoggingEnabled) AppLogger.Debug("PERF CaptureSession.Memory " + StartupProfiler.GcSnapshot());
@@ -2340,6 +2412,8 @@ public partial class App : Application
         try { Services.UiStallWatchdog.Stop(); } catch (Exception ex) { AppLogger.Warn("App.OnDesktopExit: 停止 UI 卡顿哨兵异常：" + ex.Message); }
         // 左键哨兵也先停：退出路径上没必要再写现场报告，且它的报告会落盘
         try { Services.LeftClickSentinel.Stop(); } catch (Exception ex) { AppLogger.Warn("App.OnDesktopExit: 停止左键哨兵异常：" + ex.Message); }
+        try { Core.History.CaptureHistoryStore.FlushPendingCleanWrites(1500); } catch { }
+        try { Services.StickerArchiveStore.FlushPendingWrites(1500); } catch { }
         AppLogger.Shutdown("App.OnDesktopExit");
     }
 

@@ -95,6 +95,7 @@ internal sealed class MousePrefixSession
     {
         if (up) _forwardedDowns.Remove(InputIdentity(input));
         bool own = _keys.Exists(existing => existing.Matches(key));
+        bool alreadyHeld = own && !up && _heldKeys.Contains(_keys.Find(existing => existing.Matches(key)));
         if (own)
         {
             if (up) _heldKeys.RemoveWhere(existing => existing.Matches(key));
@@ -114,6 +115,10 @@ internal sealed class MousePrefixSession
                 if (!_held) ClearKey();
                 return own;
             }
+            // CapsLock 长按产生的高频系统自动重复按下没有输入语义；
+            // 不追加进 _pending，避免按住超过 ~2 秒挑区域时触及 64 条上限被迫 Replay 而失灵。
+            if (alreadyHeld && key.VirtualKey == 0x14)
+                return true;
             _pending.Add(input);
             if (!own || up || _pending.Count >= 64) Replay();
             return true;

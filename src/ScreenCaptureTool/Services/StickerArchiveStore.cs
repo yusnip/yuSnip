@@ -4,6 +4,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
+using System.Threading.Tasks;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Threading;
 using ScreenCaptureTool.Core;
@@ -250,6 +251,27 @@ public static class StickerArchiveStore
 
     private static string PathOf(string id)
         => Path.Combine(CaptureHistoryStore.StickerArchiveDirectory, (id ?? "") + ".json");
+
+    private static readonly object _asyncWriteGate = new object();
+    private static Task _asyncWriteTail = Task.CompletedTask;
+
+    /// <summary>后台串行队列写入贴图存档（避免在 UI 线程同步创建目录和写盘）。</summary>
+    public static void TryWriteAsync(StickerArchive? archive)
+    {
+        if (archive == null || string.IsNullOrEmpty(archive.HistoryId)) return;
+        lock (_asyncWriteGate)
+        {
+            _asyncWriteTail = _asyncWriteTail.ContinueWith(_ => TryWrite(archive), TaskScheduler.Default);
+        }
+    }
+
+    /// <summary>退出前等待后台存档落盘队列收尾。</summary>
+    public static void FlushPendingWrites(int timeoutMs = 1500)
+    {
+        Task tail;
+        lock (_asyncWriteGate) tail = _asyncWriteTail;
+        try { tail.Wait(timeoutMs); } catch { }
+    }
 
     /// <summary>写一张贴图的存档（覆盖同 Id 的旧档，即"同一张贴图关掉两次以最后一次为准"）。</summary>
     public static void TryWrite(StickerArchive? archive)

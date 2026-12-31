@@ -4039,6 +4039,13 @@ public partial class CaptureWindow : Window
         bitmap.Dispose();
     }
 
+    /// <summary>标记空闲期补建的预备窗口已同步当前工具栏布局。</summary>
+    internal void MarkPreparedIdleWindow()
+    {
+        Dispatcher.UIThread.VerifyAccess();
+        _preparedToolbarLayout = AppSettings.Current.ToolbarLayout;
+    }
+
     /// <summary>备用期间设置可能被修改；仅布局实际变化时重排，快捷键说明按当前绑定刷新。</summary>
     internal void RefreshPreparedCaptureSettings()
     {

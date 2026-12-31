@@ -1209,13 +1209,21 @@ namespace ScreenCaptureTool.Core
             return true;
         }
 
+        private static string _lastWrittenIniContent;
+
         public void Save()
         {
             // 包住取值、写盘和缓存回填，事务应用期间不允许排队的旧快照随后整表写回。
-            lock (CloudSync.CloudSnapshot.FileGate) SaveLocked();
+            lock (CloudSync.CloudSnapshot.FileGate) SaveLocked(skipIfUnchanged: false);
         }
 
-        private void SaveLocked()
+        /// <summary>仅当序列化后的 settings.ini 内容与上次落盘不同时才写盘，避免无改动会话触发同步 I/O。</summary>
+        public bool SaveIfChanged()
+        {
+            lock (CloudSync.CloudSnapshot.FileGate) return SaveLocked(skipIfUnchanged: true);
+        }
+
+        private bool SaveLocked(bool skipIfUnchanged = false)
         {
             try
             {
@@ -1498,7 +1506,18 @@ namespace ScreenCaptureTool.Core
             lines.Add("GoogleDriveUserEmail=" + (GoogleDriveUserEmail ?? ""));
             lines.Add("GoogleDriveUserAvatar=" + (GoogleDriveUserAvatar ?? ""));
             lines.Add("GoogleDriveLastSync=" + GoogleDriveLastSync.ToString(System.Globalization.CultureInfo.InvariantCulture));
-            CloudSync.CloudConfigTransaction.AtomicWrite(SettingsPath, string.Join(Environment.NewLine, lines) + Environment.NewLine);
+            string content = string.Join(Environment.NewLine, lines) + Environment.NewLine;
+            if (skipIfUnchanged)
+            {
+                if (_lastWrittenIniContent == null && File.Exists(SettingsPath))
+                {
+                    try { _lastWrittenIniContent = File.ReadAllText(SettingsPath); } catch { }
+                }
+                if (_lastWrittenIniContent != null && string.Equals(content, _lastWrittenIniContent, StringComparison.Ordinal))
+                    return false;
+            }
+            CloudSync.CloudConfigTransaction.AtomicWrite(SettingsPath, content);
+            _lastWrittenIniContent = content;
             _translateProviderDefaultMigrated = true;
             // 缓存对象身份必须稳定：这里原先是 `_cached = this.Clone()`，等于"谁最后存盘，谁就成了全进程的当前配置"。
             // 而设置窗口与截图会话都长期攥着自己拿到的那一份引用（开窗时 / 起跑时），中途只要有别处存过盘，
@@ -1511,10 +1530,12 @@ namespace ScreenCaptureTool.Core
                 if (_cached == null) _cached = this;
                 else if (!ReferenceEquals(_cached, this)) _cached.CopyFrom(this);
             }
+            return true;
             }
             catch (Exception ex)
             {
                 AppLogger.Error("Failed to save settings.", ex);
+                return false;
             }
         }
 

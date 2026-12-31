@@ -84,6 +84,47 @@ internal static class CaptureAutoOcrService
         }
     }
 
+    /// <summary>截图会话结束后等待一小段安静窗口再启动新的后台 OCR，避免连续截图期间抢占 CPU。</summary>
+    private const int PostCaptureQuietMs = 600;
+    private static int _captureBusyCount;
+    private static long _lastCaptureEndedTicks;
+
+    public static void NotifyCaptureStarted() => Interlocked.Increment(ref _captureBusyCount);
+
+    public static void NotifyCaptureEnded()
+    {
+        Interlocked.Exchange(ref _lastCaptureEndedTicks, Stopwatch.GetTimestamp());
+        int prev, next;
+        do
+        {
+            prev = Volatile.Read(ref _captureBusyCount);
+            next = prev > 0 ? prev - 1 : 0;
+        } while (Interlocked.CompareExchange(ref _captureBusyCount, next, prev) != prev);
+    }
+
+    private static async Task WaitUntilCaptureQuietAsync()
+    {
+        while (true)
+        {
+            if (Volatile.Read(ref _captureBusyCount) > 0)
+            {
+                await Task.Delay(120).ConfigureAwait(false);
+                continue;
+            }
+            long ended = Interlocked.Read(ref _lastCaptureEndedTicks);
+            if (ended != 0)
+            {
+                double elapsedMs = Stopwatch.GetElapsedTime(ended).TotalMilliseconds;
+                if (elapsedMs < PostCaptureQuietMs)
+                {
+                    await Task.Delay((int)Math.Ceiling(PostCaptureQuietMs - elapsedMs) + 20).ConfigureAwait(false);
+                    continue;
+                }
+            }
+            return;
+        }
+    }
+
     private static void EnsureWorker()
     {
         if (Interlocked.CompareExchange(ref _running, 1, 0) != 0) return;
@@ -91,7 +132,11 @@ internal static class CaptureAutoOcrService
         {
             try
             {
-                while (_queue.TryDequeue(out Job job)) await ProcessAsync(job).ConfigureAwait(false);
+                while (_queue.TryDequeue(out Job job))
+                {
+                    await WaitUntilCaptureQuietAsync().ConfigureAwait(false);
+                    await ProcessAsync(job).ConfigureAwait(false);
+                }
             }
             finally
             {

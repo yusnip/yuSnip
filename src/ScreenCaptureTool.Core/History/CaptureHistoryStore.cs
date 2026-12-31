@@ -468,6 +468,53 @@ namespace ScreenCaptureTool.Core.History
             }
         }
 
+        private static readonly object _cleanWriteGate = new object();
+        private static Task _cleanWriteTail = Task.CompletedTask;
+
+        /// <summary>
+        /// 接管位图所有权并在后台串行队列中保存未标注干净底图（不阻塞 UI 线程）。
+        /// 调用方不得再 Dispose 传入的 <paramref name="ownedCleanBitmap"/>。
+        /// </summary>
+        public static void SaveCleanImageOwnedAsync(string id, Bitmap ownedCleanBitmap)
+        {
+            if (string.IsNullOrWhiteSpace(id) || ownedCleanBitmap == null)
+            {
+                try { ownedCleanBitmap?.Dispose(); } catch { }
+                return;
+            }
+            lock (_cleanWriteGate)
+            {
+                _cleanWriteTail = _cleanWriteTail.ContinueWith(_ =>
+                {
+                    try { SaveCleanImage(id, ownedCleanBitmap); }
+                    finally { try { ownedCleanBitmap.Dispose(); } catch { } }
+                }, TaskScheduler.Default);
+            }
+        }
+
+        /// <summary>克隆干净底图后在后台串行队列中编码写盘（不阻塞 UI 线程）。</summary>
+        public static void SaveCleanImageAsync(string id, Bitmap cleanBitmap)
+        {
+            if (string.IsNullOrWhiteSpace(id) || cleanBitmap == null) return;
+            try
+            {
+                var clone = cleanBitmap.Clone(new Rectangle(0, 0, cleanBitmap.Width, cleanBitmap.Height), PixelFormat.Format32bppArgb);
+                SaveCleanImageOwnedAsync(id, clone);
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Warn("CaptureHistoryStore.SaveCleanImageAsync 克隆失败: " + ex.Message);
+            }
+        }
+
+        /// <summary>退出前等待后台干净底图落盘队列收尾。</summary>
+        public static void FlushPendingCleanWrites(int timeoutMs = 1500)
+        {
+            Task tail;
+            lock (_cleanWriteGate) tail = _cleanWriteTail;
+            try { tail.Wait(timeoutMs); } catch { }
+        }
+
         /// <summary>
         /// 保存未标注干净底图到 history/clean/{id}.png。
         /// </summary>
