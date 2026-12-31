@@ -186,6 +186,25 @@ internal sealed class MousePrefixSession
         return true;
     }
 
+    internal bool ReleaseLostKeyboardPrefix(uint virtualKey)
+    {
+        if (IsDraining || !_key.IsKeyboardKey || _key.VirtualKey != virtualKey
+            || _heldKeys.RemoveWhere(existing => existing.VirtualKey == virtualKey) == 0) return false;
+        if (_pending.Count != 0)
+        {
+            _pending.Clear(); _consumed = true;
+        }
+        var staleKeys = new List<ulong>();
+        foreach (var pair in _forwardedDowns)
+            if (pair.Value.type == NativeMethods.INPUT_KEYBOARD && pair.Value.U.ki.wVk == virtualKey)
+                staleKeys.Add(pair.Key);
+        foreach (ulong id in staleKeys) _forwardedDowns.Remove(id);
+        _held = _heldKeys.Count != 0;
+        if (!_held) ClearKey();
+        _warn("键盘引导键松开事件缺失：已自动结束当前引导周期");
+        return true;
+    }
+
     internal bool Mouse(NativeMethods.INPUT input)
     {
         if (IsRelease(input)) _forwardedDowns.Remove(InputIdentity(input));

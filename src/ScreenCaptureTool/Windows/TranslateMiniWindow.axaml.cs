@@ -55,8 +55,9 @@ public partial class TranslateMiniWindow : Window
     private CancellationTokenSource? _cts;
     private bool _closing;
     private bool _dragged;
-    private bool _hover;
     private bool _everActivated;
+    private DispatcherTimer? _outsideClickTimer;
+    private bool _wasLeftDown, _wasRightDown, _wasMiddleDown;
     private bool _copied;
     private string _copiedLabel = "译文";
     private int _retryCount;
@@ -164,7 +165,9 @@ public partial class TranslateMiniWindow : Window
 
         PositionNearAnchor();
         Topmost = true;
-        Activate();
+        WindowPresentationHelper.BringToForeground(this);
+        _everActivated = IsActive;
+        EnsureOutsideClickWatcher();
         StartTranslation();
     }
 
@@ -220,11 +223,14 @@ public partial class TranslateMiniWindow : Window
     {
         PositionNearAnchor();
         Opacity = 1;
+        WindowPresentationHelper.BringToForeground(this);
+        EnsureOutsideClickWatcher();
         StartTranslation();
     }
 
     private void OnClosed(object? sender, EventArgs e)
     {
+        StopOutsideClickWatcher();
         if (ReferenceEquals(_current, this)) _current = null;
 
         _cts?.Cancel();
@@ -807,6 +813,7 @@ public partial class TranslateMiniWindow : Window
     {
         if (_closing) return;
         _closing = true;
+        StopOutsideClickWatcher();
         _cts?.Cancel();
 
         Opacity = 0;
@@ -814,16 +821,6 @@ public partial class TranslateMiniWindow : Window
     }
 
     // ── 事件处理 ──────────────────────────────────────────────
-
-    private void OnRootPointerEntered(object? sender, PointerEventArgs e)
-    {
-        _hover = true;
-    }
-
-    private void OnRootPointerExited(object? sender, PointerEventArgs e)
-    {
-        _hover = false;
-    }
 
     private void OnRootPointerPressed(object? sender, PointerPressedEventArgs e)
     {
@@ -850,6 +847,90 @@ public partial class TranslateMiniWindow : Window
         _everActivated = true;
     }
 
+    private void EnsureOutsideClickWatcher()
+    {
+        if (!AutoCloseOnDeactivate || _closing)
+        {
+            StopOutsideClickWatcher();
+            return;
+        }
+        StartOutsideClickWatcher();
+    }
+
+    private void StartOutsideClickWatcher()
+    {
+        _wasLeftDown = (NativeMethods.GetAsyncKeyState(NativeMethods.VK_LBUTTON) & 0x8000) != 0;
+        _wasRightDown = (NativeMethods.GetAsyncKeyState(0x02) & 0x8000) != 0;
+        _wasMiddleDown = (NativeMethods.GetAsyncKeyState(0x04) & 0x8000) != 0;
+        if (_outsideClickTimer == null)
+        {
+            _outsideClickTimer = new DispatcherTimer(TimeSpan.FromMilliseconds(16), DispatcherPriority.Input, OnOutsideClickPollTick);
+        }
+        _outsideClickTimer.Start();
+    }
+
+    private void StopOutsideClickWatcher()
+    {
+        _outsideClickTimer?.Stop();
+    }
+
+    private bool IsCursorInsideCard()
+    {
+        if (!NativeMethods.GetCursorPos(out var pt)) return false;
+        return IsPointInsideCard(pt.X, pt.Y);
+    }
+
+    private bool IsPointInsideCard(int screenX, int screenY)
+    {
+        double scale = DesktopScaling > 0 ? DesktopScaling : 1.0;
+        int pad = (int)Math.Round(ShadowPadDip * scale);
+        IntPtr hwnd = TryGetPlatformHandle()?.Handle ?? IntPtr.Zero;
+        if (hwnd != IntPtr.Zero && NativeMethods.GetWindowRect(hwnd, out var wr))
+        {
+            int width = wr.Right - wr.Left;
+            int height = wr.Bottom - wr.Top;
+            if (width > pad * 2 && height > pad * 2)
+            {
+                return screenX >= wr.Left + pad && screenX < wr.Right - pad
+                    && screenY >= wr.Top + pad && screenY < wr.Bottom - pad;
+            }
+            return screenX >= wr.Left && screenX < wr.Right
+                && screenY >= wr.Top && screenY < wr.Bottom;
+        }
+
+        double widthDip = Bounds.Width > 0 ? Bounds.Width : 444;
+        double heightDip = Bounds.Height > 0 ? Bounds.Height : EstimatedHeightDip;
+        int winW = (int)Math.Round(widthDip * scale);
+        int winH = (int)Math.Round(heightDip * scale);
+        var cardRect = (winW > pad * 2 && winH > pad * 2)
+            ? new PixelRect(Position.X + pad, Position.Y + pad, winW - pad * 2, winH - pad * 2)
+            : new PixelRect(Position.X, Position.Y, Math.Max(1, winW), Math.Max(1, winH));
+        return cardRect.Contains(new PixelPoint(screenX, screenY));
+    }
+
+    private void OnOutsideClickPollTick(object? sender, EventArgs e)
+    {
+        if (!AutoCloseOnDeactivate || _closing)
+        {
+            StopOutsideClickWatcher();
+            return;
+        }
+        bool left = (NativeMethods.GetAsyncKeyState(NativeMethods.VK_LBUTTON) & 0x8000) != 0;
+        bool right = (NativeMethods.GetAsyncKeyState(0x02) & 0x8000) != 0;
+        bool middle = (NativeMethods.GetAsyncKeyState(0x04) & 0x8000) != 0;
+        bool newPress = (left && !_wasLeftDown) || (right && !_wasRightDown) || (middle && !_wasMiddleDown);
+        _wasLeftDown = left;
+        _wasRightDown = right;
+        _wasMiddleDown = middle;
+
+        if (!newPress || IsMenuOpen()) return;
+        if (NativeMethods.GetCursorPos(out var pt) && !IsPointInsideCard(pt.X, pt.Y))
+        {
+            StopOutsideClickWatcher();
+            FadeOutAndClose();
+        }
+    }
+
     /// <summary>失焦 200ms 宽限后退出：给右键菜单、拖选文字这类"焦点短暂离开自身"留出缓冲；设置里关掉自动关闭则常驻。</summary>
     private void OnDeactivated(object? sender, EventArgs e)
     {
@@ -858,7 +939,7 @@ public partial class TranslateMiniWindow : Window
 
         DispatcherTimer.RunOnce(() =>
         {
-            if (!AutoCloseOnDeactivate || _closing || _hover) return;
+            if (!AutoCloseOnDeactivate || _closing || IsCursorInsideCard()) return;
             if (IsActive) return;
             if (IsMenuOpen()) return;
             FadeOutAndClose();
@@ -986,6 +1067,7 @@ public partial class TranslateMiniWindow : Window
         result.OcrLines = _ocrLines;
 
         _closing = true;
+        StopOutsideClickWatcher();
         _cts?.Cancel();
 
         var editor = TranslationResultWindow.FromResult(result, _settings);

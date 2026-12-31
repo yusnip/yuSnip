@@ -100,8 +100,7 @@
 
     <!-- 四周留 26px 透明缓冲：缓冲必须 ≥ 阴影的下移 + 模糊（6 + 20 = 26），
          否则阴影画到窗口表面之外就被裁光，便签看着像死贴在屏幕上 -->
-    <Border Padding="26" Background="Transparent"
-            PointerEntered="OnRootPointerEntered" PointerExited="OnRootPointerExited">
+    <Border Padding="26" Background="Transparent">
         <!-- 不得设 ClipToBounds：裁剪在控件自身 Render 之前入栈，会把这层 Border 自己的外阴影一起剪掉 -->
         <round:ContinuousBorder x:Name="RootBorder"
                 CornerRadius="{DynamicResource SctRadiusControl}"
