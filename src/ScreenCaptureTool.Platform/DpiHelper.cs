@@ -48,6 +48,26 @@ public static class DpiHelper
         return DpiToScale(GetDpiForWindow(hwnd));
     }
 
+    public static double GetScaleForPoint(int x, int y)
+    {
+        try
+        {
+            IntPtr hMon = NativeMethods.MonitorFromPoint(
+                new NativeMethods.POINT { X = x, Y = y }, NativeMethods.MONITOR_DEFAULTTONEAREST);
+            if (hMon != IntPtr.Zero
+                && NativeMethods.GetDpiForMonitor(hMon, NativeMethods.MDT_EFFECTIVE_DPI, out uint dpiX, out _) == 0
+                && dpiX > 0)
+            {
+                return DpiToScale(dpiX);
+            }
+        }
+        catch
+        {
+            // 低版本系统或 shcore 不可用时退回系统 DPI
+        }
+        return GetSystemScale();
+    }
+
     public static double DpiToScale(double dpi)
     {
         return dpi > 0 ? dpi / DefaultDpi : 1.0;

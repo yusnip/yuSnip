@@ -18,13 +18,20 @@ internal static class MousePrefixNative
         public NativeMethods.RECT CaretRect;
     }
 
+    private static readonly uint CurrentIntegrity = Integrity((uint)Environment.ProcessId);
+    private static uint _cachedIntegrityPid;
+    private static uint _cachedIntegrityLevel;
+    private static long _cachedIntegrityTick;
+
     internal static Context ReadContext()
     {
         nint foreground = NativeMethods.GetForegroundWindow();
         uint thread = NativeMethods.GetWindowThreadProcessId(foreground, out _);
         GuiInfo gui = new() { Size = (uint)Marshal.SizeOf<GuiInfo>() };
-        if (foreground == 0 || thread == 0 || !GetGUIThreadInfo(thread, ref gui) || gui.Focus == 0 || (gui.Flags & 0x1E) != 0) return default;
-        return new(foreground, gui.Focus, thread, GetKeyboardLayout(thread));
+        if (foreground == 0 || thread == 0 || !GetGUIThreadInfo(thread, ref gui) || (gui.Flags & 0x1E) != 0) return default;
+        // 桌面、任务栏、部分 UWP/Electron 窗口在焦点切换瞬间可能返回 Focus=0，回退到 Active 或前台窗口。
+        nint focus = gui.Focus != 0 ? gui.Focus : (gui.Active != 0 ? gui.Active : foreground);
+        return new(foreground, focus, thread, GetKeyboardLayout(thread));
     }
 
     internal static bool IsInMenuOrMoveSize()
@@ -55,9 +62,24 @@ internal static class MousePrefixNative
 
     internal static bool CanReplayProcess(uint process)
     {
-        if (process == 0) return false;
-        uint target = Integrity(process), current = Integrity((uint)Environment.ProcessId);
-        return target != 0 && current != 0 && target <= current;
+        if (process == 0 || CurrentIntegrity == 0) return false;
+        long now = Environment.TickCount64;
+        uint target;
+        if (process == _cachedIntegrityPid && now - _cachedIntegrityTick < 2000 && _cachedIntegrityLevel != 0)
+        {
+            target = _cachedIntegrityLevel;
+        }
+        else
+        {
+            target = Integrity(process);
+            if (target != 0)
+            {
+                _cachedIntegrityPid = process;
+                _cachedIntegrityLevel = target;
+                _cachedIntegrityTick = now;
+            }
+        }
+        return target != 0 && target <= CurrentIntegrity;
     }
 
     private static uint Integrity(uint process)

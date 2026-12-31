@@ -54,6 +54,42 @@ public static class BitmapConversion
         finally { target?.Dispose(); }
     }
 
+    internal static unsafe void ReturnCaptureTarget(WriteableBitmap? target)
+    {
+        if (target == null) return;
+        try
+        {
+            var size = target.PixelSize;
+            if (size.Width <= 0 || size.Height <= 0 || (long)size.Width * size.Height * 4 > 64L * 1024 * 1024)
+                return;
+            lock (CaptureTargetGate)
+            {
+                if (_captureTargetPreparationStopped || _preparedCaptureTarget != null)
+                    return;
+            }
+            using (var fb = target.Lock())
+            {
+                NativeMemory.Clear((void*)fb.Address, checked((nuint)((long)fb.RowBytes * fb.Size.Height)));
+            }
+            lock (CaptureTargetGate)
+            {
+                if (!_captureTargetPreparationStopped && _preparedCaptureTarget == null)
+                {
+                    _preparedCaptureTarget = target;
+                    target = null;
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("BitmapConversion: 回收截图缓冲失败，改为释放：" + ex.Message);
+        }
+        finally
+        {
+            target?.Dispose();
+        }
+    }
+
     internal static void ShutdownCaptureTargetPreparation()
     {
         WriteableBitmap? target;

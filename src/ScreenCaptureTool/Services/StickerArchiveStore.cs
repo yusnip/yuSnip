@@ -288,7 +288,9 @@ public static class StickerArchiveStore
             {
                 WriteArchive(w, archive);
             }
-            File.WriteAllBytes(path, stream.ToArray());
+            string tmpPath = path + ".tmp";
+            File.WriteAllBytes(tmpPath, stream.ToArray());
+            File.Move(tmpPath, path, overwrite: true);
             AppLogger.Info("StickerArchive: 已存档贴图 " + archive.HistoryId
                            + " kind=" + archive.Kind
                            + " 图元=" + archive.Shapes.Count + " 文字层=" + archive.Texts.Count

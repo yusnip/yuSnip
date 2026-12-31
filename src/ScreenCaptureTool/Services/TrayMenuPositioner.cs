@@ -38,11 +38,11 @@ internal static class TrayMenuPositioner
         double scaling = 1.0;
         bool hasScreenScaling = false;
 
-        bool hasCursor = NativeMethods.GetCursorPos(out NativeMethods.POINT pt);
-        System.Drawing.Point? anchorCursor = hasCursor ? new System.Drawing.Point(pt.X, pt.Y) : null;
+        bool hasCursor = TryResolveAnchorCursor(out System.Drawing.Point anchorPt);
+        System.Drawing.Point? anchorCursor = hasCursor ? anchorPt : null;
         if (hasCursor)
         {
-            (monitor, work) = MonitorHelper.GetMonitorAndWorkAreaForRegion(new Rectangle(pt.X, pt.Y, 1, 1));
+            (monitor, work) = MonitorHelper.GetMonitorAndWorkAreaForRegion(new Rectangle(anchorPt.X, anchorPt.Y, 1, 1));
         }
         else
         {
@@ -54,7 +54,7 @@ internal static class TrayMenuPositioner
         {
             if (hasCursor)
             {
-                double? screenScaling = trayRoot.Screens?.ScreenFromPoint(new PixelPoint(pt.X, pt.Y))?.Scaling;
+                double? screenScaling = trayRoot.Screens?.ScreenFromPoint(new PixelPoint(anchorPt.X, anchorPt.Y))?.Scaling;
                 if (screenScaling is > 0)
                 {
                     scaling = screenScaling.Value;
@@ -150,6 +150,33 @@ internal static class TrayMenuPositioner
         {
             AppLogger.Warn("TrayMenuPositioner: 注册 WndProcHook 失败: " + ex.Message);
         }
+    }
+
+    /// <summary>
+    /// 优先取右键物理按下瞬间的坐标（避免 MyDockFinder 转发与快速移鼠导致菜单跟随新光标），
+    /// 其次取当前消息产生时刻坐标，最后才回退到实时 GetCursorPos。
+    /// </summary>
+    private static bool TryResolveAnchorCursor(out System.Drawing.Point pt)
+    {
+        if (GlobalMouseActionService.TryGetRecentPhysicalRightDown(600, out var rdown)
+            && MonitorHelper.GetMonitorInfoAtPoint(rdown.X, rdown.Y).HasValue)
+        {
+            pt = rdown;
+            return true;
+        }
+        if (NativeMethods.TryGetFreshMessagePos(out var msgPt, maxAgeMs: 250)
+            && MonitorHelper.GetMonitorInfoAtPoint(msgPt.X, msgPt.Y).HasValue)
+        {
+            pt = new System.Drawing.Point(msgPt.X, msgPt.Y);
+            return true;
+        }
+        if (NativeMethods.GetCursorPos(out var curPt))
+        {
+            pt = new System.Drawing.Point(curPt.X, curPt.Y);
+            return true;
+        }
+        pt = default;
+        return false;
     }
 
     /// <summary>

@@ -16,7 +16,9 @@ namespace ScreenCaptureTool.Core.Capture
     /// </summary>
     public sealed class ScreenCapturer : IScreenCapturer
     {
-        public CapturedFrame CaptureVirtualScreen()
+        public CapturedFrame CaptureVirtualScreen() => CaptureVirtualScreen(captureCursor: true);
+
+        public CapturedFrame CaptureVirtualScreen(bool captureCursor)
         {
             using (PerformanceTimer.Measure("ScreenCapturer.CaptureVirtualScreen"))
             {
@@ -95,8 +97,15 @@ namespace ScreenCaptureTool.Core.Capture
                             virt.X, virt.Y,
                             rop);
 
-                    CaptureCursorSnapshot(hdcScreen, out nint cursorHandle, out Point cursorScreenPos,
-                        out Bitmap? cursorBitmap, out Size cursorDisplaySize);
+                    nint cursorHandle = 0;
+                    Point cursorScreenPos = default;
+                    Bitmap? cursorBitmap = null;
+                    Size cursorDisplaySize = default;
+                    if (captureCursor)
+                    {
+                        CaptureCursorSnapshot(hdcScreen, out cursorHandle, out cursorScreenPos,
+                            out cursorBitmap, out cursorDisplaySize);
+                    }
 
                     if (!bltSuccess)
                     {
