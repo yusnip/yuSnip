@@ -9,6 +9,7 @@ namespace ScreenCaptureTool.Services;
 internal static class MousePrefixNative
 {
     internal readonly record struct Context(nint Foreground, nint Focus, uint Thread, nint Layout);
+    internal readonly record struct MouseContext(nint RootWindow, uint ProcessId);
     [StructLayout(LayoutKind.Sequential)]
     private struct GuiInfo
     {
@@ -26,10 +27,35 @@ internal static class MousePrefixNative
         return new(foreground, gui.Focus, thread, GetKeyboardLayout(thread));
     }
 
+    internal static bool IsInMenuOrMoveSize()
+    {
+        nint foreground = NativeMethods.GetForegroundWindow();
+        uint thread = NativeMethods.GetWindowThreadProcessId(foreground, out _);
+        GuiInfo gui = new() { Size = (uint)Marshal.SizeOf<GuiInfo>() };
+        return foreground != 0 && thread != 0 && GetGUIThreadInfo(thread, ref gui) && (gui.Flags & 0x1E) != 0;
+    }
+
+    internal static MouseContext ReadMouseContext(int x, int y)
+    {
+        nint hit = NativeMethods.WindowFromPoint(new NativeMethods.POINT_INT { X = x, Y = y });
+        if (hit == 0) return default;
+        uint thread = NativeMethods.GetWindowThreadProcessId(hit, out uint process);
+        if (thread == 0 || process == 0) return default;
+        nint root = NativeMethods.GetAncestor(hit, NativeMethods.GA_ROOT);
+        if (root == 0) root = hit;
+        return new(root, process);
+    }
+
     internal static bool CanReplay(Context context)
     {
         if (context == default) return false;
         NativeMethods.GetWindowThreadProcessId(context.Foreground, out uint process);
+        return CanReplayProcess(process);
+    }
+
+    internal static bool CanReplayProcess(uint process)
+    {
+        if (process == 0) return false;
         uint target = Integrity(process), current = Integrity((uint)Environment.ProcessId);
         return target != 0 && current != 0 && target <= current;
     }
@@ -94,6 +120,13 @@ internal static class MousePrefixNative
             dy = (int)Math.Clamp(((long)y - top) * 65536 / height + 65536 / (height * 2L), 0, 65535), dwFlags = 0xC001 } } };
         }
         finally { if (previousDpi != 0) SetThreadDpiAwarenessContext(previousDpi); }
+    }
+
+    internal static bool TryGetPhysicalCursorPos(out System.Drawing.Point point)
+    {
+        if (GetPhysicalCursorPos(out var raw)) { point = new(raw.X, raw.Y); return true; }
+        point = default;
+        return false;
     }
 
     internal static uint SendRestoringPointer(NativeMethods.INPUT[] inputs)
