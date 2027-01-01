@@ -5,6 +5,17 @@ body:
   - type: markdown
     attributes:
       value: 请先搜索已有建议，附件请脱敏。 / Please search existing suggestions and redact any attachments.
+  - type: dropdown
+    id: platform
+    attributes:
+      label: 适用平台 / Target platform
+      options:
+        - Windows
+        - macOS
+        - 双平台 / Both
+        - 不确定 / Not sure
+    validations:
+      required: false
   - type: textarea
     id: use-case
     attributes:

@@ -6,13 +6,34 @@
 
 [简体中文](README.md) · **English**
 
-yuSnip is a free, open-source screenshot, pinning and screen recording tool for Windows, built from a designer's perspective. It is for people who use screenshots to write tutorials, document bugs or keep a design reference in view. After selecting an area, you can annotate it, extract its text, record it or pin the result for further work. Developers can build the application from source or integrate capture, OCR and pinning into their own workflows.
+yuSnip is a free, open-source screenshot, pinning and screen recording tool for Windows and macOS, built from a designer's perspective. It is for people who use screenshots to write tutorials, document bugs or keep a design reference in view. After selecting an area, you can annotate it, extract its text, record it or pin the result for further work. Developers can build the application from source or integrate capture, OCR and pinning into their own workflows.
 
-[Download yuSnip](https://github.com/yusnip/yuSnip/releases/latest) · [Official website](https://yusnip.top/) · **[User guide (Chinese)](USER_GUIDE.md)** · [Changelog](../更新记录.txt) · [Build from source](#build-from-source) · [Report an issue](https://github.com/yusnip/yuSnip/issues)
+[Download yuSnip](https://yusnip.top/download.html) · [Official website](https://yusnip.top/) · **[User guide (Chinese)](USER_GUIDE.md)** · [Changelog](../更新记录.txt) · [Build from source](#build-from-source) · [Report an issue](https://github.com/yusnip/yuSnip/issues)
 
-Supports Windows 10 version 2004 (build 19041) or later and Windows 11 on x64.
+Supports Windows 10 version 2004 (build 19041) or later and Windows 11 on x64, plus macOS 11 or later (Apple Silicon and Intel, independently maintained by [@Darcy-C](https://github.com/Darcy-C)).
 
-Download the installer `yuSnip-<version>-Setup.exe` or portable package `yuSnip-<version>-Portable.zip` from the Assets section of the GitHub Release (both include the lightweight native launcher `yuSnip.exe`).
+### Windows users
+
+Download the installer `yuSnip-<version>-Setup.exe` or portable package `yuSnip-<version>-Portable.zip` from the [official download page](https://yusnip.top/download.html) or the Assets section of the [latest GitHub Release](https://github.com/yusnip/yuSnip/releases/latest) (both include the lightweight native launcher `yuSnip.exe`).
+
+### macOS users
+
+- **Official website mirror**: [https://yusnip.top/download.html#macos](https://yusnip.top/download.html#macos) (automatically synced from GitHub Releases)
+- **GitHub Releases**: [https://github.com/yusnip/yuSnip/releases](https://github.com/yusnip/yuSnip/releases) (macOS builds are published as Pre-releases so they do not override the Windows `latest` release; look for tags ending in `-macos`, such as `v1.7.8-macos`)
+
+Choose the `.aar` archive matching your Mac (Apple Archive; double-click in Finder to extract `yuSnip.app`):
+
+- **Apple Silicon (M-series)**: `yuSnip-<version>-macos-arm64.aar`
+- **Intel**: `yuSnip-<version>-macos-x64.aar`
+
+**First-run permissions**: After extracting `yuSnip.app`, it is recommended to grant the following permissions under **System Settings → Privacy & Security** before launching (or restart yuSnip once after granting):
+
+1. **Screen Recording / Screen & System Audio Recording** (required for capture)
+2. **Accessibility / Device Control & Data Access** (required for global shortcuts and triggers)
+
+macOS builds are signed with Developer ID and notarized by Apple, so updates signed with the same certificate keep existing permissions. System audio recording uses ScreenCaptureKit and requires macOS 13.0 or later (macOS 12 and earlier fall back to video/microphone with a notice).
+
+**Branch and release cadence**: `main` tracks the Windows edition and `macos` is maintained independently by [@Darcy-C](https://github.com/Darcy-C). The macOS branch follows `main` version numbers selectively, skips Windows-only commits, and may publish macOS-only patch versions (such as `1.7.8.1`). Always grab the newest version.
 
 ## Interface and interaction
 
@@ -122,6 +143,8 @@ Bug reports, feature requests and pull requests are welcome. Redact private info
 
 Thanks to everyone who has contributed code and ideas to yuSnip:
 
+- The macOS edition is independently ported and maintained by [@Darcy-C](https://github.com/Darcy-C).
+
 <a href="https://github.com/yusnip/yuSnip/graphs/contributors">
   <img src="https://contrib.rocks/image?repo=yusnip/yuSnip" alt="yuSnip contributors" />
 </a>
@@ -145,6 +168,7 @@ Free code signing provided by [SignPath.io](https://signpath.io/), certificate b
 - **Signing process**: Public releases of yuSnip are built exclusively from this public GitHub repository on GitHub-hosted Actions runners and submitted to SignPath for signing.
 - **Team roles**:
   - **Author / Reviewer / Approver**: Repository maintainer (北京林或西 / `@linhuoxi`). All public releases require explicit maintainer review and approval before signing.
+- **macOS branch signing**: Releases published from the `macos` branch are signed with Apple Developer ID and notarized by macOS maintainer [@Darcy-C](https://github.com/Darcy-C).
 - **Privacy policy**: yuSnip is a local-first desktop screenshot, OCR, and screen recording application. It does not collect telemetry or upload screenshots by default; network requests occur only when the user explicitly invokes online translation, configured AI models, cloud sync, on-demand runtime component downloads, or update checks.
 
 ## License

@@ -6,13 +6,34 @@
 
 **简体中文** · [English](README.en.md)
 
-yuSnip 是一款从设计师视角打磨的免费开源 Windows 截图、贴图与录屏工具。它适合经常用截图写教程、记录问题或对照设计稿的人。框选之后，你可以直接标注、取字、录屏，也可以把结果钉在屏幕上接着用。开发者可以从源码构建，或把截图、OCR 和贴图接进自己的自动化流程。
+yuSnip 是一款从设计师视角打磨的免费开源 Windows / macOS 截图、贴图与录屏工具。它适合经常用截图写教程、记录问题或对照设计稿的人。框选之后，你可以直接标注、取字、录屏，也可以把结果钉在屏幕上接着用。开发者可以从源码构建，或把截图、OCR 和贴图接进自己的自动化流程。
 
-[下载 yuSnip](https://github.com/yusnip/yuSnip/releases/latest) · [官方网站](https://yusnip.top/) · **[用户文档](USER_GUIDE.md)** · [更新记录](../更新记录.txt) · [源码构建](#从源码构建) · [问题反馈](https://github.com/yusnip/yuSnip/issues)
+[下载 yuSnip](https://yusnip.top/download.html) · [官方网站](https://yusnip.top/) · **[用户文档](USER_GUIDE.md)** · [更新记录](../更新记录.txt) · [源码构建](#从源码构建) · [问题反馈](https://github.com/yusnip/yuSnip/issues)
 
-支持 Windows 10 版本 2004（内部版本 19041）及以上和 Windows 11 x64。
+支持 Windows 10 版本 2004（内部版本 19041）及以上和 Windows 11 x64，以及 macOS 11 及以上（Apple Silicon 与 Intel，macOS 版由 [@Darcy-C](https://github.com/Darcy-C) 独立维护）。
 
-在 GitHub Release 的「Assets」中下载安装版 `yuSnip-<version>-Setup.exe` 或便携版 `yuSnip-<version>-Portable.zip`（均内置轻量原生启动壳 `yuSnip.exe`）。
+### Windows 用户
+
+从 [官网下载页](https://yusnip.top/download.html) 或 [GitHub Releases（最新正式版）](https://github.com/yusnip/yuSnip/releases/latest) 的「Assets」中下载安装版 `yuSnip-<version>-Setup.exe` 或便携版 `yuSnip-<version>-Portable.zip`（均内置轻量原生启动壳 `yuSnip.exe`）。
+
+### macOS 用户
+
+- **官网国内高速下载**：[https://yusnip.top/download.html#macos](https://yusnip.top/download.html#macos)（由服务器自动巡航同步自 GitHub Releases）
+- **GitHub Releases**：[https://github.com/yusnip/yuSnip/releases](https://github.com/yusnip/yuSnip/releases)（macOS 版以 Pre-release 形式发布，不占用 Windows 最新正式版入口，在版本列表中查找带 `-macos` 标签的条目，例如 `v1.7.8-macos`）
+
+选择与你机型对应的 `.aar` 压缩包（Apple Archive，访达直接双击即可解压得到 `yuSnip.app`）：
+
+- **Apple Silicon（M 系列芯片）**：`yuSnip-<version>-macos-arm64.aar`
+- **Intel 芯片**：`yuSnip-<version>-macos-x64.aar`
+
+**首次运行权限设置**：解压得到 `yuSnip.app` 后，建议先在「系统设置 → 隐私与安全性」授予以下权限再启动应用（若启动后授权，按提示重启一次 yuSnip 即可生效）：
+
+1. **屏幕录制 / 录屏与系统录音**（用于截图等核心功能）
+2. **辅助功能 / 设备控制和数据访问 / 系统与 App 保护覆盖**（用于全局快捷键等触发能力）
+
+macOS 版已使用 Developer ID 签名并经 Apple 公证，后续同证书版本更新无需重复授权。录屏系统内录声音使用 ScreenCaptureKit，需要 macOS 13.0 及以上；macOS 12 及以下会自动降级为仅录画面 / 麦克风并提示。
+
+**分支与版本说明**：`main` 分支维护 Windows 版，`macos` 分支由 [@Darcy-C](https://github.com/Darcy-C) 独立维护。macOS 版功能与 UI 跟随主线按需同步，遇到仅影响 Windows 的提交会跳过，也可能包含 macOS 单平台修补版本（如 `1.7.8.1`），下载最新版本即可。
 
 ## 界面与交互
 
@@ -122,6 +143,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
 
 感谢所有为 yuSnip 贡献代码与想法的开发者：
 
+- macOS 版本由 [@Darcy-C](https://github.com/Darcy-C) 独立移植与维护。
+
 <a href="https://github.com/yusnip/yuSnip/graphs/contributors">
   <img src="https://contrib.rocks/image?repo=yusnip/yuSnip" alt="yuSnip 贡献者列表" />
 </a>
@@ -145,6 +168,7 @@ Free code signing provided by [SignPath.io](https://signpath.io/), certificate b
 - **代码签名与构建来源**：yuSnip 公开正式版通过 GitHub Actions（GitHub 官方托管运行器）从本公开仓库自动构建并提交签名，不接受未公开源码的本地构建包签名。
 - **团队角色（Roles）**：
   - **Author / Reviewer / Approver**：仓库维护者（北京林或西 / `@linhuoxi`）。所有正式发布均须经维护者复核提交并在 SignPath 平台批准后签发。
+- **macOS 分支签名**：`macos` 分支发布的 macOS 安装包由 macOS 版维护者 [@Darcy-C](https://github.com/Darcy-C) 使用其 Apple Developer ID 签名并完成 Apple 公证。
 - **隐私声明（Privacy Policy）**：yuSnip 为本地优先的桌面截图、OCR 与录屏工具，默认不收集或上传任何遥测数据与截图内容；仅在用户主动触发在线翻译、自定义 AI 模型、云同步、按需下载运行组件或检查更新时发起对应网络请求。
 
 ## 开源许可

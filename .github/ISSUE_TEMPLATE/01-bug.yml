@@ -26,11 +26,21 @@ body:
         - 其他或不确定 / Other or unsure
     validations:
       required: true
-  - type: input
-    id: windows
+  - type: dropdown
+    id: platform
     attributes:
-      label: Windows 版本 / Windows version
-      description: 可用 winver 查看版本和内部版本号。 / Run winver to find the version and OS build.
+      label: 操作系统 / Operating system
+      options:
+        - Windows x64
+        - macOS (Apple Silicon / M 系列)
+        - macOS (Intel / x64)
+    validations:
+      required: true
+  - type: input
+    id: os_version
+    attributes:
+      label: 系统版本 / OS version
+      description: Windows 可用 winver 查看版本和内部版本号；macOS 可在「关于本机」查看系统版本。 / Run winver on Windows, or check About This Mac on macOS.
     validations:
       required: true
   - type: textarea
