@@ -151,6 +151,18 @@ internal static class MousePrefixNative
         return false;
     }
 
+    internal static void ReadKeyboardRepeatTiming(out int delayMs, out int intervalMs)
+    {
+        const uint SPI_GETKEYBOARDSPEED = 0x000A;
+        const uint SPI_GETKEYBOARDDELAY = 0x0016;
+        delayMs = SystemParametersInfo(SPI_GETKEYBOARDDELAY, 0, out int delay, 0)
+            ? (Math.Clamp(delay, 0, 3) + 1) * 250
+            : 1000;
+        intervalMs = SystemParametersInfo(SPI_GETKEYBOARDSPEED, 0, out int speed, 0)
+            ? (int)Math.Round(400.0 - Math.Clamp(speed, 0, 31) * (367.0 / 31.0))
+            : 100;
+    }
+
     internal static uint SendRestoringPointer(NativeMethods.INPUT[] inputs)
     {
         bool mouse = Array.Exists(inputs, input => input.type == 0);
@@ -170,6 +182,9 @@ internal static class MousePrefixNative
     [DllImport("user32.dll")] private static extern int GetSystemMetrics(int index);
     [DllImport("user32.dll")] private static extern nint SetThreadDpiAwarenessContext(nint context);
     [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool GetPhysicalCursorPos(out NativeMethods.POINT point);
+    [DllImport("user32.dll", EntryPoint = "SystemParametersInfoW", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SystemParametersInfo(uint action, uint param, out int value, uint winIni);
     [DllImport("advapi32.dll")] private static extern nint GetSidSubAuthorityCount(nint sid);
     [DllImport("advapi32.dll")] private static extern nint GetSidSubAuthority(nint sid, uint index);
     [DllImport("advapi32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool GetTokenInformation(nint token, int kind, nint buffer, int length, out int size);

@@ -108,6 +108,21 @@ internal sealed class GlobalMouseActionService : IDisposable
     private readonly Dictionary<uint, ActionMouseKey> _physicalKeyDetails = [];
     private readonly HashSet<uint> _deferredPhysicalPrefixes = [];
     private readonly HashSet<uint> _typingRejectedKeys = [];
+    private readonly HashSet<uint> _physicallyReleasedKeys = [];
+    private uint _drainingHookUpVk;
+    private long _kbPrefixLastDownTick;
+    private bool _kbPrefixSawRepeat;
+    private int _kbPrefixMaxRepeatGapMs;
+    private bool _kbPrefixRepeatSuppressed;
+    private int _kbRepeatDelayMs = 500;
+    private int _kbRepeatIntervalMs = 33;
+    private readonly Dictionary<uint, long> _deferredPrefixLastDownTick = [];
+    private readonly HashSet<uint> _deferredPrefixSawRepeat = [];
+    private readonly HashSet<uint> _deferredPrefixPassedToOs = [];
+    private readonly HashSet<uint> _deferredPrefixRepeatSuppressed = [];
+    private long _lastOwnCaptureEndedTick;
+    internal Func<long>? TestTickSource { get; set; }
+    internal Func<uint, bool>? TestAsyncKeyDown { get; set; }
     private MousePrefixNative.Context _prefixContext;
     private Point _mousePrefixStart;
     private MousePrefixNative.MouseContext _mousePrefixContext;
@@ -247,6 +262,7 @@ internal sealed class GlobalMouseActionService : IDisposable
                     _mouseRestoredReleases.Clear();
                 }
                 _prefix.Tick();
+                TryReleaseStaleKeyboardPrefix(checkFromMouseClick: false);
                 // 钩子存活看门狗：鼠标物理位置持续移动但长时间零低级回调 → 疑似被系统静默卸载，自动重建一次。
                 if (_testInputTag == 0 && _mouseHook != IntPtr.Zero && !_recordingPaused)
                 {
@@ -298,12 +314,24 @@ internal sealed class GlobalMouseActionService : IDisposable
     {
         _ownCaptureActive = true;
         if (_disposed || _testKeyboardChain != null || _testMouseChain != null) return;
-        MousePrefixNative.PostMessage(_pump.Handle, RefreshHooksMessage, 0, 0);
+        try
+        {
+            _pump.InvokeOnPumpThread(() =>
+            {
+                RefreshSharedInput();
+                return true;
+            }, timeoutMs: 150);
+        }
+        catch
+        {
+            MousePrefixNative.PostMessage(_pump.Handle, RefreshHooksMessage, 0, 0);
+        }
     }
 
     /// <summary>截图等本进程前台窗口关闭后立即唤醒消息泵刷新 Raw Input 监听，避免等待 100ms 定时器。</summary>
     public void NotifyOwnWindowClosed()
     {
+        Volatile.Write(ref _lastOwnCaptureEndedTick, NowTick());
         _ownCaptureActive = false;
         if (_disposed || _testKeyboardChain != null || _testMouseChain != null) return;
         MousePrefixNative.PostMessage(_pump.Handle, RefreshHooksMessage, 0, 0);
@@ -398,6 +426,8 @@ internal sealed class GlobalMouseActionService : IDisposable
             _mousePeerClaimedPrefix = false;
             _mouseYieldedToPeer = false;
             _mousePrefixFromPeerRestore = false;
+            if (!_prefix.NeedsHook) ResetKeyboardPrefixTracking();
+            ClearAllDeferredPrefixTracking();
             SyncHooks();
             return true;
         });
@@ -483,8 +513,10 @@ internal sealed class GlobalMouseActionService : IDisposable
         if (_testKeyboardChain != null || _testMouseChain != null) return true;
         _physicalKeys.Clear();
         _physicalKeyDetails.Clear();
-        _deferredPhysicalPrefixes.Clear();
+        ClearAllDeferredPrefixTracking();
+        ResetKeyboardPrefixTracking();
         _typingRejectedKeys.Clear();
+        _physicallyReleasedKeys.Clear();
         _passedPeerRestoredDowns.Clear();
         _peerRestoredKeys.Clear();
         for (uint vk = 8; vk < 255; vk++)
@@ -630,6 +662,9 @@ internal sealed class GlobalMouseActionService : IDisposable
         _menuMask = 0;
         _escapeOwned = false;
         _passedPeerRestoredDowns.Clear();
+        _physicallyReleasedKeys.Clear();
+        ClearAllDeferredPrefixTracking();
+        ResetKeyboardPrefixTracking();
         if (_prefixTimer) { MousePrefixNative.KillTimer(_pump.Handle, 82); _prefixTimer = false; }
     }
 
@@ -770,6 +805,7 @@ internal sealed class GlobalMouseActionService : IDisposable
                 foreach (var action in _bindings)
                 {
                     if (action.MousePrefixKey.IsMouseButton && _mouseYieldedToPeer) continue;
+                    if (action.MousePrefixKey.IsKeyboardKey && _yieldedToPeer) continue;
                     uint effective = modifiers & ~action.MousePrefixKey.ModifierMask;
                     if (action.MouseButton != button || ActionMouseBinding.EffectiveModifiers(action) != effective || !CanStart(action)) continue;
                     bool fromSharedRaw = false;
@@ -826,6 +862,15 @@ internal sealed class GlobalMouseActionService : IDisposable
             }
             if (button != ActionMouseButton.None && MousePrefixNative.Mouse(message, data) is var buttonInput && buttonInput.U.mi.dwFlags != 0)
             {
+                if (down && _peerClaimedPrefix && !_prefixFromPeerRestore && _prefix.Key.IsKeyboardKey && _prefix.HasPending)
+                {
+                    nint peerResult = NextMouseHook(code, wParam, lParam);
+                    _prefix.Consume();
+                    ClearSharedKeyConsumption(_prefix.Key.VirtualKey);
+                    _yieldedToPeer = true;
+                    SyncHooks();
+                    return peerResult;
+                }
                 var prefixKey = ActionMouseKey.FromMouseButton(button);
                 if (_mousePeerClaimedPrefix && _prefix.Key.IsMouseButton)
                 {
@@ -871,6 +916,16 @@ internal sealed class GlobalMouseActionService : IDisposable
                 SyncHooks();
                 return peerResult;
             }
+            else if (message is 0x20A or 0x20E && _prefix.HasPending && _prefix.Key.IsKeyboardKey
+                && _peerClaimedPrefix && !_prefixFromPeerRestore)
+            {
+                nint peerResult = NextMouseHook(code, wParam, lParam);
+                _prefix.Consume();
+                ClearSharedKeyConsumption(_prefix.Key.VirtualKey);
+                _yieldedToPeer = true;
+                SyncHooks();
+                return peerResult;
+            }
             else if (message is not 0x200 && MousePrefixNative.Mouse(message, data) is var delayed && delayed.U.mi.dwFlags != 0
                 && _prefix.Mouse(delayed))
             { SyncHooks(); return new IntPtr(1); }
@@ -911,6 +966,8 @@ internal sealed class GlobalMouseActionService : IDisposable
 
     private unsafe IntPtr ProcessKeyboardCallback(int code, IntPtr wParam, IntPtr lParam)
     {
+        bool addedDeferredPrefix = false;
+        uint deferredPrefixVk = 0;
         try
         {
         if (code >= 0)
@@ -927,17 +984,23 @@ internal sealed class GlobalMouseActionService : IDisposable
             bool restored = (_keyboardBindings.Length != 0 || HasKeyboardMousePrefixBindings || HasSharedTail || _peerRestoredKeys.Count != 0
                 || _restoredKeyboardOwnedKeys.Count != 0 || _passedPeerRestoredDowns.Count != 0) && (nuint)data.dwExtraInfo == QuickerRestoreTag;
             // 当前真实松开在补读 Raw Input 前标记，避免把同一事件误判成钩子漏收。
-            if (!restored && ((data.flags & 0x10) == 0 || _testInputTag != 0 && (nuint)data.dwExtraInfo == _testInputTag)
-                && ((int)wParam) is 0x101 or 0x105)
+            bool physicalUpPreDrain = !restored
+                && ((data.flags & 0x10) == 0 || _testInputTag != 0 && (nuint)data.dwExtraInfo == _testInputTag)
+                && ((int)wParam) is 0x101 or 0x105;
+            if (physicalUpPreDrain)
             {
                 _physicalKeys.Remove(data.vkCode);
                 _physicalKeyDetails.Remove(data.vkCode);
-                _deferredPhysicalPrefixes.Remove(data.vkCode);
+                ClearDeferredPrefixTracking(data.vkCode);
                 _typingRejectedKeys.Remove(data.vkCode);
+                _physicallyReleasedKeys.Add(data.vkCode);
             }
             if (!restored && ((data.flags & 0x10) == 0 || _testInputTag != 0 && (nuint)data.dwExtraInfo == _testInputTag)
                 && ((int)wParam) is 0x100 or 0x104) _sharedKeyboard.SeenByHook.Add(data.vkCode);
-            _sharedKeyboard.Drain(data.time);
+            uint previousDrainingUpVk = _drainingHookUpVk;
+            if (physicalUpPreDrain) _drainingHookUpVk = data.vkCode;
+            try { _sharedKeyboard.Drain(data.time); }
+            finally { _drainingHookUpVk = previousDrainingUpVk; }
             bool passedPeerRestoreUp = restored && ((int)wParam) is 0x101 or 0x105
                 && _passedPeerRestoredDowns.Remove(data.vkCode);
             if (restored && !passedPeerRestoreUp && SuppressPeerRestore(data.vkCode, ((int)wParam) is 0x101 or 0x105)) return new IntPtr(1);
@@ -959,7 +1022,13 @@ internal sealed class GlobalMouseActionService : IDisposable
                 var key = MousePrefixNative.Key(data);
                 var sourceKeys = restored ? _peerRestoredKeys : _physicalKeys;
                 bool fresh = down && sourceKeys.Add(data.vkCode);
-                if (down && !restored) _physicalKeyDetails[data.vkCode] = key;
+                if (down && !restored)
+                {
+                    _physicallyReleasedKeys.Remove(data.vkCode);
+                    _physicalKeyDetails[data.vkCode] = key;
+                    if (fresh) NoteOtherPhysicalKeyDown(data.vkCode);
+                    else RecordKeyboardPrefixDown(data.vkCode, isRepeat: true);
+                }
                 if (fresh && !restored)
                 { _rawReleasedOwnedKeys.Remove(data.vkCode); _rawReleasedSharedKeys.Remove(data.vkCode); }
                 if (up)
@@ -967,8 +1036,9 @@ internal sealed class GlobalMouseActionService : IDisposable
                     sourceKeys.Remove(data.vkCode);
                     if (!restored)
                     {
+                        _physicallyReleasedKeys.Add(data.vkCode);
                         _physicalKeyDetails.Remove(data.vkCode);
-                        _deferredPhysicalPrefixes.Remove(data.vkCode);
+                        ClearDeferredPrefixTracking(data.vkCode);
                         _typingRejectedKeys.Remove(data.vkCode);
                     }
                 }
@@ -978,10 +1048,34 @@ internal sealed class GlobalMouseActionService : IDisposable
                 if (down && !restored) _sharedKeyboard.SeenByHook.Add(data.vkCode);
                 bool sharedRelease = up && (_sharedReleases.Remove(data.vkCode)
                     || !restored && _rawReleasedSharedKeys.Remove(data.vkCode));
+                bool peerOwnedPendingKeyboardRelease = up && !restored && _prefix.HasPending
+                    && _peerClaimedPrefix && !_prefixFromPeerRestore
+                    && _prefix.Key.IsKeyboardKey && _prefix.IsKeyHeld(key.VirtualKey);
+                if (peerOwnedPendingKeyboardRelease)
+                {
+                    // 必须在将松开交给下游（NextKeyboardHook）之前先结束本方待补发周期并清理共享消费态，
+                    // 否则下游（如 Quicker）在钩子回调内同步 SendInput(0x2234) 恢复原键重入本回调时，
+                    // SuppressPeerRestore 会因本方仍在持有/已消费该键而把单按恢复整对吞掉。
+                    ClearSharedKeyConsumption(key.VirtualKey);
+                    _prefix.Consume();
+                    _prefix.Keyboard(key, true, MousePrefixNative.Keyboard(data, true));
+                    if (!_prefix.NeedsHook)
+                    {
+                        ResetKeyboardPrefixTracking();
+                        _peerClaimedPrefix = false;
+                        _prefixFromPeerRestore = false;
+                    }
+                    _menuMask &= ~(ActionKeyboardBinding.ModifierOf(key.VirtualKey) & 9);
+                }
                 if ((sharedRelease || up && !restored) && IsSharedConsumedKey(data.vkCode))
                     _sharedConsumedAt = Stopwatch.GetTimestamp();
                 nint sharedReleaseResult = sharedRelease ? NextKeyboardHook(code, wParam, lParam) : 0;
                 if (sharedRelease && _sharedReleases.Count == 0) _yieldedToPeer = false;
+                if (peerOwnedPendingKeyboardRelease)
+                {
+                    SyncHooks();
+                    return new IntPtr(1);
+                }
                 if (!restored && up && _rawReleasedOwnedKeys.Remove(data.vkCode)) return new IntPtr(1);
                 // 已认领的主键独立配对，先松引导键也不能把主键松开漏给前台。
                 if (!restored && up && _restoredKeyboardOwnedKeys.Remove(data.vkCode))
@@ -1000,27 +1094,16 @@ internal sealed class GlobalMouseActionService : IDisposable
                 if (fresh && down && TryYieldPrefix(code, wParam, lParam, out nint yielded)) return yielded;
                 bool wasPending = _prefix.HasPending;
                 uint pendingPrefixVk = _prefix.Key.VirtualKey;
-                if (up && !restored && wasPending && _peerClaimedPrefix && !_prefixFromPeerRestore
-                    && _prefix.Key.IsKeyboardKey && _prefix.IsKeyHeld(key.VirtualKey))
-                {
-                    // 下游（如 Quicker）已认领该键盘引导键并刚收到配对松开：
-                    // 直接消费清空本方待补发队列，不执行 SendInput 补发原键，也不记入共享消费，
-                    // 交由下游自行决定执行单按映射（拦截原键）或发出 0x2234 恢复原键。
-                    _prefix.Consume();
-                    _prefix.Keyboard(key, true, MousePrefixNative.Keyboard(data, true));
-                    if (!_prefix.NeedsHook)
-                    {
-                        _peerClaimedPrefix = false;
-                        _prefixFromPeerRestore = false;
-                    }
-                    _menuMask &= ~(ActionKeyboardBinding.ModifierOf(key.VirtualKey) & 9);
-                    SyncHooks();
-                    return new IntPtr(1);
-                }
                 if (_prefix.Keyboard(key, up, MousePrefixNative.Keyboard(data, up)))
                 {
                     if (wasPending && _prefix.IsDraining && _peerClaimedPrefix && !_prefixFromPeerRestore && pendingPrefixVk != 0)
                         RememberSharedKeyConsumption(pendingPrefixVk);
+                    if (!_prefix.NeedsHook)
+                    {
+                        ResetKeyboardPrefixTracking();
+                        _peerClaimedPrefix = false;
+                        _prefixFromPeerRestore = false;
+                    }
                     if (up) _menuMask &= ~(ActionKeyboardBinding.ModifierOf(key.VirtualKey) & 9);
                     SyncHooks(); return new IntPtr(1);
                 }
@@ -1062,14 +1145,23 @@ internal sealed class GlobalMouseActionService : IDisposable
                             _prefixContext = context;
                             _peerClaimedPrefix = false;
                             _prefixFromPeerRestore = false;
-                            _sharedConsumedKeys.Remove(key.VirtualKey);
+                            ClearSharedKeyConsumption(key.VirtualKey);
                             if (_prefix.Begin(key, MousePrefixNative.Keyboard(data, false)))
                             {
+                                BeginKeyboardPrefixTracking(key.VirtualKey);
                                 return ObservePrefixChain(code, wParam, lParam, key.VirtualKey);
                             }
                         }
                         if (canDeferPrefix)
+                        {
                             _deferredPhysicalPrefixes.Add(data.vkCode);
+                            _deferredPrefixLastDownTick[data.vkCode] = NowTick();
+                            _deferredPrefixSawRepeat.Remove(data.vkCode);
+                            _deferredPrefixRepeatSuppressed.Remove(data.vkCode);
+                            _deferredPrefixPassedToOs.Remove(data.vkCode);
+                            addedDeferredPrefix = true;
+                            deferredPrefixVk = data.vkCode;
+                        }
                     }
                 }
                 if (data.vkCode == 0x1B && (down && _gesture != null || up && _escapeOwned))
@@ -1096,7 +1188,10 @@ internal sealed class GlobalMouseActionService : IDisposable
             if ((nuint)tail.dwExtraInfo == QuickerRestoreTag)
                 _passedPeerRestoredDowns.Add(tail.vkCode);
         }
-        return NextKeyboardHook(code, wParam, lParam);
+        nint nextResult = NextKeyboardHook(code, wParam, lParam);
+        if (addedDeferredPrefix && nextResult == IntPtr.Zero)
+            _deferredPrefixPassedToOs.Add(deferredPrefixVk);
+        return nextResult;
     }
 
     private MousePrefixNative.Context ReadInputContext() => _testReadContext?.Invoke() ?? MousePrefixNative.ReadContext();
@@ -1152,7 +1247,9 @@ internal sealed class GlobalMouseActionService : IDisposable
         _peerClaimedPrefix = false;
         _prefixFromPeerRestore = (nuint)data.dwExtraInfo == QuickerRestoreTag;
         _sharedConsumedModifiers = 0;
-        return _prefix.Begin(key, MousePrefixNative.Keyboard(data, false));
+        if (!_prefix.Begin(key, MousePrefixNative.Keyboard(data, false))) return false;
+        BeginKeyboardPrefixTracking(key.VirtualKey);
+        return true;
     }
 
     private bool TryKeyboardCombination(ActionMouseKey key, NativeMethods.KBDLLHOOKSTRUCT data)
@@ -1199,13 +1296,14 @@ internal sealed class GlobalMouseActionService : IDisposable
         result = 0;
         bool isExtended = (_prefix.HeldModifiers & ActionKeyboardBinding.ExtendedMask) != 0;
         if (!_prefix.HasPending || _prefix.IsDraining || _sharedReleases.Count == 0
-            || (!isExtended && !_peerClaimedPrefix)
-            || ReadInputContext() != _prefixContext) return false;
+            || (!isExtended && !_peerClaimedPrefix)) return false;
+        bool peerOwnedKeyboard = _peerClaimedPrefix && !_prefixFromPeerRestore && _prefix.Key.IsKeyboardKey;
+        if (!peerOwnedKeyboard && ReadInputContext() != _prefixContext) return false;
         result = NextKeyboardHook(code, message, current);
-        if (result == 0) return false;
+        if (!peerOwnedKeyboard && result == 0) return false;
         uint prefixVk = _prefix.Key.VirtualKey;
         _prefix.Consume();
-        _sharedConsumedKeys.Remove(prefixVk);
+        ClearSharedKeyConsumption(prefixVk);
         _yieldedToPeer = true;
         return true;
     }
@@ -1247,6 +1345,7 @@ internal sealed class GlobalMouseActionService : IDisposable
 
     private bool TryClaimMousePrefix(ActionMouseKey prefix, out bool fromSharedRaw, out uint matchedVk)
     {
+        TryReleaseStaleKeyboardPrefix(checkFromMouseClick: true);
         if (_prefix.CanClaim(prefix))
         {
             fromSharedRaw = false;
@@ -1278,7 +1377,8 @@ internal sealed class GlobalMouseActionService : IDisposable
         }
         if (_testInputTag == 0 && !_prefix.NeedsHook && !_prefix.Disabled && prefix.IsKeyboardKey
             && !_typingRejectedKeys.Contains(prefix.VirtualKey)
-            && (NativeMethods.GetAsyncKeyState((int)prefix.VirtualKey) & 0x8000) != 0
+            && !_physicallyReleasedKeys.Contains(prefix.VirtualKey)
+            && IsAsyncKeyDown(prefix.VirtualKey)
             && (!_physicalKeyDetails.TryGetValue(prefix.VirtualKey, out var heldDetail) || prefix.Matches(heldDetail)))
         {
             bool otherNormalHeld = _sharedKeyboard.HasOtherNormalHeldKey(prefix.VirtualKey)
@@ -1295,17 +1395,200 @@ internal sealed class GlobalMouseActionService : IDisposable
         return false;
     }
 
+    private long NowTick() => TestTickSource?.Invoke() ?? Environment.TickCount64;
+
+    private bool IsAsyncKeyDown(uint vk)
+        => TestAsyncKeyDown != null
+            ? TestAsyncKeyDown(vk)
+            : (_testInputTag == 0 && (NativeMethods.GetAsyncKeyState((int)vk) & 0x8000) != 0);
+
+    private void BeginKeyboardPrefixTracking(uint vk)
+    {
+        if (_testInputTag == 0)
+            MousePrefixNative.ReadKeyboardRepeatTiming(out _kbRepeatDelayMs, out _kbRepeatIntervalMs);
+        _kbPrefixLastDownTick = NowTick();
+        _kbPrefixSawRepeat = false;
+        _kbPrefixMaxRepeatGapMs = 0;
+        _kbPrefixRepeatSuppressed = false;
+    }
+
+    private void ResetKeyboardPrefixTracking()
+    {
+        _kbPrefixLastDownTick = 0;
+        _kbPrefixSawRepeat = false;
+        _kbPrefixMaxRepeatGapMs = 0;
+        _kbPrefixRepeatSuppressed = false;
+    }
+
+    private void ClearDeferredPrefixTracking(uint vk)
+    {
+        _deferredPhysicalPrefixes.Remove(vk);
+        _deferredPrefixLastDownTick.Remove(vk);
+        _deferredPrefixSawRepeat.Remove(vk);
+        _deferredPrefixPassedToOs.Remove(vk);
+        _deferredPrefixRepeatSuppressed.Remove(vk);
+    }
+
+    private void ClearAllDeferredPrefixTracking()
+    {
+        _deferredPhysicalPrefixes.Clear();
+        _deferredPrefixLastDownTick.Clear();
+        _deferredPrefixSawRepeat.Clear();
+        _deferredPrefixPassedToOs.Clear();
+        _deferredPrefixRepeatSuppressed.Clear();
+    }
+
+    private void RecordKeyboardPrefixDown(uint vk, bool isRepeat)
+    {
+        long now = NowTick();
+        if (_prefix.IsHeld && _prefix.Key.IsKeyboardKey && _prefix.Key.VirtualKey == vk)
+        {
+            if (_kbPrefixSawRepeat && _kbPrefixLastDownTick != 0 && now >= _kbPrefixLastDownTick)
+            {
+                int gap = (int)Math.Min(now - _kbPrefixLastDownTick, 5000);
+                if (gap > _kbPrefixMaxRepeatGapMs) _kbPrefixMaxRepeatGapMs = gap;
+            }
+            if (isRepeat)
+            {
+                _kbPrefixSawRepeat = true;
+                _kbPrefixRepeatSuppressed = false;
+            }
+            _kbPrefixLastDownTick = now;
+        }
+        if (_deferredPhysicalPrefixes.Contains(vk))
+        {
+            if (isRepeat)
+            {
+                _deferredPrefixSawRepeat.Add(vk);
+                _deferredPrefixRepeatSuppressed.Remove(vk);
+            }
+            _deferredPrefixLastDownTick[vk] = now;
+        }
+    }
+
+    private void NoteOtherPhysicalKeyDown(uint vk)
+    {
+        if (_prefix.IsHeld && _prefix.Key.IsKeyboardKey && _prefix.Key.VirtualKey != vk)
+            _kbPrefixRepeatSuppressed = true;
+        if (_deferredPhysicalPrefixes.Count != 0)
+        {
+            foreach (uint other in _deferredPhysicalPrefixes)
+                if (other != vk) _deferredPrefixRepeatSuppressed.Add(other);
+        }
+    }
+
+    private int KeyboardPrefixStaleThresholdMs(bool sawRepeat, int maxObservedGapMs)
+    {
+        if (sawRepeat)
+        {
+            int baseMs = maxObservedGapMs > 0
+                ? maxObservedGapMs * 3 + 100
+                : _kbRepeatIntervalMs * 4;
+            return Math.Clamp(baseMs, 350, 1500);
+        }
+        return Math.Clamp(_kbRepeatDelayMs + _kbRepeatIntervalMs * 3 + 450, 900, 2600);
+    }
+
+    private bool TryReleaseStaleKeyboardPrefix(bool checkFromMouseClick)
+    {
+        if (_testInputTag != 0 && TestTickSource == null && TestAsyncKeyDown == null)
+            return false;
+        if (_ownedAction != null || _ownCaptureActive)
+            return false;
+        long now = NowTick();
+        if (!checkFromMouseClick)
+        {
+            long endedTick = Volatile.Read(ref _lastOwnCaptureEndedTick);
+            if (endedTick != 0 && now - endedTick < 250)
+                return false;
+        }
+
+        bool releasedAny = false;
+        bool allowStaleRelease = _prefix.IsConsumed || !_peerClaimedPrefix || _prefixFromPeerRestore;
+        if (allowStaleRelease && _prefix.Key.IsKeyboardKey && _prefix.IsHeld && !_prefix.IsDraining
+            && !_kbPrefixRepeatSuppressed && _kbPrefixLastDownTick != 0)
+        {
+            uint vk = _prefix.Key.VirtualKey;
+            if ((!IsAsyncKeyDown(vk) || _physicallyReleasedKeys.Contains(vk))
+                && now - _kbPrefixLastDownTick >= KeyboardPrefixStaleThresholdMs(_kbPrefixSawRepeat, _kbPrefixMaxRepeatGapMs)
+                && _prefix.ReleaseLostKeyboardPrefix(vk))
+            {
+                _physicalKeys.Remove(vk);
+                _physicalKeyDetails.Remove(vk);
+                ClearDeferredPrefixTracking(vk);
+                _typingRejectedKeys.Remove(vk);
+                _sharedReleases.Remove(vk);
+                _rawReleasedSharedKeys.Remove(vk);
+                _rawReleasedOwnedKeys.Remove(vk);
+                _sharedKeyboard.Held.Remove(vk);
+                _sharedKeyboard.HeldKeys.Remove(vk);
+                _menuMask &= ~(ActionKeyboardBinding.ModifierOf(vk) & 9);
+                if (!_prefix.NeedsHook)
+                {
+                    ResetKeyboardPrefixTracking();
+                    _peerClaimedPrefix = false;
+                    _prefixFromPeerRestore = false;
+                    if (_sharedReleases.Count == 0) _yieldedToPeer = false;
+                }
+                releasedAny = true;
+            }
+        }
+
+        if (_deferredPhysicalPrefixes.Count != 0)
+        {
+            List<uint>? staleDeferred = null;
+            foreach (uint vk in _deferredPhysicalPrefixes)
+            {
+                if (IsAsyncKeyDown(vk)) continue;
+                bool passedAndUp = _deferredPrefixPassedToOs.Contains(vk);
+                bool heartbeatStale = !_deferredPrefixRepeatSuppressed.Contains(vk)
+                    && _deferredPrefixLastDownTick.TryGetValue(vk, out long lastDown)
+                    && now - lastDown >= KeyboardPrefixStaleThresholdMs(_deferredPrefixSawRepeat.Contains(vk), 0);
+                if (passedAndUp || heartbeatStale)
+                {
+                    staleDeferred ??= [];
+                    staleDeferred.Add(vk);
+                }
+            }
+            if (staleDeferred != null)
+            {
+                foreach (uint vk in staleDeferred)
+                {
+                    ClearDeferredPrefixTracking(vk);
+                    _physicalKeys.Remove(vk);
+                    _physicalKeyDetails.Remove(vk);
+                    _typingRejectedKeys.Remove(vk);
+                    _sharedKeyboard.Held.Remove(vk);
+                    _sharedKeyboard.HeldKeys.Remove(vk);
+                    AppLogger.Warn("延迟键盘引导键松开事件缺失：已自动结束当前引导周期");
+                }
+                releasedAny = true;
+            }
+        }
+
+        return releasedAny;
+    }
+
     private void ObserveSharedKey(ActionMouseKey mouseKey, bool up)
     {
         uint key = mouseKey.VirtualKey;
         if (!up)
         {
+            _physicallyReleasedKeys.Remove(key);
+            bool isRepeat = _sharedKeyboard.Held.Contains(key) || _physicalKeys.Contains(key);
+            if (_prefix.IsHeld && _prefix.Key.IsKeyboardKey)
+            {
+                if (_prefix.Key.VirtualKey == key) RecordKeyboardPrefixDown(key, isRepeat);
+                else NoteOtherPhysicalKeyDown(key);
+            }
+            if (_deferredPhysicalPrefixes.Contains(key))
+                RecordKeyboardPrefixDown(key, isRepeat);
             if ((ActionKeyboardBinding.ModifierOf(key) & ActionKeyboardBinding.ExtendedMask) != 0
                 && (_sharedKeyboard.Modifiers & ActionKeyboardBinding.ExtendedMask) == 0
                 && !_physicalKeys.Contains(key))
                 _sharedConsumedModifiers = 0;
-            if (_sharedConsumedKeys.Contains(key) && !_physicalKeys.Contains(key))
-                _sharedConsumedKeys.Remove(key);
+            if (IsSharedConsumedKey(key) && !_physicalKeys.Contains(key))
+                ClearSharedKeyConsumption(key);
             _sharedKeyboard.HeldKeys[key] = mouseKey;
             if (!_sharedKeyboard.Held.Add(key)) return;
             uint modifiers = _sharedKeyboard.Modifiers;
@@ -1321,15 +1604,22 @@ internal sealed class GlobalMouseActionService : IDisposable
         }
         _sharedKeyboard.Held.Remove(key);
         _sharedKeyboard.HeldKeys.Remove(key);
+        _physicallyReleasedKeys.Add(key);
         bool wasPhysical = _physicalKeys.Remove(key);
-        if (wasPhysical || _prefix.IsKeyHeld(key))
+        if (key != _drainingHookUpVk && (wasPhysical || _prefix.IsKeyHeld(key)))
         {
             _physicalKeyDetails.Remove(key);
-            _deferredPhysicalPrefixes.Remove(key);
+            ClearDeferredPrefixTracking(key);
             _typingRejectedKeys.Remove(key);
             // 对方先吞了松开时，Raw Input 仍须清掉本方物理状态、主键认领和辅助键周期。
             bool owned = _keyboardOwnedKeys.Remove(key);
             bool prefixOwned = _prefix.ReleaseUnobservedKey(key);
+            if (!_prefix.NeedsHook)
+            {
+                ResetKeyboardPrefixTracking();
+                _peerClaimedPrefix = false;
+                _prefixFromPeerRestore = false;
+            }
             // 原始输入已确认松开时不能永久保留活动共享认领；真实松开迟到仍须交给下游一次。
             if (_sharedReleases.Remove(key))
             {
@@ -1368,6 +1658,14 @@ internal sealed class GlobalMouseActionService : IDisposable
         _sharedConsumedAt = Stopwatch.GetTimestamp();
     }
 
+    private void ClearSharedKeyConsumption(uint virtualKey)
+    {
+        if (virtualKey == 0) return;
+        _sharedConsumedKeys.Remove(virtualKey);
+        uint modBit = ActionKeyboardBinding.ModifierOf(virtualKey) & ActionKeyboardBinding.ExtendedMask;
+        if (modBit != 0) _sharedConsumedModifiers &= ~modBit;
+    }
+
     private bool IsSharedConsumedKey(uint virtualKey)
         => _sharedConsumedKeys.Contains(virtualKey)
         || (ActionKeyboardBinding.ModifierOf(virtualKey) & _sharedConsumedModifiers & ActionKeyboardBinding.ExtendedMask) != 0;
@@ -1379,14 +1677,11 @@ internal sealed class GlobalMouseActionService : IDisposable
         foreach (uint vk in _sharedConsumedKeys)
         {
             if (_physicalKeys.Contains(vk) || _sharedKeyboard.Held.Contains(vk)) return true;
-            if (_testInputTag == 0 && (NativeMethods.GetAsyncKeyState((int)vk) & 0x8000) != 0) return true;
+            if (!_physicallyReleasedKeys.Contains(vk) && IsAsyncKeyDown(vk)) return true;
         }
-        if (_testInputTag == 0)
-        {
-            if ((_sharedConsumedModifiers & ActionKeyboardBinding.CapsLock) != 0 && (NativeMethods.GetAsyncKeyState(0x14) & 0x8000) != 0) return true;
-            if ((_sharedConsumedModifiers & ActionKeyboardBinding.Tab) != 0 && (NativeMethods.GetAsyncKeyState(0x09) & 0x8000) != 0) return true;
-            if ((_sharedConsumedModifiers & ActionKeyboardBinding.Space) != 0 && (NativeMethods.GetAsyncKeyState(0x20) & 0x8000) != 0) return true;
-        }
+        if ((_sharedConsumedModifiers & ActionKeyboardBinding.CapsLock) != 0 && !_physicallyReleasedKeys.Contains(0x14) && IsAsyncKeyDown(0x14)) return true;
+        if ((_sharedConsumedModifiers & ActionKeyboardBinding.Tab) != 0 && !_physicallyReleasedKeys.Contains(0x09) && IsAsyncKeyDown(0x09)) return true;
+        if ((_sharedConsumedModifiers & ActionKeyboardBinding.Space) != 0 && !_physicallyReleasedKeys.Contains(0x20) && IsAsyncKeyDown(0x20)) return true;
         return false;
     }
 
@@ -1603,6 +1898,21 @@ internal sealed class GlobalMouseActionService : IDisposable
     {
         if (_testInputTag == 0) throw new InvalidOperationException("仅限探针测试模式调用");
         _pump.InvokeOnPumpThread(() => { ObserveSharedMouseButton(button, up); return true; });
+    }
+
+    internal bool TestTickPrefixWatchdog()
+    {
+        if (_testInputTag == 0) throw new InvalidOperationException("仅限探针测试模式调用");
+        return _pump.InvokeOnPumpThread(() => TryReleaseStaleKeyboardPrefix(checkFromMouseClick: false));
+    }
+
+    internal bool TestPrefixNeedsHook
+    {
+        get
+        {
+            if (_testInputTag == 0) throw new InvalidOperationException("仅限探针测试模式调用");
+            return _pump.InvokeOnPumpThread(() => _prefix.NeedsHook);
+        }
     }
 
     public void Dispose()
