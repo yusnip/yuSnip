@@ -143,7 +143,13 @@ Bug reports, feature requests and pull requests are welcome. Redact private info
 
 Thanks to everyone who has contributed code and ideas to yuSnip:
 
-- The macOS edition is independently ported and maintained by [@Darcy-C](https://github.com/Darcy-C).
+<p>
+  <a href="https://github.com/Darcy-C">
+    <img src="https://github.com/Darcy-C.png?size=96" width="48" height="48" alt="Darcy-C" />
+  </a>
+  <br />
+  The macOS edition is independently ported and maintained by <a href="https://github.com/Darcy-C"><strong>@Darcy-C</strong></a>.
+</p>
 
 <a href="https://github.com/yusnip/yuSnip/graphs/contributors">
   <img src="https://contrib.rocks/image?repo=yusnip/yuSnip" alt="yuSnip contributors" />

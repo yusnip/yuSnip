@@ -143,7 +143,13 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
 
 感谢所有为 yuSnip 贡献代码与想法的开发者：
 
-- macOS 版本由 [@Darcy-C](https://github.com/Darcy-C) 独立移植与维护。
+<p>
+  <a href="https://github.com/Darcy-C">
+    <img src="https://github.com/Darcy-C.png?size=96" width="48" height="48" alt="Darcy-C" />
+  </a>
+  <br />
+  macOS 版本由 <a href="https://github.com/Darcy-C"><strong>@Darcy-C</strong></a> 独立移植与维护。
+</p>
 
 <a href="https://github.com/yusnip/yuSnip/graphs/contributors">
   <img src="https://contrib.rocks/image?repo=yusnip/yuSnip" alt="yuSnip 贡献者列表" />
