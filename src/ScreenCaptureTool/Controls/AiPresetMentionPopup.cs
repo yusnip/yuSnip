@@ -158,6 +158,24 @@ namespace ScreenCaptureTool.Controls
             _atTokenStart = -1;
         }
 
+        /// <summary>判断屏幕物理坐标是否落在当前展开的 @ 预设下拉浮层内（用于外部点击检测防误关）。</summary>
+        public bool ContainsScreenPoint(int screenX, int screenY)
+        {
+            if (!_popup.IsOpen || _popup.Child is not Visual child) return false;
+            var bounds = child.Bounds;
+            if (bounds.Width <= 0 || bounds.Height <= 0) return false;
+            try
+            {
+                var tl = child.PointToScreen(new Point(0, 0));
+                var br = child.PointToScreen(new Point(bounds.Width, bounds.Height));
+                return screenX >= tl.X && screenX < br.X && screenY >= tl.Y && screenY < br.Y;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
         /// <summary>检测光标处是否处于合法的 @ 技能命令词元（@ 前不能是字母/数字，词元内不能有空白），按词元过滤并展开/收起浮层。</summary>
         private void Update()
         {

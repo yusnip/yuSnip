@@ -1155,7 +1155,9 @@
                                             <Grid RowDefinitions="24,*,32">
                                                 <StackPanel Orientation="Horizontal" Spacing="8"><Image x:Name="ImgOverviewLogo" Source="/Assets/Black.ico" Width="24" Height="24" /><TextBlock Text="yuSnip" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center" /></StackPanel>
                                                 <StackPanel Grid.Row="1" Spacing="6" VerticalAlignment="Center">
-                                                    <TextBlock x:Name="TxtOverviewVersion" Text="—" Classes="overviewDetail" />
+                                                    <TextBlock x:Name="TxtOverviewVersion" Text="—" Classes="overviewDetail"
+                                                               Background="Transparent" Cursor="Hand"
+                                                               PointerPressed="OnVersionEasterEggPointerPressed" />
                                                     <TextBlock x:Name="TxtOverviewUpdate" Text="尚未检查" Classes="overviewDetail" />
                                                 </StackPanel>
                                                 <Button Grid.Row="2" x:Name="BtnOverviewUpdate" Classes="secondary actionSurface" Content="检查更新" Click="OnOverviewUpdateClick" HorizontalAlignment="Left" />
@@ -3736,7 +3738,9 @@
                                         <Grid ColumnDefinitions="*,Auto">
                                             <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
                                                 <TextBlock Text="版本与更新" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center" />
-                                                <TextBlock x:Name="TxtAboutVersion" Text="v1.0.0" Classes="fieldHint" Margin="0" VerticalAlignment="Center" />
+                                                <TextBlock x:Name="TxtAboutVersion" Text="v1.0.0" Classes="fieldHint" Margin="0" VerticalAlignment="Center"
+                                                           Background="Transparent" Cursor="Hand"
+                                                           PointerPressed="OnVersionEasterEggPointerPressed" />
                                             </StackPanel>
                                             <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                                                 <Button x:Name="BtnAboutToggleChangelog" Content="更新日志" MinWidth="80" Click="OnAboutToggleChangelogClick" />

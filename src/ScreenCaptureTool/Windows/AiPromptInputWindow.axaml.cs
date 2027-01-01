@@ -13,6 +13,7 @@ using ScreenCaptureTool.Core;
 using ScreenCaptureTool.Core.Ai;
 using ScreenCaptureTool.Controls;
 using ScreenCaptureTool.Platform;
+using ScreenCaptureTool.Services;
 
 namespace ScreenCaptureTool.Windows
 {
@@ -26,10 +27,20 @@ namespace ScreenCaptureTool.Windows
         public string? SelectedModel { get; private set; }
         public string? SelectedConfigId { get; private set; }
 
+        // 对应 AiPromptInputWindow.axaml 中 RootCardBorder 的 Margin="24,18,24,34"
+        private const double CardMarginLeftDip = 24;
+        private const double CardMarginTopDip = 18;
+        private const double CardMarginRightDip = 24;
+        private const double CardMarginBottomDip = 34;
+
         private DispatcherTimer? _shimmerTimer;
         private long _shimmerStartTick;
         private bool _isClosingOrClosed;
         private bool _deactivatedPendingClose;
+        private DispatcherTimer? _outsideClickTimer;
+        private bool _wasLeftDown;
+        private bool _wasRightDown;
+        private bool _wasMiddleDown;
 
         // @ 预设提示词提及下拉（复用控件，与识图结果窗口共用同一交互）
         private AiPresetMentionPopup? _mentionPopup;
@@ -87,10 +98,16 @@ namespace ScreenCaptureTool.Windows
                 CmbModelSelect.DropDownClosed += OnModelSelectDropDownClosed;
                 CmbModelSelect.DropDownOpened += OnModelSelectDropDownOpened;
             }
+
+            // 全局鼠标/后台热键触发时系统可能未授予前台激活，主动拉起前台并启动外部点击轮询兜底
+            WindowPresentationHelper.BringToForeground(this);
+            TxtPromptInput.Focus();
+            StartOutsideClickWatcher();
         }
 
         private void OnWindowClosed(object? sender, EventArgs e)
         {
+            StopOutsideClickWatcher();
             StopDropDownScrollTimer();
             Deactivated -= OnWindowDeactivated;
             Activated -= OnWindowActivated;
@@ -135,6 +152,91 @@ namespace ScreenCaptureTool.Windows
             // 下拉菜单收起时，若之前曾触发失焦且当前窗口非激活状态，说明用户已切出应用，立即关闭
             if (_deactivatedPendingClose && !IsActive)
             {
+                CancelAndClose();
+                return;
+            }
+
+            // 防止点在下拉框外空白处时 DropDownClosed 早于窗口焦点结算导致漏关
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (_isClosingOrClosed || IsConfirmed || IsActive) return;
+                if (NativeMethods.GetCursorPos(out var pt) && IsPointInsideCard(pt.X, pt.Y)) return;
+                CancelAndClose();
+            }, DispatcherPriority.Input);
+        }
+
+        private void StartOutsideClickWatcher()
+        {
+            _wasLeftDown = (NativeMethods.GetAsyncKeyState(NativeMethods.VK_LBUTTON) & 0x8000) != 0;
+            _wasRightDown = (NativeMethods.GetAsyncKeyState(0x02) & 0x8000) != 0;
+            _wasMiddleDown = (NativeMethods.GetAsyncKeyState(0x04) & 0x8000) != 0;
+            if (_outsideClickTimer == null)
+            {
+                _outsideClickTimer = new DispatcherTimer(TimeSpan.FromMilliseconds(16), DispatcherPriority.Input, OnOutsideClickPollTick);
+            }
+            _outsideClickTimer.Start();
+        }
+
+        private void StopOutsideClickWatcher()
+        {
+            _outsideClickTimer?.Stop();
+        }
+
+        private bool IsPointInsideCard(int screenX, int screenY)
+        {
+            if (RootCardBorder is { Bounds.Width: > 0, Bounds.Height: > 0 } card)
+            {
+                try
+                {
+                    var tl = card.PointToScreen(new Point(0, 0));
+                    var br = card.PointToScreen(new Point(card.Bounds.Width, card.Bounds.Height));
+                    return screenX >= tl.X && screenX < br.X && screenY >= tl.Y && screenY < br.Y;
+                }
+                catch { }
+            }
+
+            IntPtr hwnd = TryGetPlatformHandle()?.Handle ?? IntPtr.Zero;
+            if (hwnd != IntPtr.Zero && NativeMethods.GetWindowRect(hwnd, out var wr))
+            {
+                double scale = DesktopScaling > 0 ? DesktopScaling : 1.0;
+                int left = wr.Left + (int)Math.Round(CardMarginLeftDip * scale);
+                int top = wr.Top + (int)Math.Round(CardMarginTopDip * scale);
+                int right = wr.Right - (int)Math.Round(CardMarginRightDip * scale);
+                int bottom = wr.Bottom - (int)Math.Round(CardMarginBottomDip * scale);
+                if (right > left && bottom > top)
+                {
+                    return screenX >= left && screenX < right && screenY >= top && screenY < bottom;
+                }
+                return screenX >= wr.Left && screenX < wr.Right && screenY >= wr.Top && screenY < wr.Bottom;
+            }
+
+            return false;
+        }
+
+        private void OnOutsideClickPollTick(object? sender, EventArgs e)
+        {
+            if (_isClosingOrClosed || IsConfirmed)
+            {
+                StopOutsideClickWatcher();
+                return;
+            }
+
+            bool left = (NativeMethods.GetAsyncKeyState(NativeMethods.VK_LBUTTON) & 0x8000) != 0;
+            bool right = (NativeMethods.GetAsyncKeyState(0x02) & 0x8000) != 0;
+            bool middle = (NativeMethods.GetAsyncKeyState(0x04) & 0x8000) != 0;
+            bool newPress = (left && !_wasLeftDown) || (right && !_wasRightDown) || (middle && !_wasMiddleDown);
+            _wasLeftDown = left;
+            _wasRightDown = right;
+            _wasMiddleDown = middle;
+
+            if (!newPress) return;
+            // 模型下拉展开期间交由 ComboBox 自身的 light-dismiss 与 DropDownClosed 处理
+            if (CmbModelSelect is { IsDropDownOpen: true }) return;
+
+            if (NativeMethods.GetCursorPos(out var pt))
+            {
+                if (IsPointInsideCard(pt.X, pt.Y)) return;
+                if (_mentionPopup is { IsOpen: true } && _mentionPopup.ContainsScreenPoint(pt.X, pt.Y)) return;
                 CancelAndClose();
             }
         }
@@ -608,6 +710,7 @@ namespace ScreenCaptureTool.Windows
         {
             if (_isClosingOrClosed) return;
             _isClosingOrClosed = true;
+            StopOutsideClickWatcher();
 
             ResultPrompt = (TxtPromptInput.Text ?? string.Empty).Trim();
             IsConfirmed = true;
@@ -637,6 +740,7 @@ namespace ScreenCaptureTool.Windows
         {
             if (_isClosingOrClosed) return;
             _isClosingOrClosed = true;
+            StopOutsideClickWatcher();
 
             IsConfirmed = false;
             Close();
