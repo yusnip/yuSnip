@@ -286,6 +286,32 @@ public sealed class CaptureSession
     private Action? _primeMouseGestureBeforeShow;
     private Action? _refreshMouseGesture;
     private Action? _detachMouseGesture;
+    private Action<Rectangle>? _completeReleasedMouseGestureBeforeShow;
+
+    private bool CanCompleteQuickMouseHeadless(string? scriptAction)
+    {
+        if (MouseGesture == null || !AutoConfirmOnSelection || string.IsNullOrEmpty(scriptAction)) return false;
+        if (string.Equals(scriptAction, "Record", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(scriptAction, "RecordQuick", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(scriptAction, "QuickRecord", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(scriptAction, "LongScroll", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(scriptAction, "LongScrollHorizontal", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(scriptAction, "SaveAs", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(scriptAction, "Matting", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(scriptAction, "MattingGeneral", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(scriptAction, "MattingPortrait", StringComparison.OrdinalIgnoreCase))
+            return false;
+        if (string.Equals(scriptAction, "Ocr", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(scriptAction, "OcrToast", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(scriptAction, "Translate", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(scriptAction, "TranslateImageToImage", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(scriptAction, "TranslateImageToText", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(scriptAction, "TranslateSilent", StringComparison.OrdinalIgnoreCase))
+        {
+            return Core.Deps.DependencyManager.IsReady(Core.Deps.DepIds.Ocr);
+        }
+        return true;
+    }
 
     /// <summary>
     /// 请求把当前截图选区转化为贴图（等价于点击工具栏"贴图"按钮）。
@@ -437,7 +463,9 @@ public sealed class CaptureSession
                 }
 
                 Avalonia.Media.Imaging.Bitmap? avaloniaBmp = null;
-                if (capturedFrame?.FullScreen != null)
+                bool skipBitmapConvert = CanCompleteQuickMouseHeadless(ScriptAction)
+                    && MouseGesture?.Read() is { Released: true } or { Cancelled: true };
+                if (capturedFrame?.FullScreen != null && !skipBitmapConvert)
                 {
                     using (PerformanceTimer.Measure("CaptureSession.ConvertBitmap"))
                     {
@@ -514,17 +542,27 @@ public sealed class CaptureSession
                 if (AppLogger.DetailedLoggingEnabled) AppLogger.Debug("CaptureSession.RunAsync: [并发取证] 截屏任务中途让行等待完成，等待耗时=" + awaitCaptureCost + "ms");
             }
 
+            bool canHeadlessComplete = CanCompleteQuickMouseHeadless(ScriptAction) && MouseGesture != null;
+            bool skipShowForHeadless = false;
+            if (canHeadlessComplete)
+            {
+                var preShowState = MouseGesture!.Read();
+                skipShowForHeadless = preShowState.Released || preShowState.Cancelled;
+            }
             if (frame != null)
             {
                 if (AppLogger.DetailedLoggingEnabled) AppLogger.Debug("CaptureSession.RunAsync: 屏幕捕获完成 " + At() + ", VirtualScreen=" + frame.VirtualScreenRect + ", Bitmap=" + frame.FullScreen.Width + "x" + frame.FullScreen.Height);
-                // 预先设定物理窗口位置与尺寸，消除 Show 之后 Opened 再调整产生的重排开销与闪烁
-                window.PreLayoutVirtualScreen(frame.VirtualScreenRect, frame.DpiScale);
-                var frozenBmp = preconvertedBitmap ?? Utils.BitmapConversion.ToAvaloniaCaptureBitmap(frame);
-                window.SetFrozenScreenBitmap(frozenBmp, reusable: frozenBmp != null);
-                if (frame.HasCursor && needCursorCapture)
+                if (!skipShowForHeadless)
                 {
-                    using var cursorBmp = frame.CreateCursorPreviewBitmap();
-                    window.SetCapturedCursorPreview(cursorBmp, frame.CursorScreenPos, frame.VirtualScreenRect, frame.DpiScale);
+                    // 预先设定物理窗口位置与尺寸，消除 Show 之后 Opened 再调整产生的重排开销与闪烁
+                    window.PreLayoutVirtualScreen(frame.VirtualScreenRect, frame.DpiScale);
+                    var frozenBmp = preconvertedBitmap ?? Utils.BitmapConversion.ToAvaloniaCaptureBitmap(frame);
+                    window.SetFrozenScreenBitmap(frozenBmp, reusable: frozenBmp != null);
+                    if (frame.HasCursor && needCursorCapture)
+                    {
+                        using var cursorBmp = frame.CreateCursorPreviewBitmap();
+                        window.SetCapturedCursorPreview(cursorBmp, frame.CursorScreenPos, frame.VirtualScreenRect, frame.DpiScale);
+                    }
                 }
                 window.Annotation.SourceBitmap = frame.FullScreen;
                 window.Annotation.SourceScreenRect = frame.VirtualScreenRect;
@@ -628,53 +666,95 @@ public sealed class CaptureSession
                 }
             };
 
-            // 🔴 性能埋点：分别记录 Show 的「提交时刻」与「返回时刻」。
-            // 返回埋点紧贴 Show；全局鼠标首读单列，避免把选区更新／提前松手确认混算为显示开销。
-            // 全局鼠标首帧预置选区与准星，使 Show 解开隐匿的第一帧即带有正确选框；同时为遮罩预备快速渐黑。
-            if (startsWithMouseDrag)
+            if (CanCompleteQuickMouseHeadless(ScriptAction) && MouseGesture is { } fastGesture)
             {
-                window.Layer.PrepareMaskFadeIn(160.0);
-            }
-            _primeMouseGestureBeforeShow?.Invoke();
-            if (AppLogger.DetailedLoggingEnabled) AppLogger.Debug("CaptureSession.RunAsync: 遮罩 Show 提交 " + At());
-            Task firstFramePresentation;
-            long showStart = Environment.TickCount64;
-            using (PerformanceTimer.Measure("CaptureSession.Show")) firstFramePresentation = window.ShowCaptureAsync();
-            long showMs = Environment.TickCount64 - showStart;
-            if (AppLogger.DetailedLoggingEnabled) AppLogger.Debug("CaptureSession.RunAsync: 遮罩 Show 返回 " + At());
-            if (_refreshMouseGesture != null)
-            {
-                using (PerformanceTimer.Measure("CaptureSession.FirstMouseRefresh")) _refreshMouseGesture.Invoke();
-                double sincePress = (Stopwatch.GetTimestamp() - MouseGesture!.StartedTimestamp) * 1000.0 / Stopwatch.Frequency;
-                AppLogger.Info($"PERF GlobalMouse.InteractionReady sincePress={sincePress:F2}ms {At()} visible={window.IsVisible}");
-            }
-            else
-            {
-                AppLogger.Info($"PERF CaptureSession.InteractionReady entry=Normal {At()} visible={window.IsVisible}");
-            }
-            double totalStartupMs = GetPreciseTimeMs() - sessionStartMs;
-            if (totalStartupMs > 300.0)
-            {
-                AppLogger.Warn($"PERF CaptureSession.SlowStartup total={totalStartupMs:0.#}ms captureWait={awaitCaptureCost}ms construct={constructMs}ms prewarmWait={prewarmWaitMs}ms show={showMs}ms");
-            }
-            // RAF 是显示帧回调，不等于 GPU 已呈现；只记录第一、二格，用于和绘制记录交叉比对。
-            if (AppLogger.DetailedLoggingEnabled)
-            {
-                bool frameProbeAlive = true;
-                window.Closed += (_, _) => frameProbeAlive = false;
-                window.RequestAnimationFrame(_ =>
+                var fastState = fastGesture.Read();
+                if (fastState.Cancelled) return null;
+                if (fastState.Released)
                 {
-                    if (!frameProbeAlive || !window.IsVisible) return;
-                    if (AppLogger.DetailedLoggingEnabled) AppLogger.Debug("PERF CaptureSession.FrameCallback first " + At() + " (未测GPU上屏)");
-                    window.RequestAnimationFrame(__ =>
-                    {
-                        if (frameProbeAlive && window.IsVisible)
-                            { if (AppLogger.DetailedLoggingEnabled) AppLogger.Debug("PERF CaptureSession.FrameCallback second " + At() + " (未测GPU上屏)"); }
-                    });
-                });
+                    Rectangle region = Rectangle.FromLTRB(
+                        Math.Min(fastGesture.Start.X, fastState.Position.X),
+                        Math.Min(fastGesture.Start.Y, fastState.Position.Y),
+                        Math.Max(fastGesture.Start.X, fastState.Position.X),
+                        Math.Max(fastGesture.Start.Y, fastState.Position.Y));
+                    if (frame != null) region = Rectangle.Intersect(region, frame.VirtualScreenRect);
+                    if (!fastState.Moved || region.Width <= 0 || region.Height <= 0) return null;
+                    _completeReleasedMouseGestureBeforeShow?.Invoke(region);
+                    double sincePress = (Stopwatch.GetTimestamp() - fastGesture.StartedTimestamp) * 1000.0 / Stopwatch.Frequency;
+                    AppLogger.Info($"PERF GlobalMouse.InteractionReady sincePress={sincePress:F2}ms {At()} visible=False headless=True");
+                    skipShowForHeadless = true;
+                }
             }
 
-            window.FlushOpenedDiagnostics();
+            Task firstFramePresentation = Task.CompletedTask;
+            if (!skipShowForHeadless)
+            {
+                if (frame != null && window.FrozenScreenImage.Source == null)
+                {
+                    window.PreLayoutVirtualScreen(frame.VirtualScreenRect, frame.DpiScale);
+                    var frozenBmp = preconvertedBitmap ?? Utils.BitmapConversion.ToAvaloniaCaptureBitmap(frame);
+                    window.SetFrozenScreenBitmap(frozenBmp, reusable: frozenBmp != null);
+                    if (frame.HasCursor && needCursorCapture)
+                    {
+                        using var cursorBmp = frame.CreateCursorPreviewBitmap();
+                        window.SetCapturedCursorPreview(cursorBmp, frame.CursorScreenPos, frame.VirtualScreenRect, frame.DpiScale);
+                    }
+                }
+                // 🔴 性能埋点：分别记录 Show 的「提交时刻」与「返回时刻」。
+                // 返回埋点紧贴 Show；全局鼠标首读单列，避免把选区更新／提前松手确认混算为显示开销。
+                // 全局鼠标首帧预置选区与准星，使 Show 解开隐匿的第一帧即带有正确选框；同时为遮罩预备快速渐黑。
+                if (startsWithMouseDrag)
+                {
+                    window.Layer.PrepareMaskFadeIn(160.0);
+                }
+                _primeMouseGestureBeforeShow?.Invoke();
+                if (AppLogger.DetailedLoggingEnabled) AppLogger.Debug("CaptureSession.RunAsync: 遮罩 Show 提交 " + At());
+                long showStart = Environment.TickCount64;
+                using (PerformanceTimer.Measure("CaptureSession.Show"))
+                    firstFramePresentation = window.ShowCaptureAsync(() =>
+                    {
+                        if (startsWithMouseDrag)
+                        {
+                            _refreshMouseGesture?.Invoke();
+                            (Application.Current as App)?.EndQuickSelectionPreview(MouseGesture);
+                        }
+                    });
+                long showMs = Environment.TickCount64 - showStart;
+                if (AppLogger.DetailedLoggingEnabled) AppLogger.Debug("CaptureSession.RunAsync: 遮罩 Show 返回 " + At());
+                if (_refreshMouseGesture != null)
+                {
+                    using (PerformanceTimer.Measure("CaptureSession.FirstMouseRefresh")) _refreshMouseGesture.Invoke();
+                    double sincePress = (Stopwatch.GetTimestamp() - MouseGesture!.StartedTimestamp) * 1000.0 / Stopwatch.Frequency;
+                    AppLogger.Info($"PERF GlobalMouse.InteractionReady sincePress={sincePress:F2}ms {At()} visible={window.IsVisible}");
+                }
+                else
+                {
+                    AppLogger.Info($"PERF CaptureSession.InteractionReady entry=Normal {At()} visible={window.IsVisible}");
+                }
+                double totalStartupMs = GetPreciseTimeMs() - sessionStartMs;
+                if (totalStartupMs > 300.0)
+                {
+                    AppLogger.Warn($"PERF CaptureSession.SlowStartup total={totalStartupMs:0.#}ms captureWait={awaitCaptureCost}ms construct={constructMs}ms prewarmWait={prewarmWaitMs}ms show={showMs}ms");
+                }
+                // RAF 是显示帧回调，不等于 GPU 已呈现；只记录第一、二格，用于和绘制记录交叉比对。
+                if (AppLogger.DetailedLoggingEnabled)
+                {
+                    bool frameProbeAlive = true;
+                    window.Closed += (_, _) => frameProbeAlive = false;
+                    window.RequestAnimationFrame(_ =>
+                    {
+                        if (!frameProbeAlive || !window.IsVisible) return;
+                        if (AppLogger.DetailedLoggingEnabled) AppLogger.Debug("PERF CaptureSession.FrameCallback first " + At() + " (未测GPU上屏)");
+                        window.RequestAnimationFrame(__ =>
+                        {
+                            if (frameProbeAlive && window.IsVisible)
+                                { if (AppLogger.DetailedLoggingEnabled) AppLogger.Debug("PERF CaptureSession.FrameCallback second " + At() + " (未测GPU上屏)"); }
+                        });
+                    });
+                }
+
+                window.FlushOpenedDiagnostics();
+            }
 
             // 保留 Show 返回与鼠标首读的原埋点，首帧绘制等待单列，不能混算为原生 Show 耗时。
             using (PerformanceTimer.Measure("CaptureSession.WaitFirstFrame")) await firstFramePresentation;
@@ -832,6 +912,7 @@ public sealed class CaptureSession
         {
             _detachMouseGesture?.Invoke();
             _primeMouseGestureBeforeShow = _detachMouseGesture = _refreshMouseGesture = null;
+            _completeReleasedMouseGestureBeforeShow = null;
             _activeWindow = null; // 会话结束，热键注入入口失效
             _detachRecordAction?.Invoke();
             _detachRecordAction = _startRecordFromSelection = null;
@@ -839,6 +920,7 @@ public sealed class CaptureSession
             _recordPreparing = false;
             System.Threading.Interlocked.Exchange(ref _recordActionWindow, IntPtr.Zero);
             teardownStarted = true; // 两条看门狗自此失效：窗口归这里独家收尾
+            (Application.Current as App)?.EndQuickSelectionPreview(MouseGesture);
             try { maskAbandonedGuard.Dispose(); } catch { }
             try
             {
@@ -875,13 +957,16 @@ public sealed class CaptureSession
                     // Hide 与 Close 必须各自一个 try：同在一个 try 里时 Hide 抛异常就永久跳过 Close，
                     // 那张覆盖整屏的置顶窗于是留在原地吃掉所有点击（帧位图随后被释放 → 窗口看起来是透明的），
                     // 症状即"左键全盘失效、只有结束进程才恢复"。
-                    try
+                    if (window.IsVisible || hwnd != IntPtr.Zero)
                     {
-                        using (PerformanceTimer.Measure("CaptureSession.FinallyHide")) window.Hide();
-                    }
-                    catch (Exception ex)
-                    {
-                        AppLogger.Warn("CaptureSession: 会话收尾 Hide 遮罩失败，仍继续 Close：" + ex.Message);
+                        try
+                        {
+                            using (PerformanceTimer.Measure("CaptureSession.FinallyHide")) window.Hide();
+                        }
+                        catch (Exception ex)
+                        {
+                            AppLogger.Warn("CaptureSession: 会话收尾 Hide 遮罩失败，仍继续 Close：" + ex.Message);
+                        }
                     }
                     try
                     {
@@ -6988,6 +7073,21 @@ public sealed class CaptureSession
                 }
             };
             _refreshMouseGesture = () => { RefreshMouseGesture(); ScheduleMouseGestureFrame(); };
+            _completeReleasedMouseGestureBeforeShow = region =>
+            {
+                if (!captureWindowAlive || !mouseDragPending) return;
+                mouseDragPending = false;
+                window.GlobalMouseDragActive = false;
+                mode = InteractionMode.Idle;
+                selection.SetRegion(region);
+                if (!selection.HasSelection)
+                {
+                    tcs.TrySetResult(null);
+                    return;
+                }
+                hasManualSelection = true;
+                ConfirmCurrentSelection();
+            };
             _detachMouseGesture = () =>
             {
                 mouseDragPending = false;

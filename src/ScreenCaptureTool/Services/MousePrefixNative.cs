@@ -109,12 +109,15 @@ internal static class MousePrefixNative
     internal static ActionMouseKey Key(NativeMethods.KBDLLHOOKSTRUCT data) => new(data.vkCode, data.scanCode, (data.flags & 1) != 0);
     internal static NativeMethods.INPUT Keyboard(NativeMethods.KBDLLHOOKSTRUCT data, bool up)
     {
-        // Pause／Break／PrintScreen 有特殊多字节序列，不能把单个扫描码重放成 NumLock 等其他键。
-        bool scan = data.scanCode != 0 && data.vkCode is not (0x13 or 0x03 or 0x2C);
+        // Pause／Break／PrintScreen 有特殊多字节序列；左／右 Win 直接携带精确 VK 与 EXTENDED 标志，
+        // 避免个别驱动或远程会话未置 E0 位时 KEYEVENTF_SCANCODE(0x5B) 被错译成 0xF1。
+        bool isWinKey = data.vkCode is 0x5B or 0x5C;
+        bool scan = data.scanCode != 0 && !isWinKey && data.vkCode is not (0x13 or 0x03 or 0x2C);
+        bool extended = isWinKey || (data.flags & 1) != 0;
         return new() { type = NativeMethods.INPUT_KEYBOARD, U = new() { ki = new()
         {
             wVk = (ushort)(scan ? 0 : data.vkCode), wScan = (ushort)data.scanCode,
-            dwFlags = (scan ? 8u : 0u) | ((data.flags & 1) != 0 ? 1u : 0) | (up ? 2u : 0),
+            dwFlags = (scan ? 8u : 0u) | (extended ? 1u : 0) | (up ? 2u : 0),
         } } };
     }
 

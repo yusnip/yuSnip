@@ -196,7 +196,9 @@ internal sealed class MousePrefixSession
         }
         var staleKeys = new List<ulong>();
         foreach (var pair in _forwardedDowns)
-            if (pair.Value.type == NativeMethods.INPUT_KEYBOARD && pair.Value.U.ki.wVk == virtualKey)
+            if (pair.Value.type == NativeMethods.INPUT_KEYBOARD
+                && (pair.Value.U.ki.wVk == virtualKey
+                    || (pair.Value.U.ki.wVk == 0 && _key.ScanCode != 0 && pair.Value.U.ki.wScan == _key.ScanCode)))
                 staleKeys.Add(pair.Key);
         foreach (ulong id in staleKeys) _forwardedDowns.Remove(id);
         _held = _heldKeys.Count != 0;

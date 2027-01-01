@@ -1115,8 +1115,9 @@ public partial class App : Application
     {
         _mouseActions ??= new GlobalMouseActionService(
             (action, gesture) => Dispatcher.UIThread.Post(() => RunMouseAction(action, gesture), DispatcherPriority.Input),
-            action => CanDispatchAction(action)
-                && (action.MouseTrigger == ActionMouseTrigger.Click || (!_captureRunning && !RecordFlow.IsBusy)),
+            action => (CanDispatchAction(action)
+                    && (action.MouseTrigger == ActionMouseTrigger.Click || (!_captureRunning && !RecordFlow.IsBusy)))
+                || (action.MouseTrigger == ActionMouseTrigger.Drag && !_hotkeysSuspended && CanQueueNextQuickMouseDrag()),
             dispatchKeyboard: binding => Dispatcher.UIThread.Post(() =>
             {
                 var action = _actions.Find(a => a.Id == binding.Id && a.Enabled
@@ -1141,12 +1142,40 @@ public partial class App : Application
             && a.MouseModifiers == binding.MouseModifiers && a.MouseButton == binding.MouseButton
             && a.MousePrefixKey == binding.MousePrefixKey
             && a.MouseTrigger == binding.MouseTrigger && a.Script == binding.Script);
-        if (action == null || !CanDispatchAction(action)
-            || gesture?.Read().Cancelled == true)
+        if (action == null || _hotkeysSuspended || gesture?.Read().Cancelled == true)
         {
             gesture?.Cancel();
             return;
         }
+        if (_captureRunning)
+        {
+            if (gesture != null && action.MouseTrigger == ActionMouseTrigger.Drag
+                && _activeCaptureAutoConfirms && !RecordFlow.IsBusy)
+            {
+                BeginQuickSelectionPreview(gesture);
+                MouseActionGesture? replaced = null;
+                lock (_queuedMouseGate)
+                {
+                    if (_queuedMouseAction.HasValue)
+                        replaced = _queuedMouseAction.Value.Gesture;
+                    _queuedMouseAction = (action, gesture);
+                }
+                replaced?.Cancel();
+                return;
+            }
+            if (!CanDispatchAction(action))
+            {
+                gesture?.Cancel();
+                return;
+            }
+        }
+        else if (!CanDispatchAction(action))
+        {
+            gesture?.Cancel();
+            return;
+        }
+        if (gesture != null && action.MouseTrigger == ActionMouseTrigger.Drag)
+            BeginQuickSelectionPreview(gesture);
         RunScript(ActionStepCatalog.ExecutionScript(action), gesture,
             allowSelectedTextGrab: action.Id == "builtin.pin");
     }
@@ -1165,7 +1194,58 @@ public partial class App : Application
     // -------------------- 热键录制拦截（录制期间临时反注册全局热键） --------------------
 
     private volatile bool _hotkeysSuspended;
+    private Windows.QuickSelectionPreviewOverlay? _quickSelectionPreview;
+    private volatile MouseActionGesture? _activeCaptureMouseGesture;
+    private volatile bool _activeCaptureAutoConfirms;
+    private readonly object _queuedMouseGate = new();
+    private (ActionDefinition Action, MouseActionGesture Gesture)? _queuedMouseAction;
     internal bool GlobalHotkeysSuspended => _hotkeysSuspended;
+
+    internal void BeginQuickSelectionPreview(MouseActionGesture gesture)
+    {
+        if (IsShuttingDown || _hotkeysSuspended) return;
+        _quickSelectionPreview ??= new Windows.QuickSelectionPreviewOverlay();
+        _quickSelectionPreview.Begin(gesture, AppSettings.Current);
+    }
+
+    internal void EndQuickSelectionPreview(MouseActionGesture? gesture)
+        => _quickSelectionPreview?.End(gesture);
+
+    internal void SetFloatingForegroundWindow(IntPtr window) => _mouseActions?.SetFloatingForegroundWindow(window);
+    internal void ClearFloatingForegroundWindow(IntPtr window) => _mouseActions?.ClearFloatingForegroundWindow(window);
+
+    private static bool IsQuickAutoConfirmScriptAction(string? scriptAction)
+        => !string.IsNullOrEmpty(scriptAction)
+           && !string.Equals(scriptAction, "Record", StringComparison.OrdinalIgnoreCase)
+           && !string.Equals(scriptAction, "RecordQuick", StringComparison.OrdinalIgnoreCase)
+           && !string.Equals(scriptAction, "QuickRecord", StringComparison.OrdinalIgnoreCase)
+           && !string.Equals(scriptAction, "LongScroll", StringComparison.OrdinalIgnoreCase)
+           && !string.Equals(scriptAction, "LongScrollHorizontal", StringComparison.OrdinalIgnoreCase)
+           && !string.Equals(scriptAction, "SaveAs", StringComparison.OrdinalIgnoreCase);
+
+    private bool CanQueueNextQuickMouseDrag()
+    {
+        if (!_captureRunning || RecordFlow.IsBusy || !_activeCaptureAutoConfirms) return false;
+        var activeGesture = _activeCaptureMouseGesture;
+        if (activeGesture == null) return false;
+        var state = activeGesture.Read();
+        if (!state.Released && !state.Cancelled) return false;
+        lock (_queuedMouseGate) return _queuedMouseAction == null;
+    }
+
+    private void ClearQueuedMouseAction()
+    {
+        MouseActionGesture? queuedGesture = null;
+        lock (_queuedMouseGate)
+        {
+            if (_queuedMouseAction.HasValue)
+            {
+                queuedGesture = _queuedMouseAction.Value.Gesture;
+                _queuedMouseAction = null;
+            }
+        }
+        queuedGesture?.Cancel();
+    }
 
     /// <summary>
     /// 临时反注册全局热键，并暂停附加键盘组合与鼠标引导键候选。
@@ -1176,6 +1256,8 @@ public partial class App : Application
     {
         if (_hotkeysSuspended) return;
         _hotkeysSuspended = true;
+        _quickSelectionPreview?.HideAll();
+        ClearQueuedMouseAction();
 
         // 附加组合暂停识别、清理候选并等待已有配对；保留监听位置，不与第三方反复争先后顺序。
         try { _mouseActions?.SetRecordingPaused(true); }
@@ -2277,6 +2359,8 @@ public partial class App : Application
         }
         _idleMemoryCleanupTimer?.Stop();
         _captureRunning = true;
+        _activeCaptureMouseGesture = mouseGesture;
+        _activeCaptureAutoConfirms = mouseGesture != null && IsQuickAutoConfirmScriptAction(scriptAction);
         _mouseActions?.NotifyOwnCaptureStarted();
         _preparedCapturePrewarmVersion++;
         Services.CaptureAutoOcrService.NotifyCaptureStarted();
@@ -2366,14 +2450,33 @@ public partial class App : Application
         {
             mouseGesture?.Cancel();
             _activeSession = null;
+            _activeCaptureMouseGesture = null;
+            _activeCaptureAutoConfirms = false;
             _captureRunning = false;
+            (ActionDefinition Action, MouseActionGesture Gesture)? nextMouse = null;
+            lock (_queuedMouseGate)
+            {
+                if (_queuedMouseAction.HasValue)
+                {
+                    nextMouse = _queuedMouseAction;
+                    _queuedMouseAction = null;
+                }
+            }
             _mouseActions?.NotifyOwnWindowClosed();
             Services.CaptureAutoOcrService.NotifyCaptureEnded();
-            ScheduleNextCaptureWindowPrewarm(80);
             sessionSw.Stop();
             AppLogger.Info("App.RunCaptureAsync: 截图会话结束，总耗时 " + sessionSw.ElapsedMilliseconds + "ms");
             if (AppLogger.DetailedLoggingEnabled) AppLogger.Debug("PERF CaptureSession.Memory " + StartupProfiler.GcSnapshot());
-            RequestMemoryCleanup("CaptureSessionEnd");
+            if (nextMouse is { } next && !IsShuttingDown && !_hotkeysSuspended && !next.Gesture.Read().Cancelled)
+            {
+                Dispatcher.UIThread.Post(() => RunMouseAction(next.Action, next.Gesture), DispatcherPriority.Input);
+            }
+            else
+            {
+                if (nextMouse is { } cancelledNext) cancelledNext.Gesture.Cancel();
+                ScheduleNextCaptureWindowPrewarm(80);
+                RequestMemoryCleanup("CaptureSessionEnd");
+            }
         }
     }
 
@@ -2584,6 +2687,9 @@ public partial class App : Application
         _preparedCaptureWindow = null;
         try { prepared?.Close(); } catch { }
         AppLogger.Info("App.OnDesktopExit: 应用退出，开始释放热键");
+        _quickSelectionPreview?.Dispose();
+        _quickSelectionPreview = null;
+        ClearQueuedMouseAction();
         try { UnregisterActionHotkeys(); AppLogger.Info("App.OnDesktopExit: 动作热键已释放"); } catch (Exception ex) { AppLogger.Error("App.OnDesktopExit: 释放动作热键异常", ex); }
         try { _mouseActions?.Dispose(); } catch (Exception ex) { AppLogger.Error("释放全局鼠标异常", ex); }
         try { CaptureSession.ShutdownSharedOcr(); AppLogger.Info("App.OnDesktopExit: 共享 OCR 引擎已释放"); } catch (Exception ex) { AppLogger.Error("App.OnDesktopExit: 释放共享 OCR 异常", ex); }
