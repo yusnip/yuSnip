@@ -1,13 +1,15 @@
 ---
 name: ship
-description: Ship a yuSnip macOS release end to end — squash the macOS branch into one commit on top of main, build arm64/x64 .app bundles, sign/notarize/staple them and create .aar archives, push the macos branch, and publish a GitHub Pre-release named "yuSnip v<version>（macOS 版）" with tag "v<version>-macos". Use when the user asks to commit, build, notarize, push or release macOS changes.
+description: Ship a yuSnip macOS release end to end — squash only unpushed macOS commits into one commit on top of the existing remote branch, build arm64/x64 .app bundles, sign/notarize/staple them and create .aar archives, push the macos branch, and publish a GitHub Pre-release named "yuSnip v<version>（macOS 版）" with tag "v<version>-macos". Use when the user asks to commit, build, notarize, push or release macOS changes.
 ---
 
 # Ship a macOS release
 
 Work from the repository root (`/Users/darcy/Desktop/yuSnip`) on the `macos` branch.
-Keep every macOS delivery in **one commit on top of `main`** and publish it as a
-**Pre-release** on branch `macos`.
+Squash only **unpushed** macOS work into one commit on top of the existing remote
+`origin/macos` tip (or `main` only for the very first macOS release). Never rebase,
+squash, or force-push commits that are already published on `origin/macos`.
+Publish new releases as a **Pre-release** on branch `macos`.
 
 ## 0. Preconditions
 
@@ -29,28 +31,36 @@ VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' \
   dist/macos/arm64/yuSnip.app/Contents/Info.plist)
 ```
 
-## 1. Commit: squash macOS work into one commit on top of main
+**NOTE**: After reading the Windows yuSnip version number, If we already have a version in macOS published, then abort this `ship` process, and ask what should be done, and asks if user want to raise current version to use forth segment, like Major.Minor.Patch.PlatformFix.  note, this alert should only be done in the first .1 PlatformFix creation, if already got one or user intentionally said that, just keep going without abort. **Also**, make sure this new platform fix version itself is not a new Pre-release, you just swap the Assets and append a small tip on the description (and release date), keep the title Major.Minor.Patch, and do not rewrite/force-push existing tags or published commits.
+
+## 1. Commit: squash only unpushed macOS work
 
 1. Verify the base and working tree:
    ```bash
    git fetch origin
-   git rev-parse main origin/main
    git status --short
+   git log --oneline --decorate origin/macos..HEAD 2>/dev/null || true
    ```
    Do not commit `dist/`, logs, credentials, or local benchmark artifacts.
-2. Squash the existing macOS commits plus current changes into a single commit
-   whose parent is `main`:
+2. Determine the base:
+   - If `origin/macos` exists, the base is **`origin/macos`**. Squash only the
+     unpushed commits after it. Never reset to `main` when `main` is behind
+     `origin/macos` — that would rewrite already-published macOS history.
+   - Only when `origin/macos` does not exist (the very first release) may the
+     base be `main`.
    ```bash
-   git reset --soft main
+   BASE=$(git rev-parse --verify origin/macos 2>/dev/null || git rev-parse main)
+   git merge-base --is-ancestor "$BASE" HEAD
+   git reset --soft "$BASE"
    git add -A
    git status --short
-   git commit -m "feat(macos): port yuSnip to macOS and prepare v<version> release"
+   git commit -m "feat(macos): prepare v<version> release and polish macOS port"
    ```
-   If `git reset --soft main` would drop a needed file, check `git status` before
-   committing. `git diff --cached --stat` must contain only source/docs/tools
-   for the macOS delivery.
-3. Confirm the history:
+   `git diff --cached --stat` must contain only source/docs/tools/release files
+   for the new macOS work. The new commit's parent must be `$BASE`.
+3. Confirm the history and that no published commit was rewritten:
    ```bash
+   test "$(git rev-parse HEAD^)" = "$BASE"
    git log --oneline --decorate -3
    ```
 
@@ -89,13 +99,14 @@ VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' \
 ## 3. Push the macos branch
 
 ```bash
-git push -u origin macos
+git push origin macos
 ```
 
-If the remote `macos` branch already exists with different history because the
-branch was squashed, use `git push --force-with-lease origin macos` only after
-confirming the remote tip is the old macOS branch (never force-push `main`).
-Verify the branch tip matches local `HEAD`:
+The push must be a normal fast-forward on top of `origin/macos`. **Never
+force-push or rewrite already-published `macos` commits** (`--force`,
+`--force-with-lease`, or rebasing onto `main` are forbidden here). If the push is
+rejected, stop and inspect the remote history instead of forcing. Verify the
+branch tip matches local `HEAD`:
 `git ls-remote --heads origin macos`.
 
 ## 4. Create the GitHub Pre-release

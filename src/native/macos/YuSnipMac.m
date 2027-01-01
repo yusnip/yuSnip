@@ -1171,6 +1171,9 @@ typedef void (*YsmHotKeyCallback)(uint32_t id);
 static YsmHotKeyCallback g_hotKeyCallback = NULL;
 static CFMachPortRef g_hotKeyTap = NULL;
 static __weak NSWindow *g_overlayWindow = nil;
+static __weak NSWindow *g_textInputOverlay = nil;
+static NSRunningApplication *g_textInputPreviousApp = nil;
+static BOOL g_textInputPreviousCanBecomeKey = NO;
 static uint32_t g_hotKeyRefSeq = 1;
 
 typedef struct YsmHotKeyDef { uint32_t refValue; uint32_t id; uint32_t modifiers; uint32_t keyCode; int active; } YsmHotKeyDef;
@@ -1198,10 +1201,19 @@ static CGEventRef YsmHotKeyTapCallback(CGEventTapProxy proxy, CGEventType type, 
     // app keeps focus and its traffic lights stay lit); forward keyboard events directly into
     // the overlay window and swallow them so they never leak into the foreground app.
     NSWindow *overlay = g_overlayWindow;
-    if (overlay && overlay.isVisible && (type == kCGEventKeyDown || type == kCGEventKeyUp || type == kCGEventFlagsChanged)) {
-        NSEvent *ne = [NSEvent eventWithCGEvent:event];
-        if (ne) [overlay sendEvent:ne];
-        return NULL;
+    if (overlay && overlay.isVisible) {
+        // 文字编辑期间遮罩会临时激活并成为 key window：让按键走系统正常派发链，
+        // 输入法（中文候选窗/上屏）才能绑定到真正的 key window 与第一响应者。
+        if (g_textInputOverlay == overlay) return event;
+        if (type == kCGEventKeyDown || type == kCGEventKeyUp || type == kCGEventFlagsChanged) {
+            NSEvent *ne = [NSEvent eventWithCGEvent:event];
+            if (ne) [overlay sendEvent:ne];
+            // Never swallow modifier state changes: the foreground app and other event taps
+            // (e.g. Quicker) track key up through flagsChanged. Dropping Shift/Cmd releases while
+            // the overlay is visible leaves those apps believing the modifier is still held.
+            if (type == kCGEventFlagsChanged) return event;
+            return NULL;
+        }
     }
     if (type != kCGEventKeyDown) return event;
     CGKeyCode key = (CGKeyCode)CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode);
@@ -1268,6 +1280,183 @@ int32_t ysm_hotkey_unregister(uint32_t ref)
     }
     pthread_mutex_unlock(&g_hotKeyLock);
     return 0;
+}
+
+#pragma mark - Recording input monitor (keycap / mouse ripple, listen-only)
+
+typedef void (*YsmRecordInputCallback)(int32_t kind, int32_t a, int32_t b, double x, double y);
+static YsmRecordInputCallback g_recordInputCallback = NULL;
+static CFMachPortRef g_recordInputTap = NULL;
+
+enum {
+    YsmRecordKindKeyDown = 1,
+    YsmRecordKindKeyUp = 2,
+    YsmRecordKindMouseDown = 3,
+    YsmRecordKindMouseUp = 4,
+    YsmRecordKindMouseMove = 5,
+    YsmRecordKindMouseWheel = 6,
+};
+
+// mac keyCode (kVK_*) -> Windows virtual-key code used by RecordFlow's keycap builder.
+static int32_t YsmWinVkFromMacKeyCode(CGKeyCode kc)
+{
+    switch (kc) {
+        case 0: return 0x41; case 11: return 0x42; case 8: return 0x43; case 2: return 0x44;
+        case 14: return 0x45; case 3: return 0x46; case 5: return 0x47; case 4: return 0x48;
+        case 34: return 0x49; case 38: return 0x4A; case 40: return 0x4B; case 37: return 0x4C;
+        case 46: return 0x4D; case 45: return 0x4E; case 31: return 0x4F; case 35: return 0x50;
+        case 12: return 0x51; case 15: return 0x52; case 1: return 0x53; case 17: return 0x54;
+        case 32: return 0x55; case 9: return 0x56; case 13: return 0x57; case 7: return 0x58;
+        case 16: return 0x59; case 6: return 0x5A;
+        case 29: return 0x30; case 18: return 0x31; case 19: return 0x32; case 20: return 0x33;
+        case 21: return 0x34; case 23: return 0x35; case 22: return 0x36; case 26: return 0x37;
+        case 28: return 0x38; case 25: return 0x39;
+        case 122: return 0x70; case 120: return 0x71; case 99: return 0x72; case 118: return 0x73;
+        case 96: return 0x74; case 97: return 0x75; case 98: return 0x76; case 100: return 0x77;
+        case 101: return 0x78; case 109: return 0x79; case 103: return 0x7A; case 111: return 0x7B;
+        case 49: return 0x20;   // space
+        case 48: return 0x09;   // tab
+        case 36: case 76: return 0x0D; // return / keypad enter
+        case 53: return 0x1B;   // esc
+        case 51: return 0x08;   // delete (backspace)
+        case 117: return 0x2E;  // forward delete
+        case 115: return 0x24;  // home
+        case 119: return 0x23;  // end
+        case 116: return 0x21;  // page up
+        case 121: return 0x22;  // page down
+        case 123: return 0x25;  // left
+        case 126: return 0x26;  // up
+        case 124: return 0x27;  // right
+        case 125: return 0x28;  // down
+        case 41: return 0xBA; case 24: return 0xBB; case 43: return 0xBC; case 27: return 0xBD;
+        case 47: return 0xBE; case 44: return 0xBF; case 50: return 0xC0; case 33: return 0xDB;
+        case 42: return 0xDC; case 30: return 0xDD; case 39: return 0xDE;
+        case 82: return 0x60; case 83: return 0x61; case 84: return 0x62; case 85: return 0x63;
+        case 86: return 0x64; case 87: return 0x65; case 88: return 0x66; case 89: return 0x67;
+        case 91: return 0x68; case 92: return 0x69; case 67: return 0x6A; case 69: return 0x6B;
+        case 78: return 0x6D; case 75: return 0x6E; case 65: return 0x6F; case 71: return 0x90;
+        // Modifiers follow yuSnip's semantic mapping: ⌘ -> Ctrl, ⌃ -> Win/Control.
+        case 55: case 54: return 0x11; // command -> VK_CONTROL
+        case 56: case 60: return 0x10; // shift
+        case 58: case 61: return 0x12; // option
+        case 59: case 62: return 0x5B; // control -> VK_LWIN
+        case 57: return 0x14;          // caps lock
+        case 114: return 0x2D;         // help/insert
+        default: return 0;
+    }
+}
+
+static uint32_t YsmModifierMaskForMacKeyCode(CGKeyCode kc)
+{
+    switch (kc) {
+        case 55: case 54: return kCGEventFlagMaskCommand;
+        case 56: case 60: return kCGEventFlagMaskShift;
+        case 58: case 61: return kCGEventFlagMaskAlternate;
+        case 59: case 62: return kCGEventFlagMaskControl;
+        case 57: return kCGEventFlagMaskAlphaShift;
+        default: return 0;
+    }
+}
+
+static CGEventRef YsmRecordInputTapCallback(CGEventTapProxy proxy, CGEventType type, CGEventRef event, void *userData)
+{
+    if (type == kCGEventTapDisabledByTimeout || type == kCGEventTapDisabledByUserInput) {
+        if (g_recordInputTap) CGEventTapEnable(g_recordInputTap, true);
+        return event;
+    }
+    YsmRecordInputCallback cb = g_recordInputCallback;
+    if (!cb) return event;
+
+    switch (type) {
+        case kCGEventKeyDown:
+        case kCGEventKeyUp: {
+            CGKeyCode kc = (CGKeyCode)CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode);
+            int32_t vk = YsmWinVkFromMacKeyCode(kc);
+            if (vk) cb(type == kCGEventKeyDown ? YsmRecordKindKeyDown : YsmRecordKindKeyUp, vk, 0, 0, 0);
+            break;
+        }
+        case kCGEventFlagsChanged: {
+            CGKeyCode kc = (CGKeyCode)CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode);
+            int32_t vk = YsmWinVkFromMacKeyCode(kc);
+            uint32_t mask = YsmModifierMaskForMacKeyCode(kc);
+            if (vk && mask) {
+                bool down = (CGEventGetFlags(event) & mask) != 0;
+                cb(down ? YsmRecordKindKeyDown : YsmRecordKindKeyUp, vk, 0, 0, 0);
+            }
+            break;
+        }
+        case kCGEventLeftMouseDown:
+        case kCGEventRightMouseDown:
+        case kCGEventOtherMouseDown:
+        case kCGEventLeftMouseUp:
+        case kCGEventRightMouseUp:
+        case kCGEventOtherMouseUp: {
+            CGPoint p = CGEventGetLocation(event);
+            int32_t button = 0;
+            if (type == kCGEventRightMouseDown || type == kCGEventRightMouseUp) {
+                button = 1;
+            } else if (type == kCGEventOtherMouseDown || type == kCGEventOtherMouseUp) {
+                int64_t raw = CGEventGetIntegerValueField(event, kCGMouseEventButtonNumber);
+                if (raw != 2) break; // middle button only; side buttons are ignored
+                button = 2;
+            }
+            bool down = type == kCGEventLeftMouseDown || type == kCGEventRightMouseDown || type == kCGEventOtherMouseDown;
+            cb(down ? YsmRecordKindMouseDown : YsmRecordKindMouseUp, button, 0, p.x, p.y);
+            break;
+        }
+        case kCGEventMouseMoved:
+        case kCGEventLeftMouseDragged:
+        case kCGEventRightMouseDragged:
+        case kCGEventOtherMouseDragged: {
+            CGPoint p = CGEventGetLocation(event);
+            cb(YsmRecordKindMouseMove, 0, 0, p.x, p.y);
+            break;
+        }
+        case kCGEventScrollWheel: {
+            CGPoint p = CGEventGetLocation(event);
+            int32_t dy = (int32_t)CGEventGetIntegerValueField(event, kCGScrollWheelEventPointDeltaAxis1);
+            if (dy == 0) dy = (int32_t)CGEventGetIntegerValueField(event, kCGScrollWheelEventDeltaAxis1);
+            if (dy != 0) cb(YsmRecordKindMouseWheel, dy, 0, p.x, p.y);
+            break;
+        }
+        default:
+            break;
+    }
+    return event;
+}
+
+int32_t ysm_record_input_start(YsmRecordInputCallback cb)
+{
+    g_recordInputCallback = cb;
+    if (g_recordInputTap) return 1;
+    CGEventMask keyMask = CGEventMaskBit(kCGEventKeyDown) | CGEventMaskBit(kCGEventKeyUp)
+        | CGEventMaskBit(kCGEventFlagsChanged);
+    CGEventMask mouseMask = CGEventMaskBit(kCGEventLeftMouseDown) | CGEventMaskBit(kCGEventLeftMouseUp)
+        | CGEventMaskBit(kCGEventRightMouseDown) | CGEventMaskBit(kCGEventRightMouseUp)
+        | CGEventMaskBit(kCGEventOtherMouseDown) | CGEventMaskBit(kCGEventOtherMouseUp)
+        | CGEventMaskBit(kCGEventMouseMoved) | CGEventMaskBit(kCGEventLeftMouseDragged)
+        | CGEventMaskBit(kCGEventRightMouseDragged) | CGEventMaskBit(kCGEventOtherMouseDragged)
+        | CGEventMaskBit(kCGEventScrollWheel);
+    g_recordInputTap = CGEventTapCreate(kCGHIDEventTap, kCGHeadInsertEventTap, kCGEventTapOptionListenOnly,
+                                        keyMask | mouseMask, &YsmRecordInputTapCallback, NULL);
+    if (!g_recordInputTap) return 0;
+    CFRunLoopSourceRef src = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, g_recordInputTap, 0);
+    if (!src) { CFRelease(g_recordInputTap); g_recordInputTap = NULL; return 0; }
+    CFRunLoopAddSource(CFRunLoopGetMain(), src, kCFRunLoopDefaultMode);
+    CFRelease(src);
+    CGEventTapEnable(g_recordInputTap, true);
+    return 1;
+}
+
+void ysm_record_input_stop(void)
+{
+    if (g_recordInputTap) {
+        CGEventTapEnable(g_recordInputTap, false);
+        CFMachPortInvalidate(g_recordInputTap);
+        CFRelease(g_recordInputTap);
+        g_recordInputTap = NULL;
+    }
+    g_recordInputCallback = NULL;
 }
 
 #pragma mark - Global right-click monitor (for click-through stickers)
@@ -2414,6 +2603,61 @@ void ysm_overlay_present(void *nsWindow, double x, double y, double w, double h)
         [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
         g_overlayWindow = win;
         [win orderFrontRegardless];
+    }
+}
+
+// 文字编辑（含系统输入法）要求遮挡层短暂成为应用的 key window：非激活遮罩收不到
+// IME 的上屏/候选窗定位。进入编辑时临时激活并把遮罩设为 key，退出时还原并切回原前台应用。
+static void YsmSetWindowCanBecomeKey(NSWindow *win, BOOL value)
+{
+    if (!win) return;
+    SEL sel = NSSelectorFromString(@"setCanBecomeKeyWindow:");
+    if ([win respondsToSelector:sel]) {
+        void (*fn)(id, SEL, BOOL) = (void (*)(id, SEL, BOOL))objc_msgSend;
+        fn(win, sel, value);
+    }
+}
+
+void ysm_overlay_begin_text_input(void *nsWindow)
+{
+    @autoreleasepool {
+        NSWindow *win = YsmGetNSWindow(nsWindow);
+        if (!win) return;
+        if (g_textInputOverlay == win) return;
+        if (g_textInputOverlay != nil) return;
+        pid_t selfPid = [[NSProcessInfo processInfo] processIdentifier];
+        BOOL wasActive = [NSApp isActive];
+        NSRunningApplication *front = [[NSWorkspace sharedWorkspace] frontmostApplication];
+        g_textInputPreviousApp = (!wasActive && front && front.processIdentifier != selfPid) ? front : nil;
+        g_textInputOverlay = win;
+        g_textInputPreviousCanBecomeKey = [win canBecomeKeyWindow];
+        YsmSetWindowCanBecomeKey(win, YES);
+        if ([win respondsToSelector:@selector(_setPreventsActivation:)]) [win _setPreventsActivation:NO];
+        if ([win respondsToSelector:@selector(_setAvoidsActivation:)]) [win _setAvoidsActivation:NO];
+        [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+        [NSApp activateIgnoringOtherApps:YES];
+        [win makeKeyAndOrderFront:nil];
+    }
+}
+
+void ysm_overlay_end_text_input(void *nsWindow)
+{
+    @autoreleasepool {
+        NSWindow *win = g_textInputOverlay;
+        if (!win) return;
+        if (nsWindow) {
+            NSWindow *arg = YsmGetNSWindow(nsWindow);
+            if (arg && arg != win) return;
+        }
+        g_textInputOverlay = nil;
+        YsmSetWindowCanBecomeKey(win, g_textInputPreviousCanBecomeKey);
+        if ([win respondsToSelector:@selector(_setPreventsActivation:)]) [win _setPreventsActivation:YES];
+        if ([win respondsToSelector:@selector(_setAvoidsActivation:)]) [win _setAvoidsActivation:YES];
+        NSRunningApplication *prev = g_textInputPreviousApp;
+        g_textInputPreviousApp = nil;
+        BOOL stillOurs = [NSApp isActive];
+        if (prev && !prev.terminated && stillOurs)
+            [prev activateWithOptions:NSApplicationActivateIgnoringOtherApps];
     }
 }
 

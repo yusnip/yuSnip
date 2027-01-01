@@ -6,8 +6,8 @@
   <key>CFBundleName</key><string>yuSnip</string>
   <key>CFBundleDisplayName</key><string>yuSnip</string>
   <key>CFBundleIdentifier</key><string>top.yusnip.yuSnip</string>
-  <key>CFBundleVersion</key><string>1.7.8</string>
-  <key>CFBundleShortVersionString</key><string>1.7.8</string>
+  <key>CFBundleVersion</key><string>1.7.8.1</string>
+  <key>CFBundleShortVersionString</key><string>1.7.8.1</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleSignature</key><string>????</string>
   <key>CFBundleExecutable</key><string>yuSnip</string>

@@ -12,7 +12,7 @@
     <NoWarn>CA1416;IL2104;IL3000;AVLN3001;CS0618;CS0414;CS0169;CS0649;CS0436</NoWarn>
     <RootNamespace>ScreenCaptureTool</RootNamespace>
     <AssemblyName>yuSnip</AssemblyName>
-    <Version>1.7.8</Version>
+    <Version>1.7.8.1</Version>
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
     <EnableDefaultAvaloniaItems>false</EnableDefaultAvaloniaItems>
     <DefineConstants>$(DefineConstants);MACOS</DefineConstants>

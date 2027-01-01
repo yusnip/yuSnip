@@ -941,6 +941,10 @@ public partial class CaptureWindow : Window
         PointerReleased += OnOverlayCanvasPointerReleased;
         AddHandler(KeyDownEvent, Text.OnTextEditingKeyDown, RoutingStrategies.Tunnel | RoutingStrategies.Bubble, true);
         AddHandler(KeyUpEvent, Text.OnTextEditingKeyUp, RoutingStrategies.Tunnel | RoutingStrategies.Bubble, true);
+#if MACOS
+        AddHandler(GotFocusEvent, OnMacTextInputFocusChanged, RoutingStrategies.Bubble, true);
+        AddHandler(LostFocusEvent, OnMacTextInputFocusChanged, RoutingStrategies.Bubble, true);
+#endif
 
             SelectionLayer.PropertyChanged += (_, e) =>
             {
@@ -4474,6 +4478,9 @@ public partial class CaptureWindow : Window
 
     protected override void OnClosing(WindowClosingEventArgs e)
     {
+#if MACOS
+        EndMacTextInput();
+#endif
         IntPtr closingHwnd = _openedHwnd != IntPtr.Zero ? _openedHwnd : GetWindowHwnd();
         if (_topmostGuardArmed && closingHwnd != IntPtr.Zero)
         {

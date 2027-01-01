@@ -9,6 +9,10 @@
 #   --release (default)  Release build; --debug builds Debug.
 #   --notarize           After building, run tools/sign-notarize-macos.sh for both apps
 #                        (codesign Developer ID + notarytool + staple + spctl + archives).
+# Without --notarize, the bundles are still signed locally with the Developer ID
+# identity when available (no notarization/staple), so rebuilds keep the same
+# designated requirement and macOS TCC permissions survive. Set SIGN_IDENTITY
+# to override, or LOCAL_SIGN=0 to skip local signing.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -206,7 +210,37 @@ for spec in "$APP_ARM:arm64" "$APP_X64:x86_64"; do
   echo "    $app -> $got"
 done
 
-echo "[7/7] Done: $APP_ARM and $APP_X64"
+echo "[7/8] Signing bundles locally with Developer ID (no notarization)..."
+LOCAL_SIGN="${LOCAL_SIGN:-1}"
+SIGN_IDENTITY="${SIGN_IDENTITY:-Developer ID Application: Darcy xg (GM63B4YUA7)}"
+ENT="$SRC/ScreenCaptureTool.Mac/yuSnip.entitlements"
+if [ "$NOTARIZE" = "0" ] && [ "$LOCAL_SIGN" = "1" ]; then
+  IDENTITIES_TMP=$(mktemp "${TMPDIR:-/tmp}/yusnip-local-identities.XXXXXX")
+  if security find-identity -v -p codesigning > "$IDENTITIES_TMP" 2>/dev/null \
+      && grep -Fq "$SIGN_IDENTITY" "$IDENTITIES_TMP"; then
+    for app in "$APP_ARM" "$APP_X64"; do
+      # Sign nested Mach-O payloads first, then the bundle itself so Info.plist
+      # (top.yusnip.yuSnip) is bound and the designated requirement stays stable.
+      find "$app/Contents" -type f -print0 | while IFS= read -r -d '' f; do
+        if file -b "$f" | grep -q "Mach-O"; then
+          if [ "$f" = "$app/Contents/MacOS/yuSnip" ]; then continue; fi
+          codesign --force --options runtime --timestamp=none --sign "$SIGN_IDENTITY" "$f" >/dev/null 2>&1
+        fi
+      done
+      codesign --force --options runtime --timestamp=none --entitlements "$ENT" --sign "$SIGN_IDENTITY" "$app"
+      codesign --verify --deep --strict --verbose=2 "$app" 2>&1 | tail -1
+    done
+    echo "    local signed (no notarization): $SIGN_IDENTITY"
+  else
+    echo "    WARN: signing identity not found; leaving bundles ad-hoc (TCC may re-prompt after rebuilds)" >&2
+    echo "    identity: $SIGN_IDENTITY (set SIGN_IDENTITY or LOCAL_SIGN=0 to adjust)" >&2
+  fi
+  rm -f "$IDENTITIES_TMP"
+elif [ "$NOTARIZE" = "1" ]; then
+  echo "    skipped: --notarize runs the release signing/notarization flow below"
+fi
+
+echo "[8/8] Done: $APP_ARM and $APP_X64"
 if [ "$NOTARIZE" = "1" ]; then
   bash "$ROOT/tools/sign-notarize-macos.sh"
 fi

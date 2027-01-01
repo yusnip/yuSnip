@@ -1853,7 +1853,7 @@
                                             <Grid Classes="fieldRow" ColumnDefinitions="*,Auto">
                                                 <StackPanel Classes="fieldInfo" Grid.Column="0" VerticalAlignment="Center">
                                                     <TextBlock Text="光标入画" Classes="fieldLabel" />
-                                                    <TextBlock Text="鼠标是否进画面。关闭后成品里没有鼠标，点击涟漪也看不见。" Classes="fieldHint" />
+                                                    <TextBlock Text="系统光标是否进画面。关闭后成品里没有系统光标，点击涟漪与按键显示仍可单独开启。" Classes="fieldHint" />
                                                 </StackPanel>
                                                 <controls:ContinuousBorder Grid.Column="1" Classes="segmentedGroup">
                                                     <StackPanel Orientation="Horizontal">
@@ -1863,9 +1863,9 @@
                                                     </StackPanel>
                                                 </controls:ContinuousBorder>
                                             </Grid>
-                                            <controls:ContinuousBorder Classes="softDivider" />
+                                            <controls:ContinuousBorder x:Name="DivRecCursor" Classes="softDivider" />
 
-                                            <Grid Classes="fieldRow" ColumnDefinitions="*,Auto">
+                                            <Grid x:Name="RowRecCapture" Classes="fieldRow" ColumnDefinitions="*,Auto">
                                                 <StackPanel Classes="fieldInfo" Grid.Column="0" VerticalAlignment="Center">
                                                     <TextBlock Text="画面采集方式" Classes="fieldLabel" />
                                                     <TextBlock Text="用于 FFmpeg：推荐 DXGI，兼容 GDI。Windows 原生使用 GDI。" Classes="fieldHint" TextWrapping="Wrap" />
@@ -1878,7 +1878,7 @@
                                                     </StackPanel>
                                                 </controls:ContinuousBorder>
                                             </Grid>
-                                            <controls:ContinuousBorder Classes="softDivider" />
+                                            <controls:ContinuousBorder x:Name="DivRecCapture" Classes="softDivider" />
                                             <Grid x:Name="RecEngineRow" Classes="fieldRow" ColumnDefinitions="*,Auto">
                                                 <StackPanel Classes="fieldInfo" Grid.Column="0" VerticalAlignment="Center">
                                                     <TextBlock Text="录制引擎" Classes="fieldLabel" />
@@ -3708,7 +3708,7 @@
                                             </Grid>
                                             <StackPanel Grid.Row="6" Spacing="12">
                                                 <controls:ContinuousBorder Classes="softDivider" />
-                                                <TextBlock Text=".NET 10 · C# 14 · Avalonia UI" Classes="fieldHint" Margin="0" TextWrapping="Wrap" />
+                                                <TextBlock Text=".NET · C# · Avalonia UI" Classes="fieldHint" Margin="0" TextWrapping="Wrap" />
                                             </StackPanel>
                                         </Grid>
                                     </controls:ContinuousBorder>
@@ -3750,7 +3750,7 @@
                                                 <controls:SelectableMarkdownTextBlock x:Name="TxtAboutChangelog" BaseFontSize="13" />
                                             </ScrollViewer>
                                         </controls:ContinuousBorder>
-                                        <controls:ContinuousBorder Classes="softDivider" />
+                                        <controls:ContinuousBorder x:Name="DividerUpdateMode" Classes="softDivider" />
                                         <Grid x:Name="RowUpdateMode" Classes="fieldRow" ColumnDefinitions="*,Auto">
                                             <StackPanel Classes="fieldInfo" Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
                                                 <TextBlock Text="自动更新" Classes="fieldLabel" />

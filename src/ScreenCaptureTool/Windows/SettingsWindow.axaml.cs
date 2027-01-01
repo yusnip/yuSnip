@@ -143,6 +143,8 @@ public partial class SettingsWindow : Window
     private TaskCompletionSource? _firstShowPrewarmTcs;
     private IDisposable? _firstShowPrewarmTimeout;
     private bool _settingsDirtyWhileHidden;
+    private readonly double _defaultWindowWidth;
+    private readonly double _defaultWindowHeight;
 
     internal bool IsOpenToUser => IsVisible && !_preparingForFirstShow;
     public event EventHandler? HiddenByUser;
@@ -176,6 +178,8 @@ public partial class SettingsWindow : Window
             }
         }
         InitializeComponent();
+        _defaultWindowWidth = Width > 0 ? Width : 1080;
+        _defaultWindowHeight = Height > 0 ? Height : 760;
         TxtSearchHotKeyHint.Text = MacAware.PrimaryKeyLabel + " K";
         RadGuidelineModeHoldAlt.Content = "按住 " + MacAware.AltKeyLabel;
         RadCrosshairModeHoldAlt.Content = "按住 " + MacAware.AltKeyLabel;
@@ -190,13 +194,32 @@ public partial class SettingsWindow : Window
         // 「管理员模式」是 Windows 提权概念（macOS 无 UAC / 计划任务），整行隐藏
         RowAdminMode.IsVisible = false;
         DividerAdminMode.IsVisible = false;
+        // 录制引擎/画面采集方式只在 Windows 生效；macOS 固定走 MacRecordingSession（ScreenCaptureKit + FFmpeg），
+        // 不向用户暴露无法选择的 Windows/GDI/DXGI 选项。
+        RowRecCapture.IsVisible = false;
+        DivRecCursor.IsVisible = false;
+        DivRecCapture.IsVisible = false;
+        RecEngineRow.IsVisible = false;
         // macOS 开机启动走用户级 LaunchAgent（~/Library/LaunchAgents），不弹终端、不涉及管理员模式。
         TxtRunOnStartupHint.Text = "登录 macOS 后在后台自动启动 yuSnip（写入用户级 LaunchAgent，不弹出终端窗口）。";
-        // macOS 版暂不提供应用内自动更新：隐藏检查更新/自动更新入口，避免下载 Windows 更新包。
-        BtnAboutCheckUpdate.IsVisible = false;
+        // macOS 版不提供应用内更新：更新入口改为前往 GitHub Release 下载新版。
+        BtnAboutCheckUpdate.Content = "前往 GitHub Release";
         RowUpdateMode.IsVisible = false;
-        BtnOverviewUpdate.IsVisible = false;
-        TxtOverviewUpdate.Text = "macOS 版暂不支持应用内更新";
+        DividerUpdateMode.IsVisible = false;
+        BtnOverviewUpdate.IsVisible = true;
+        BtnOverviewUpdate.Content = new TextBlock
+        {
+            Text = "前往 GitHub Release",
+            TextWrapping = TextWrapping.Wrap,
+            TextAlignment = TextAlignment.Center,
+            LineHeight = 14,
+        };
+        BtnOverviewUpdate.HorizontalAlignment = HorizontalAlignment.Stretch;
+        BtnOverviewUpdate.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+        BtnOverviewUpdate.Height = double.NaN;
+        BtnOverviewUpdate.MaxHeight = double.PositiveInfinity;
+        BtnOverviewUpdate.Padding = new Thickness(6, 1);
+        TxtOverviewUpdate.IsVisible = false;
         TxtOverviewUpdate.Classes.Set("busy", false);
         TxtOverviewUpdate.Classes.Set("error", false);
         ToolTip.SetTip(TxtOverviewUpdate, null);
@@ -358,6 +381,10 @@ public partial class SettingsWindow : Window
         try
         {
             Show();
+            // macOS 离屏 Show 会把 Window.Width/Height 归零，导致隐藏预热窗退化为 MinWidth×MinHeight，
+            // 用户首次打开就变成最小尺寸。这里立即恢复设计默认尺寸，后续 Fit 再按屏幕钳制。
+            if (!(Width > 0)) Width = _defaultWindowWidth;
+            if (!(Height > 0)) Height = _defaultWindowHeight;
         }
         catch (Exception ex)
         {
@@ -408,7 +435,8 @@ public partial class SettingsWindow : Window
             var (work, scale) = ResolveTargetWorkAreaAndScaling();
             if (work.Width > 0 && work.Height > 0)
             {
-                var (tw, th, x, y) = ComputeCenteredPlacement(work, scale, Width, Height, MinWidth, MinHeight);
+                var (desiredWidth, desiredHeight) = ResolveDesiredWindowSize();
+                var (tw, th, x, y) = ComputeCenteredPlacement(work, scale, desiredWidth, desiredHeight, MinWidth, MinHeight);
                 IntPtr hwnd = TryGetPlatformHandle()?.Handle ?? IntPtr.Zero;
                 if (hwnd != IntPtr.Zero && NativeMethods.GetWindowRect(hwnd, out var rc) && rc.Width > 0 && rc.Height > 0)
                 {
@@ -697,6 +725,16 @@ public partial class SettingsWindow : Window
     /// 按打开瞬间鼠标所在屏幕工作区（DIP）钳制窗口尺寸并无条件居中，
     /// 避免在副屏打开时跑回主屏或在高 DPI 小屏下超出屏幕。
     /// </summary>
+    private (double Width, double Height) ResolveDesiredWindowSize()
+    {
+        double w = Width > 0 ? Width : _defaultWindowWidth;
+        double h = Height > 0 ? Height : _defaultWindowHeight;
+        // 预热窗在 macOS 上可能被压到恰好等于 MinWidth/MinHeight，恢复默认尺寸。
+        if (w <= MinWidth + 0.5 && _defaultWindowWidth > MinWidth + 0.5) w = _defaultWindowWidth;
+        if (h <= MinHeight + 0.5 && _defaultWindowHeight > MinHeight + 0.5) h = _defaultWindowHeight;
+        return (w, h);
+    }
+
     private void FitWindowToScreen()
     {
         try
@@ -704,8 +742,9 @@ public partial class SettingsWindow : Window
             var (work, scale) = ResolveTargetWorkAreaAndScaling();
             if (work.Width <= 0 || work.Height <= 0) return;
 
+            var (desiredWidth, desiredHeight) = ResolveDesiredWindowSize();
             var (targetWidth, targetHeight, x, y) = ComputeCenteredPlacement(
-                work, scale, Width, Height, MinWidth, MinHeight);
+                work, scale, desiredWidth, desiredHeight, MinWidth, MinHeight);
 
             ArmInitialPositionGuard(work);
             _selfPositioning = true;
@@ -756,8 +795,9 @@ public partial class SettingsWindow : Window
 
             _guardWorkArea = work;
             double actualScale = MacAware.EffectiveScaling(this) > 0 ? MacAware.EffectiveScaling(this) : 1.0;
+            var (desiredWidth, desiredHeight) = ResolveDesiredWindowSize();
             var (targetWidth, targetHeight, x, y) = ComputeCenteredPlacement(
-                work, actualScale, Width, Height, MinWidth, MinHeight);
+                work, actualScale, desiredWidth, desiredHeight, MinWidth, MinHeight);
 
             _selfPositioning = true;
             try
@@ -2326,7 +2366,7 @@ public partial class SettingsWindow : Window
     {
         if (OperatingSystem.IsMacOS())
         {
-            ShowStatus("macOS 版暂不支持应用内更新，请前往 GitHub Releases 下载新版本。");
+            OpenUrl("https://github.com/yusnip/yuSnip/releases");
             return;
         }
         var win = new UpdateWindow(silentAutoCheck: false);
@@ -8874,29 +8914,32 @@ public partial class SettingsWindow : Window
             Page = SettingsPage.Interact,
             Category = "录屏",
             Title = "光标入画",
-            Description = "系统硬件光标是否进画面。关闭后成品里没有鼠标，点击涟漪也一并看不见。",
+            Description = "系统硬件光标是否进画面。关闭后成品里没有系统光标，点击涟漪与按键显示仍可单独开启。",
             Keywords = "guangbiao keshihua cursor ruzhua lianyi 光标 鼠标 入画 可视化 涟漪",
             PrepareAction = () => SwitchTab(RadInteractTabRecord),
             GetTarget = () => RadRecCursorOn
         });
-        _searchIndex.Add(new SettingSearchItem
+        if (!OperatingSystem.IsMacOS())
         {
-            Id = "record.capture_source",
-            Page = SettingsPage.Interact,
-            Category = "录屏",
-            Title = "画面采集方式",
-            Description = "用于 FFmpeg：推荐 DXGI，兼容 GDI。Windows 原生使用 GDI。",
-            Keywords = "huamian caiji dda dxgi gdi zhuaping 画面采集方式 采集方式 桌面复制 硬件加速 黑屏 冻结 兼容",
-            PrepareAction = () => SwitchTab(RadInteractTabRecord),
-            GetTarget = () => RadRecCapAuto
-        });
-        _searchIndex.Add(new SettingSearchItem
-        {
-            Id = "record.engine", Page = SettingsPage.Interact, Category = "录屏", Title = "录制引擎",
-            Description = "自动优先 Windows；FFmpeg 可以使用默认组件或自定义目录。",
-            Keywords = "luping luzhi yinqing windows ffmpeg 原生 系统 录制引擎 免安装",
-            PrepareAction = () => SwitchTab(RadInteractTabRecord), GetTarget = () => RadRecEngineAuto
-        });
+            _searchIndex.Add(new SettingSearchItem
+            {
+                Id = "record.capture_source",
+                Page = SettingsPage.Interact,
+                Category = "录屏",
+                Title = "画面采集方式",
+                Description = "用于 FFmpeg：推荐 DXGI，兼容 GDI。Windows 原生使用 GDI。",
+                Keywords = "huamian caiji dda dxgi gdi zhuaping 画面采集方式 采集方式 桌面复制 硬件加速 黑屏 冻结 兼容",
+                PrepareAction = () => SwitchTab(RadInteractTabRecord),
+                GetTarget = () => RadRecCapAuto
+            });
+            _searchIndex.Add(new SettingSearchItem
+            {
+                Id = "record.engine", Page = SettingsPage.Interact, Category = "录屏", Title = "录制引擎",
+                Description = "自动优先 Windows；FFmpeg 可以使用默认组件或自定义目录。",
+                Keywords = "luping luzhi yinqing windows ffmpeg 原生 系统 录制引擎 免安装",
+                PrepareAction = () => SwitchTab(RadInteractTabRecord), GetTarget = () => RadRecEngineAuto
+            });
+        }
         _searchIndex.Add(new SettingSearchItem
         {
             Id = "record.mic_volume",
@@ -9216,6 +9259,7 @@ public partial class SettingsWindow : Window
             DependencyManager.Get(DepIds.Ocr),
             DependencyManager.Get(DepIds.Matting),
             DependencyManager.Get(DepIds.Inpaint),
+            DependencyManager.Get(DepIds.Ffmpeg),
         };
 #else
         var list = new List<DepSnapshot>
@@ -9315,11 +9359,7 @@ public partial class SettingsWindow : Window
 
     private async Task CheckOverviewUpdateAsync()
     {
-        if (OperatingSystem.IsMacOS())
-        {
-            TxtOverviewUpdate.Text = "macOS 版暂不支持应用内更新";
-            return;
-        }
+        if (OperatingSystem.IsMacOS()) return;
         if (!_runtimeEnabled || _overviewClosed || _overviewUpdateBusy) return;
         _overviewUpdateAttempted = true;
         _overviewUpdateBusy = true;
@@ -9361,7 +9401,7 @@ public partial class SettingsWindow : Window
         if (!_runtimeEnabled) return;
         if (OperatingSystem.IsMacOS())
         {
-            ShowStatus("macOS 版暂不支持应用内更新，请前往 GitHub Releases 下载新版本。");
+            OpenUrl("https://github.com/yusnip/yuSnip/releases");
             return;
         }
         if (_overviewUpdateInfo != null && Core.Update.UpdateService.HasNewer(_overviewUpdateInfo))

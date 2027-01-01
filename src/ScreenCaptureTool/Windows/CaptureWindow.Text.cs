@@ -3,6 +3,7 @@ using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Media;
+using Avalonia.Threading;
 using Avalonia.VisualTree;
 using ScreenCaptureTool.Core;
 using ScreenCaptureTool.Core.Capture.Annotations;
@@ -129,6 +130,55 @@ public partial class CaptureWindow : ITextAnnotationHost
         || (_counterOptions?.IsEditingStartValue ?? false) || (_watermarkOptions?.IsEditingContent ?? false);
 
     public void EndActiveTextEditing(string reason = "Unknown") => Text.EndActiveTextEditing(reason);
+
+#if MACOS
+    private bool _macTextInputActive;
+    private bool _macTextInputEndScheduled;
+
+    /// <summary>
+    /// macOS 遮罩默认非激活、不接收正常键盘焦点；进入任何文本框编辑时临时激活遮罩并设为 key，
+    /// 否则系统输入法（中文候选窗、上屏）没有真正的 key window 可绑定，候选窗落在左下角且无法提交。
+    /// 失焦 / 结束编辑时还原并切回原来的前台应用。
+    /// </summary>
+    private void OnMacTextInputFocusChanged(object? sender, RoutedEventArgs e)
+    {
+        if (e.RoutedEvent == GotFocusEvent)
+        {
+            if (e.Source is not Visual v || v.FindAncestorOfType<TextBox>(includeSelf: true) == null) return;
+            _macTextInputEndScheduled = false;
+            if (_macTextInputActive) return;
+            IntPtr hwnd = _openedHwnd != IntPtr.Zero ? _openedHwnd : GetWindowHwnd();
+            if (hwnd == IntPtr.Zero) return;
+            _macTextInputActive = true;
+            try { ScreenCaptureTool.Platform.MacNative.OverlayBeginTextInput(hwnd); } catch { }
+            return;
+        }
+
+        if (e.RoutedEvent == LostFocusEvent)
+        {
+            if (!_macTextInputActive || _macTextInputEndScheduled) return;
+            _macTextInputEndScheduled = true;
+            Dispatcher.UIThread.Post(() =>
+            {
+                _macTextInputEndScheduled = false;
+                if (!_macTextInputActive) return;
+                if (FocusManager?.GetFocusedElement() is Visual focused
+                    && focused.FindAncestorOfType<TextBox>(includeSelf: true) != null)
+                    return;
+                EndMacTextInput();
+            }, DispatcherPriority.Input);
+        }
+    }
+
+    private void EndMacTextInput()
+    {
+        if (!_macTextInputActive) return;
+        _macTextInputActive = false;
+        IntPtr hwnd = _openedHwnd != IntPtr.Zero ? _openedHwnd : GetWindowHwnd();
+        if (hwnd == IntPtr.Zero) return;
+        try { ScreenCaptureTool.Platform.MacNative.OverlayEndTextInput(hwnd); } catch { }
+    }
+#endif
 
     public TextLayerInfo? FindTextInfoFromSource(object? source) => Text.FindTextInfoFromSource(source);
 

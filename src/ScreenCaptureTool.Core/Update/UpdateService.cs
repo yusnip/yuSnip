@@ -56,7 +56,9 @@ namespace ScreenCaptureTool.Core.Update
             try
             {
                 var v = Assembly.GetEntryAssembly()?.GetName().Version;
-                if (v != null) return $"{v.Major}.{v.Minor}.{v.Build}";
+                if (v != null) return v.Revision > 0
+                    ? $"{v.Major}.{v.Minor}.{v.Build}.{v.Revision}"
+                    : $"{v.Major}.{v.Minor}.{v.Build}";
             }
             catch { /* AOT/宿主异常时回退 0.0.0 */ }
             return "0.0.0";

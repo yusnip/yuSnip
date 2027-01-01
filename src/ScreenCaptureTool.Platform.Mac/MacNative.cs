@@ -207,6 +207,11 @@ public static class MacNative
     /// top-left screen points.</summary>
     [DllImport(LibName)] public static extern void ysm_window_set_overlay_frame(IntPtr nsWindow, double x, double y, double w, double h);
     [DllImport(LibName)] public static extern void ysm_overlay_present(IntPtr nsWindow, double x, double y, double w, double h);
+    [DllImport(LibName)] public static extern void ysm_overlay_begin_text_input(IntPtr nsWindow);
+    [DllImport(LibName)] public static extern void ysm_overlay_end_text_input(IntPtr nsWindow);
+
+    public static void OverlayBeginTextInput(IntPtr nsWindow) => ysm_overlay_begin_text_input(nsWindow);
+    public static void OverlayEndTextInput(IntPtr nsWindow) => ysm_overlay_end_text_input(nsWindow);
 
     /// <summary>
     /// Capture the full virtual screen into a 32bpp ARGB System.Drawing.Bitmap.
@@ -243,6 +248,66 @@ public static class MacNative
             includeCursor ? 1 : 0, (byte*)dst, dstStride, errBuf, errBuf.Length);
         return rc != 0;
     }
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    public delegate void YsmRecordInputCallback(int kind, int a, int b, double x, double y);
+    private static YsmRecordInputCallback? s_recordInputCallbackKeepAlive;
+    private static Action<int, int, int, double, double>? s_recordInputHandler;
+    private static (Rectangle Frame, Rectangle Pixels, double Scale)[] s_recordInputDisplays = Array.Empty<(Rectangle, Rectangle, double)>();
+    private static double s_recordInputPrimaryScale = 1.0;
+
+    /// <summary>
+    /// Start the listen-only macOS input tap used for recording keycaps and click ripples.
+    /// The handler receives: kind 1/2=key down/up (a=Win32 VK), 3/4=mouse down/up (a=button 0/1/2),
+    /// 5=mouse move, 6=wheel (a=delta); x/y are screen physical pixels.
+    /// </summary>
+    public static bool StartRecordInputMonitor(Action<int, int, int, double, double> handler)
+    {
+        s_recordInputHandler = handler;
+        var src = GetDisplays();
+        var snap = new (Rectangle Frame, Rectangle Pixels, double Scale)[src.Count];
+        for (int i = 0; i < src.Count; i++)
+        {
+            var d = src[i];
+            double scale = d.Scale > 0 ? d.Scale : 1.0;
+            snap[i] = (d.Frame, GetDisplayPixelRect(d.Frame, scale), scale);
+        }
+        s_recordInputDisplays = snap;
+        s_recordInputPrimaryScale = GetPrimaryScale();
+        s_recordInputCallbackKeepAlive ??= (kind, a, b, x, y) =>
+        {
+            try
+            {
+                var (px, py) = ConvertRecordPointToPixels(x, y);
+                s_recordInputHandler?.Invoke(kind, a, b, px, py);
+            }
+            catch { }
+        };
+        return ysm_record_input_start(s_recordInputCallbackKeepAlive) != 0;
+    }
+
+    public static void StopRecordInputMonitor()
+    {
+        ysm_record_input_stop();
+        s_recordInputHandler = null;
+        s_recordInputDisplays = Array.Empty<(Rectangle, Rectangle, double)>();
+    }
+
+    private static (double X, double Y) ConvertRecordPointToPixels(double x, double y)
+    {
+        for (int i = 0; i < s_recordInputDisplays.Length; i++)
+        {
+            var d = s_recordInputDisplays[i];
+            if (x >= d.Frame.Left && x < d.Frame.Right && y >= d.Frame.Top && y < d.Frame.Bottom)
+                return (d.Pixels.Left + (x - d.Frame.Left) * d.Scale,
+                        d.Pixels.Top + (y - d.Frame.Top) * d.Scale);
+        }
+        double s = s_recordInputPrimaryScale > 0 ? s_recordInputPrimaryScale : 1.0;
+        return (x * s, y * s);
+    }
+
+    [DllImport(LibName)] public static extern int ysm_record_input_start(YsmRecordInputCallback cb);
+    [DllImport(LibName)] public static extern void ysm_record_input_stop();
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     public delegate void YsmScrollCallback(int dx, int dy, int shiftDown);

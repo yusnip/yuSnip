@@ -133,10 +133,9 @@ public static class RecordFlow
             && FfmpegLocator.TryFind(null) == null) EnsureFfmpegGuidance();
 
         _pendingOpt = opt;
-        // 🟠 涟漪必须带光标：设置页那条三档分段（关 / 光标 / 光标+涟漪）已保证不会出现"涟漪开、光标关"，
-        //    但参数条那两枚勾选是独立布尔，理论上能勾出这个组合。这里再兜一道——涟漪的视觉是画在
-        //    光标位置上的圈，没有光标时那圈会跟着一个看不见的点乱闪，比不开还糟。
-        _rippleOn = AppSettings.Pick(AppSettings.Current.RecLastVisRipple, AppSettings.Current.RecVisRipple) && opt.DrawCursor;
+        // 键帽/涟漪是两项独立可视化：即使用户关闭了系统光标入画（opt.DrawCursor=false），
+        // 手动勾选「记录鼠标操作」仍应显示点击涟漪，不能被光标开关静默吞掉。
+        _rippleOn = AppSettings.Pick(AppSettings.Current.RecLastVisRipple, AppSettings.Current.RecVisRipple);
         _keycapOn = AppSettings.Pick(AppSettings.Current.RecLastVisKeycap, AppSettings.Current.RecVisKeycap);
         _format = format;
         _dpiScale = dpiScale > 0 ? dpiScale : 1.0;
@@ -534,26 +533,142 @@ public static class RecordFlow
 
     private static void InstallKeyboardHook()
     {
+#if MACOS
+        InstallMacInputMonitor();
+#else
         if (_kbHook != IntPtr.Zero) return;
         _kbProc = KeyboardHookCallback;
         IntPtr hMod = NativeMethods.GetModuleHandle(null);
         _kbHook = NativeMethods.SetWindowsHookEx(NativeMethods.WH_KEYBOARD_LL, _kbProc, hMod, 0);
+#endif
     }
 
     private static void InstallMouseHook()
     {
+#if MACOS
+        InstallMacInputMonitor();
+#else
         if (_msHook != IntPtr.Zero) return;
         _msProc = MouseHookCallback;
         IntPtr hMod = NativeMethods.GetModuleHandle(null);
         _msHook = NativeMethods.SetWindowsHookEx(NativeMethods.WH_MOUSE_LL, _msProc, hMod, 0);
+#endif
     }
 
     private static void UninstallMouseHook()
     {
         _mouseButtonsDownMask = 0;
+#if MACOS
+        // macOS 的监听 tap 同时供给键帽和涟漪，关涟漪不摘 tap；整段收尾由 TeardownInfra 统一停。
+#else
         if (_msHook == IntPtr.Zero) return;
         try { NativeMethods.UnhookWindowsHookEx(_msHook); } catch { }
         _msHook = IntPtr.Zero;
+#endif
+    }
+
+#if MACOS
+    private static bool _macInputMonitorOn;
+
+    private static void InstallMacInputMonitor()
+    {
+        if (_macInputMonitorOn) return;
+        _macInputMonitorOn = MacNative.StartRecordInputMonitor(OnMacRecordInput);
+        if (_macInputMonitorOn)
+            AppLogger.Info("RecordFlow: macOS 键鼠输入监听已启动（键帽/涟漪）");
+        else
+            AppLogger.Warn("RecordFlow: macOS 键鼠输入监听启动失败（录屏键帽/涟漪不可用；请确认已授予辅助功能权限）");
+    }
+
+    private static void StopMacInputMonitor()
+    {
+        if (!_macInputMonitorOn) return;
+        _macInputMonitorOn = false;
+        try { MacNative.StopRecordInputMonitor(); } catch { }
+    }
+
+    private static void OnMacRecordInput(int kind, int a, int b, double x, double y)
+    {
+        try
+        {
+            switch (kind)
+            {
+                case 1: HandleRecordKeyDown((uint)a); break;
+                case 2: HandleRecordKeyUp((uint)a); break;
+                case 3: HandleRecordMouseButton((int)Math.Round(x), (int)Math.Round(y), a, down: true); break;
+                case 4: HandleRecordMouseButton((int)Math.Round(x), (int)Math.Round(y), a, down: false); break;
+                case 5: HandleRecordMouseMove((int)Math.Round(x), (int)Math.Round(y)); break;
+                case 6: HandleRecordMouseWheel((int)Math.Round(x), (int)Math.Round(y), a); break;
+            }
+        }
+        catch { }
+    }
+#endif
+
+    private static void HandleRecordKeyDown(uint vkCode)
+    {
+        if (vkCode == VkDelete && IsCtrlDown())
+            Dispatcher.UIThread.Post(RequestComplete);
+        if (vkCode == VkEscape)
+        {
+            // 只在既有分支里加一档（D4）：不新增全局吞键，Esc 照常放行给底下的应用
+            if (_countdownPhase) Dispatcher.UIThread.Post(() => _overlay?.RequestCountdownCancel());
+            else if (_annoBoardOn) Dispatcher.UIThread.Post(() => _overlay?.ExitAnnotationMode());
+        }
+
+        if (_keycapOn && IsRecording)
+        {
+            _downKeys.Add(vkCode);
+            string label = BuildKeyDisplayText(vkCode);
+            if (!string.IsNullOrEmpty(label) && !_keycapMuted)
+                Dispatcher.UIThread.Post(() => _overlay?.ShowKeycap(label));
+        }
+    }
+
+    private static void HandleRecordKeyUp(uint vkCode) => _downKeys.Remove(vkCode);
+
+    private static void HandleRecordMouseButton(int x, int y, int button, bool down)
+    {
+        if (!IsRecording || !_rippleOn) return;
+        // 画板内的按下＝在作画，起波纹会在画面正中"一笔一圈"还被录进成品（F1）
+        if (IsPointOnAnnotationBoard(x, y)) return;
+        int mask = button switch { 0 => 1, 1 => 2, 2 => 4, _ => 0 };
+        if (mask == 0) return;
+        RecordMouseButton btn = button switch
+        {
+            0 => RecordMouseButton.Left,
+            1 => RecordMouseButton.Right,
+            _ => RecordMouseButton.Middle,
+        };
+        var pt = new Avalonia.Point(x, y);
+        if (down)
+        {
+            _mouseButtonsDownMask |= mask;
+            Dispatcher.UIThread.Post(() => _overlay?.TriggerMouseDown(pt, btn));
+        }
+        else
+        {
+            _mouseButtonsDownMask &= ~mask;
+            Dispatcher.UIThread.Post(() => _overlay?.TriggerMouseUp(pt, btn));
+        }
+    }
+
+    private static void HandleRecordMouseMove(int x, int y)
+    {
+        // 仅在有按键按住（拖拽）时派发移动更新，无按住时零开销
+        if (!IsRecording || !_rippleOn || _mouseButtonsDownMask == 0) return;
+        if (IsPointOnAnnotationBoard(x, y)) return;
+        var pt = new Avalonia.Point(x, y);
+        Dispatcher.UIThread.Post(() => _overlay?.TriggerMouseMove(pt));
+    }
+
+    private static void HandleRecordMouseWheel(int x, int y, int delta)
+    {
+        if (!IsRecording || !_rippleOn || delta == 0) return;
+        if (IsPointOnAnnotationBoard(x, y)) return;
+        var pt = new Avalonia.Point(x, y);
+        bool isUp = delta > 0;
+        Dispatcher.UIThread.Post(() => _overlay?.TriggerMouseWheel(pt, isUp));
     }
 
     // 钩子回调只投递不重活（WH_KEYBOARD_LL 回调超时会被系统静默摘钩，与 HotKeyManager 同款纪律）
@@ -566,36 +681,8 @@ public static class RecordFlow
                 var kb = Marshal.PtrToStructure<NativeMethods.KBDLLHOOKSTRUCT>(lParam);
                 bool isDown = (long)wParam == NativeMethods.WM_KEYDOWN || (long)wParam == NativeMethods.WM_SYSKEYDOWN;
                 bool isUp = (long)wParam == WM_KEYUP;
-
-                if (isDown && kb.vkCode == VkDelete && IsCtrlDown())
-                {
-                    Dispatcher.UIThread.Post(RequestComplete);
-                }
-                if (isDown && kb.vkCode == VkEscape)
-                {
-                    // 只在既有分支里加一档（D4）：不新增全局吞键，Esc 照常放行给底下的应用
-                    if (_countdownPhase) Dispatcher.UIThread.Post(() => _overlay?.RequestCountdownCancel());
-                    else if (_annoBoardOn) Dispatcher.UIThread.Post(() => _overlay?.ExitAnnotationMode());
-                }
-
-                if (_keycapOn && IsRecording)
-                {
-                    if (isDown)
-                    {
-                        _downKeys.Add(kb.vkCode);
-                        string label = BuildKeyDisplayText(kb.vkCode);
-                        if (!string.IsNullOrEmpty(label) && !_keycapMuted)
-                            Dispatcher.UIThread.Post(() => _overlay?.ShowKeycap(label));
-                    }
-                    else if (isUp)
-                    {
-                        _downKeys.Remove(kb.vkCode);
-                    }
-                }
-                else if (isUp)
-                {
-                    _downKeys.Remove(kb.vkCode);
-                }
+                if (isDown) HandleRecordKeyDown(kb.vkCode);
+                else if (isUp) HandleRecordKeyUp(kb.vkCode);
             }
         }
         catch
@@ -617,56 +704,15 @@ public static class RecordFlow
                     or WM_MOUSEMOVE or WM_MOUSEWHEEL)
                 {
                     var ms = Marshal.PtrToStructure<NativeMethods.MSLLHOOKSTRUCT>(lParam);
-                    // 画板内的按下＝在作画，起波纹会在画面正中"一笔一圈"还被录进成品（F1）
-                    if (!IsPointOnAnnotationBoard(ms.pt.X, ms.pt.Y))
-                    {
-                        var pt = new Avalonia.Point(ms.pt.X, ms.pt.Y);
-
-                        if (msg is WM_LBUTTONDOWN or WM_LBUTTONDBLCLK)
-                        {
-                            _mouseButtonsDownMask |= 1;
-                            Dispatcher.UIThread.Post(() => _overlay?.TriggerMouseDown(pt, RecordMouseButton.Left));
-                        }
-                        else if (msg == WM_RBUTTONDOWN)
-                        {
-                            _mouseButtonsDownMask |= 2;
-                            Dispatcher.UIThread.Post(() => _overlay?.TriggerMouseDown(pt, RecordMouseButton.Right));
-                        }
-                        else if (msg == WM_MBUTTONDOWN)
-                        {
-                            _mouseButtonsDownMask |= 4;
-                            Dispatcher.UIThread.Post(() => _overlay?.TriggerMouseDown(pt, RecordMouseButton.Middle));
-                        }
-                        else if (msg == WM_LBUTTONUP)
-                        {
-                            _mouseButtonsDownMask &= ~1;
-                            Dispatcher.UIThread.Post(() => _overlay?.TriggerMouseUp(pt, RecordMouseButton.Left));
-                        }
-                        else if (msg == WM_RBUTTONUP)
-                        {
-                            _mouseButtonsDownMask &= ~2;
-                            Dispatcher.UIThread.Post(() => _overlay?.TriggerMouseUp(pt, RecordMouseButton.Right));
-                        }
-                        else if (msg == WM_MBUTTONUP)
-                        {
-                            _mouseButtonsDownMask &= ~4;
-                            Dispatcher.UIThread.Post(() => _overlay?.TriggerMouseUp(pt, RecordMouseButton.Middle));
-                        }
-                        else if (msg == WM_MOUSEMOVE)
-                        {
-                            // 仅在有按键按住（拖拽）时派发移动更新，无按住时零开销
-                            if (_mouseButtonsDownMask != 0)
-                            {
-                                Dispatcher.UIThread.Post(() => _overlay?.TriggerMouseMove(pt));
-                            }
-                        }
-                        else if (msg == WM_MOUSEWHEEL)
-                        {
-                            int delta = (short)((ms.mouseData >> 16) & 0xFFFF);
-                            bool isUp = delta > 0;
-                            Dispatcher.UIThread.Post(() => _overlay?.TriggerMouseWheel(pt, isUp));
-                        }
-                    }
+                    if (msg is WM_LBUTTONDOWN or WM_LBUTTONDBLCLK) HandleRecordMouseButton(ms.pt.X, ms.pt.Y, 0, true);
+                    else if (msg == WM_RBUTTONDOWN) HandleRecordMouseButton(ms.pt.X, ms.pt.Y, 1, true);
+                    else if (msg == WM_MBUTTONDOWN) HandleRecordMouseButton(ms.pt.X, ms.pt.Y, 2, true);
+                    else if (msg == WM_LBUTTONUP) HandleRecordMouseButton(ms.pt.X, ms.pt.Y, 0, false);
+                    else if (msg == WM_RBUTTONUP) HandleRecordMouseButton(ms.pt.X, ms.pt.Y, 1, false);
+                    else if (msg == WM_MBUTTONUP) HandleRecordMouseButton(ms.pt.X, ms.pt.Y, 2, false);
+                    else if (msg == WM_MOUSEMOVE) HandleRecordMouseMove(ms.pt.X, ms.pt.Y);
+                    else if (msg == WM_MOUSEWHEEL)
+                        HandleRecordMouseWheel(ms.pt.X, ms.pt.Y, (short)((ms.mouseData >> 16) & 0xFFFF));
                 }
             }
         }
@@ -991,6 +1037,9 @@ public static class RecordFlow
     private static void TeardownInfra()
     {
         UnregisterPauseStopHotkeys();
+#if MACOS
+        StopMacInputMonitor();
+#endif
         if (_kbHook != IntPtr.Zero) { try { NativeMethods.UnhookWindowsHookEx(_kbHook); } catch { } _kbHook = IntPtr.Zero; }
         UninstallMouseHook();
         _downKeys.Clear();
