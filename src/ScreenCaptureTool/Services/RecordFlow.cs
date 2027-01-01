@@ -57,6 +57,9 @@ public static class RecordFlow
     private static readonly object Gate = new();
 
     private static IRecordingSession? _session;
+    private static IRecordingSession? _startingSession;
+    private static volatile bool _starting;
+    private const int MacStartWatchdogMs = 15000;
     private static RecordOverlayWindow? _overlay;
     private static TaskCompletionSource<RecordFlowOutcome>? _finishTcs;
     private static HotKeyManager? _hkStop;
@@ -126,7 +129,8 @@ public static class RecordFlow
             IsBusy = true;
         }
 
-        if (opt.Engine == RecordEngine.Ffmpeg && string.IsNullOrWhiteSpace(opt.ManualFfmpegPath)) EnsureFfmpegGuidance();
+        if (opt.Engine == RecordEngine.Ffmpeg && string.IsNullOrWhiteSpace(opt.ManualFfmpegPath)
+            && FfmpegLocator.TryFind(null) == null) EnsureFfmpegGuidance();
 
         _pendingOpt = opt;
         // 🟠 涟漪必须带光标：设置页那条三档分段（关 / 光标 / 光标+涟漪）已保证不会出现"涟漪开、光标关"，
@@ -226,42 +230,123 @@ public static class RecordFlow
         }
     }
 
-    private static void StartSession()
+    private static void BindSessionEvents(IRecordingSession session)
     {
-        if (!_countdownPhase) return; // 立即档与倒计时环只会触发其一，双保险
+        session.ProgressChanged += t => Dispatcher.UIThread.Post(() => _overlay?.SetElapsed(t));
+        session.PauseStateChanged += paused => Dispatcher.UIThread.Post(() =>
+        {
+            IsPaused = paused;
+            _overlay?.SetPaused(paused);
+        });
+        session.Degraded += (reason, detail) => Dispatcher.UIThread.Post(() =>
+        {
+            string line = reason + "：" + (detail ?? "");
+            _degradeDetails.Add(line);
+            _overlay?.NotifyDegrade(_degradeDetails.Count == 1
+                ? line
+                : CombineDegradeText());
+        });
+        session.Completed += (mp4, dur) => Dispatcher.UIThread.Post(() => OnCompleted(mp4, dur));
+        session.Failed += msg => Dispatcher.UIThread.Post(() => OnFailed(msg));
+    }
+
+    private static void AbortAndDisposeInBackground(IRecordingSession? session)
+    {
+        if (session == null) return;
+#if MACOS
+        _ = Task.Run(() =>
+        {
+            try { session.Abort(); } catch { }
+            try { session.Dispose(); } catch { }
+        });
+#else
+        try { session.Abort(); } catch { }
+        try { session.Dispose(); } catch { }
+#endif
+    }
+
+    private static void DisposeInBackground(IRecordingSession? session)
+    {
+        if (session == null) return;
+#if MACOS
+        _ = Task.Run(() =>
+        {
+            try { session.Dispose(); } catch { }
+        });
+#else
+        try { session.Dispose(); } catch { }
+#endif
+    }
+
+    private static async void StartSession()
+    {
+        if (!_countdownPhase || _starting) return; // 立即档与倒计时环只会触发其一，双保险
         RecordingOptions? opt = _pendingOpt;
         if (opt == null) { CancelBeforeStart(); return; }
 
+        IRecordingSession? session = null;
         try
         {
             // 🔴 提前创建并显示控制条（issue #47 修复）：录制会话启动时会探测 DDA 输出，
             // 每个输出最多耗时 3 秒，导致控制条延迟显示。将控制条创建提前到会话启动之前，
-            // 让用户立即看到控制条（处于等待状态），避免"启动后3秒才出现"的感知延迟。
+            // 让用户立即看到控制条（处于等待状态），避免"启动后 3 秒才出现"的感知延迟。
             _overlay?.EnsureControlBarCreated();
 
-            var session = RecordingSessionFactory.Create(opt);
-            session.ProgressChanged += t => Dispatcher.UIThread.Post(() => _overlay?.SetElapsed(t));
-            session.PauseStateChanged += paused => Dispatcher.UIThread.Post(() =>
+            session = RecordingSessionFactory.Create(opt);
+            BindSessionEvents(session);
+#if MACOS
+            // macOS 启动探测/拉起 FFmpeg 可能耗时数秒（老系统/权限弹窗甚至可能卡住），
+            // 绝不能占用 UI 线程，否则用户看到录制框一闪后整个应用无响应且无法退出。
+            _countdownPhase = false; // 启动阶段不接受倒计时取消，避免与启动线程竞争
+            _starting = true;
+            _startingSession = session;
+            string? startErr = null;
+            var startTask = Task.Run(() =>
             {
-                IsPaused = paused;
-                _overlay?.SetPaused(paused);
+                bool ok = session.Start(out string? e);
+                startErr = e;
+                return ok;
             });
-            session.Degraded += (reason, detail) => Dispatcher.UIThread.Post(() =>
+            _ = startTask.ContinueWith(t => { _ = t.Exception; }, TaskContinuationOptions.OnlyOnFaulted);
+            var completed = await Task.WhenAny(startTask, Task.Delay(MacStartWatchdogMs));
+            if (completed != startTask)
             {
-                string line = reason + "：" + (detail ?? "");
-                _degradeDetails.Add(line);
-                _overlay?.NotifyDegrade(_degradeDetails.Count == 1
-                    ? line
-                    : CombineDegradeText());
-            });
-            session.Completed += (mp4, dur) => Dispatcher.UIThread.Post(() => OnCompleted(mp4, dur));
-            session.Failed += msg => Dispatcher.UIThread.Post(() => OnFailed(msg));
-
-            if (!session.Start(out string? err))
-            {
-                try { session.Abort(); } catch { }
-                try { session.Dispose(); } catch { }
+                AppLogger.Warn("RecordFlow: macOS 录制启动超时，正在放弃本次启动");
+                if (ReferenceEquals(_startingSession, session)) _startingSession = null;
+                _starting = false;
                 _countdownPhase = false;
+                AbortAndDisposeInBackground(session);
+                session = null;
+                CloseOverlay();
+                TeardownInfra();
+                IsBusy = false;
+                const string timeoutError = "录屏启动超时：FFmpeg 未能在限定时间内开始采集。请确认屏幕录制权限与 FFmpeg 可用后重试";
+                _finishTcs?.TrySetResult(RecordFlowOutcome.Failed);
+                FailOut(timeoutError);
+                return;
+            }
+            bool started = await startTask;
+            string? err = startErr;
+            bool isCurrent = ReferenceEquals(_startingSession, session);
+            if (isCurrent) _startingSession = null;
+            _starting = false;
+            if (!isCurrent)
+            {
+                AbortAndDisposeInBackground(session);
+                session = null;
+                return;
+            }
+#else
+            _countdownPhase = false;
+            bool started = session.Start(out string? err);
+#endif
+            if (!started)
+            {
+                if (ReferenceEquals(_startingSession, session)) _startingSession = null;
+                _starting = false;
+                _countdownPhase = false;
+                AbortAndDisposeInBackground(session);
+                session = null;
                 CloseOverlay();
                 TeardownInfra();
                 IsBusy = false;
@@ -286,7 +371,14 @@ public static class RecordFlow
         catch (Exception ex)
         {
             AppLogger.Error("RecordFlow: 启动录制异常", ex);
-            CancelBeforeStart();
+            if (ReferenceEquals(_startingSession, session)) _startingSession = null;
+            _starting = false;
+            _countdownPhase = false;
+            AbortAndDisposeInBackground(session);
+            CloseOverlay();
+            TeardownInfra();
+            IsBusy = false;
+            _finishTcs?.TrySetResult(RecordFlowOutcome.Failed);
             FailOut("录制启动异常：" + ex.Message);
         }
     }
@@ -322,8 +414,7 @@ public static class RecordFlow
         IRecordingSession? s = _session;
         if (s == null || !IsRecording || _stopRequested) return;
         _session = null;
-        try { s.Abort(); } catch { }
-        try { s.Dispose(); } catch { }
+        AbortAndDisposeInBackground(s);
 
         IsRecording = false;
         IsPaused = false;
@@ -612,6 +703,14 @@ public static class RecordFlow
 
     private static bool IsCtrlDown() => _downKeys.Contains(NativeMethods.VK_CONTROL);
 
+    /// <summary>平台判断（macOS 显示 ⌥/⌃，Windows 显示 Alt/Win）。</summary>
+    private static bool IsMac =>
+#if MACOS
+        true;
+#else
+        false;
+#endif
+
     /// <summary>
     /// 生成按键显示文本（1:1 对标录屏参考 BuildKeyDisplayText 与 GetKeyName）。
     /// 支持 Win 徽标键、Ctrl/Alt/Shift 硬件按键状态检测与单个修饰键或组合键展示。
@@ -631,10 +730,10 @@ public static class RecordFlow
         if (vk is 0x5B or 0x5C) win = true;
 
         var keys = new List<string>(4);
-        if (ctrl) keys.Add("Ctrl");
+        if (ctrl) keys.Add(MacAware.PrimaryKeyLabel);
         if (shift) keys.Add("Shift");
-        if (alt) keys.Add("Alt");
-        if (win) keys.Add("Win");
+        if (alt) keys.Add(MacAware.AltKeyLabel);
+        if (win) keys.Add(IsMac ? "⌃" : "Win");
 
         bool isMod = vk is 0x11 or 0xA2 or 0xA3
                          or 0x10 or 0xA0 or 0xA1
@@ -758,7 +857,7 @@ public static class RecordFlow
         // 否则两个宽高比一不等就会留一条露底色的缝。取不到是 (0,0)，贴图窗自己回落到选区算式。
         var (masterW, masterH) = s?.MasterSizePx ?? (0, 0);
         bool systemPlayback = s?.Engine == RecordEngine.Windows;
-        try { s?.Dispose(); } catch { } // Completed 后 IsRecording 已假，Dispose 不会删临时目录
+        DisposeInBackground(s); // Completed 后 IsRecording 已假，Dispose 不会删临时目录
 
         // 🔴 这里**不**收遮罩，也从 2026-09-22（第三批）起**不**在预览揭开时收：遮罩窗改当预览态的暗纱，
         // 随预览窗一起退场（<see cref="ShowPreviewSticker"/> 里订了 sticker.Closed → CloseOverlay）。
@@ -834,7 +933,7 @@ public static class RecordFlow
     {
         IRecordingSession? s = _session;
         _session = null;
-        try { s?.Dispose(); } catch { }
+        DisposeInBackground(s);
         CloseOverlay();
         TeardownInfra();
         IsRecording = false;
@@ -850,6 +949,35 @@ public static class RecordFlow
         return _degradeDetails.Count <= 1
             ? _degradeDetails[0]
             : _degradeDetails[0] + $"（另有 {_degradeDetails.Count - 1} 项降级，悬停徽标查看）";
+    }
+
+    /// <summary>
+    /// 应用退出时立刻放弃进行中的录制（含后台启动中的会话），不等待合并/收尾，避免退出卡死。
+    /// </summary>
+    public static void AbortForShutdown()
+    {
+        try
+        {
+            var pending = _startingSession;
+            _startingSession = null;
+            if (pending != null) AbortAndDisposeInBackground(pending);
+            var active = _session;
+            _session = null;
+            if (active != null) AbortAndDisposeInBackground(active);
+            _starting = false;
+            _countdownPhase = false;
+            _stopRequested = true;
+            IsRecording = false;
+            IsPaused = false;
+            IsBusy = false;
+            CloseOverlay();
+            TeardownInfra();
+            _finishTcs?.TrySetResult(RecordFlowOutcome.Abandoned);
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("RecordFlow.AbortForShutdown: " + ex.Message);
+        }
     }
 
     private static void CloseOverlay()

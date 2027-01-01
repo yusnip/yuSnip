@@ -77,7 +77,7 @@ public class SliderTrackTapBehavior
     internal static double ComputeWheelStep(Slider slider, KeyModifiers modifiers)
     {
         double tick = slider.TickFrequency > 0 ? slider.TickFrequency : (slider.SmallChange > 0 ? slider.SmallChange : 1.0);
-        if (modifiers.HasFlag(KeyModifiers.Control) || modifiers.HasFlag(KeyModifiers.Alt))
+        if (MacAware.IsPrimaryModifier(modifiers) || modifiers.HasFlag(KeyModifiers.Alt))
             return tick;
 
         double span = Math.Max(0.0, slider.Maximum - slider.Minimum);

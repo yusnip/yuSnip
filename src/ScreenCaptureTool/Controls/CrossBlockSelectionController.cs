@@ -217,7 +217,7 @@ namespace ScreenCaptureTool.Controls
 
         private void OnHostKeyDown(object? sender, KeyEventArgs e)
         {
-            if (e.KeyModifiers.HasFlag(KeyModifiers.Control) && e.Key == Key.C)
+            if (MacAware.IsPrimaryModifier(e.KeyModifiers) && e.Key == Key.C)
             {
                 string text = SelectedText;
                 if (!string.IsNullOrEmpty(text))
@@ -226,7 +226,7 @@ namespace ScreenCaptureTool.Controls
                     e.Handled = true;
                 }
             }
-            else if (e.KeyModifiers.HasFlag(KeyModifiers.Control) && e.Key == Key.A)
+            else if (MacAware.IsPrimaryModifier(e.KeyModifiers) && e.Key == Key.A)
             {
                 SelectAll();
                 e.Handled = true;

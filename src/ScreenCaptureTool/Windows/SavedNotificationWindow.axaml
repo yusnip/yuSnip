@@ -15,7 +15,7 @@
         Topmost="True"
         Background="Transparent"
         TransparencyLevelHint="Transparent"
-        FontFamily="Microsoft YaHei UI"
+        FontFamily="Microsoft YaHei UI, PingFang SC"
         PointerPressed="OnRootPointerPressed"
         PointerEntered="OnRootPointerEntered"
         PointerExited="OnRootPointerExited"

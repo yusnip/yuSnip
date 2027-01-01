@@ -2555,10 +2555,7 @@ namespace ScreenCaptureTool.Windows
                 var screen = Screens.Primary ?? Screens.All.FirstOrDefault();
                 if (screen == null) return;
 
-                double scale = screen.Scaling;
-                if (scale <= 0) scale = 1.0;
-                double waH = screen.WorkingArea.Height / scale;
-                double waW = screen.WorkingArea.Width / scale;
+                var (waW, waH) = MacAware.WorkingAreaDip(screen);
                 if (waH <= 0 || waW <= 0) return;
 
                 if (Width > waW) Width = Math.Max(MinWidth, waW);

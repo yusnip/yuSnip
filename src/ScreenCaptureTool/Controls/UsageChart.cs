@@ -65,6 +65,9 @@ public sealed class UsageChart : Control
     private bool _pointerInside;
     private bool _motionEnabled;
 
+    // 悬停时隐藏系统光标、改画自绘十字；macOS 上不能用 StandardCursorType.None（见 HiddenCursor 的说明）。
+    private static Cursor HiddenPointerCursor => HiddenCursor.Instance;
+
     private void UpdatePointer(Point point)
     {
         bool motion = (VisualRoot as Window)?.Classes.Contains("reduceMotion") != true;
@@ -83,7 +86,7 @@ public sealed class UsageChart : Control
             _motionEnabled = motion;
         }
         _pointerInside = true;
-        Cursor = new Cursor(StandardCursorType.None);
+        Cursor = HiddenPointerCursor;
         SetValue(PointerXProperty, point.X); SetValue(PointerYProperty, point.Y);
         SetValue(PointerOpacityProperty, 1d);
     }
@@ -525,7 +528,7 @@ public sealed class UsageChart : Control
     private static FormattedText MakeText(string text, IBrush brush, double size)
     {
         return new FormattedText(text, CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
-            new Typeface("Microsoft YaHei UI"), size, brush);
+            new Typeface("Microsoft YaHei UI, PingFang SC"), size, brush);
     }
 
     /// <summary>

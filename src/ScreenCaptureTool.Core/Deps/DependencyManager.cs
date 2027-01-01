@@ -150,6 +150,9 @@ namespace ScreenCaptureTool.Core.Deps
             lock (Sync)
             {
                 _manifest ??= DependencyCatalog.LoadCachedManifest();
+#if MACOS
+                _manifest ??= DependencyCatalog.CreateBuiltinMacManifest();
+#endif
                 if (_manifest != null) RefreshStatesFromLockLocked();
                 return _manifest;
             }
@@ -293,6 +296,10 @@ namespace ScreenCaptureTool.Core.Deps
                 lock (Sync)
                 {
                     if (_manifest == null) _manifest = DependencyCatalog.LoadCachedManifest();
+#if MACOS
+                    if (_manifest == null) _manifest = DependencyCatalog.CreateBuiltinMacManifest();
+#endif
+                    if (_manifest != null) RefreshStatesFromLockLocked();
                     return _manifest != null;
                 }
             }
@@ -904,6 +911,42 @@ namespace ScreenCaptureTool.Core.Deps
         {
             string dir = DependencyCatalog.PackageDir(p);
             Directory.CreateDirectory(dir);
+            // macOS FFmpeg 是单文件 gzip（官方静态构建释放出来的裸可执行文件），不是 zip。
+            if (p.FileName.EndsWith(".gz", StringComparison.OrdinalIgnoreCase) && p.Files.Count == 1)
+            {
+                var f = p.Files[0];
+                string target = Path.Combine(dir, f.Name);
+                if (!(File.Exists(target) && new FileInfo(target).Length == f.Size
+                    && string.Equals(DependencyCatalog.Sha256File(target), f.Sha256, StringComparison.OrdinalIgnoreCase)))
+                {
+                    string tmp = target + ".part";
+                    try
+                    {
+                        using (var src = File.OpenRead(zipPath))
+                        using (var gz = new GZipStream(src, CompressionMode.Decompress))
+                        using (var dst = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
+                            gz.CopyTo(dst);
+                        if (File.Exists(target)) File.Delete(target);
+                        File.Move(tmp, target);
+                    }
+                    finally
+                    {
+                        try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+                    }
+                    if (!OperatingSystem.IsWindows())
+                    {
+                        try
+                        {
+                            File.SetUnixFileMode(target,
+                                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute
+                                | UnixFileMode.GroupRead | UnixFileMode.GroupExecute
+                                | UnixFileMode.OtherRead | UnixFileMode.OtherExecute);
+                        }
+                        catch (Exception ex) { AppLogger.Warn($"Deps: 为 {f.Name} 设置可执行权限失败：{ex.Message}"); }
+                    }
+                }
+                return;
+            }
             using var zip = ZipFile.OpenRead(zipPath);
             foreach (var f in p.Files)
             {

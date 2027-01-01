@@ -1,0 +1,21 @@
+<Application xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="ScreenCaptureTool.App">
+
+    <Application.Styles>
+        <FluentTheme />
+        <StyleInclude Source="avares://yuSnip/Themes/Colors.axaml" />
+        <StyleInclude Source="avares://yuSnip/Themes/Controls.axaml" />
+        <!-- 全局精细滚动条那四条样式 2026-10-09 上提进 Themes/Controls.axaml（值未改）：
+             留在这里会让只 StyleInclude 主题两份文件的离屏探针吃不到，探针图里的滚动条比真机粗。 -->
+    </Application.Styles>
+
+    <Application.Resources>
+        <!-- 输入框原生右键菜单文案（Fluent 模板以 DynamicResource 取这三个键）；
+             几何/快捷键列/悬浮态已由 Themes/Controls.axaml 的全局 MenuItem 样式统一 -->
+        <x:String x:Key="StringTextFlyoutCutText">剪切</x:String>
+        <x:String x:Key="StringTextFlyoutCopyText">复制</x:String>
+        <x:String x:Key="StringTextFlyoutPasteText">粘贴</x:String>
+    </Application.Resources>
+
+</Application>

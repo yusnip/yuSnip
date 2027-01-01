@@ -34,6 +34,13 @@ public static partial class ImageStitcher
     private const double OpenCvForcedDirectionMinInlierRatio = 0.35;
 
 
+    /// <summary>
+    /// 32bpp 不透明位图的只读锁定格式（见 <see cref="BitmapLockFormats.Read32"/>）。
+    /// libgdiplus 上用源格式 Format32bppRgb 读锁会触发整帧转换拷贝，是 macOS 长截图每帧上百毫秒的主要来源；
+    /// Argb 读锁直接返回内部指针，BGR 字节完全一致。
+    /// </summary>
+    internal static readonly PixelFormat LockReadFormat = ScreenCaptureTool.Core.Capture.BitmapLockFormats.Read32;
+
     private static string _algorithmName = "GrayGradientBlock";
     private static string _lastDeltaSource = "None";
     private static string _lastDeltaScore = string.Empty;
@@ -317,11 +324,11 @@ public static partial class ImageStitcher
         BitmapData pd = previous.LockBits(
             new Rectangle(0, 0, previous.Width, previous.Height),
             ImageLockMode.ReadOnly,
-            PixelFormat.Format32bppRgb);
+            LockReadFormat);
         BitmapData cd = current.LockBits(
             new Rectangle(0, 0, current.Width, current.Height),
             ImageLockMode.ReadOnly,
-            PixelFormat.Format32bppRgb);
+            LockReadFormat);
         try
         {
             return EvaluateOverlapQualityLocked(
@@ -535,8 +542,8 @@ public static partial class ImageStitcher
         int minChangedRows = Math.Max(1, rowSamples / 64);
         int maxSide = w / 4;
 
-        BitmapData pd = previous.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.ReadOnly, PixelFormat.Format32bppRgb);
-        BitmapData cd = current.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.ReadOnly, PixelFormat.Format32bppRgb);
+        BitmapData pd = previous.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.ReadOnly, LockReadFormat);
+        BitmapData cd = current.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.ReadOnly, LockReadFormat);
         try
         {
             byte* pBase = (byte*)pd.Scan0;
@@ -620,8 +627,8 @@ public static partial class ImageStitcher
         int yStep = Math.Max(1, overlapLen / 64);
         double[] ratios = new double[bucketCount];
 
-        BitmapData pd = previous.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.ReadOnly, PixelFormat.Format32bppRgb);
-        BitmapData cd = current.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.ReadOnly, PixelFormat.Format32bppRgb);
+        BitmapData pd = previous.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.ReadOnly, LockReadFormat);
+        BitmapData cd = current.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.ReadOnly, LockReadFormat);
         try
         {
             byte* pBase = (byte*)pd.Scan0;
@@ -802,7 +809,7 @@ public static partial class ImageStitcher
         BitmapData data = bmp.LockBits(
             new Rectangle(0, 0, w, h),
             ImageLockMode.ReadOnly,
-            PixelFormat.Format32bppRgb);
+            LockReadFormat);
         try
         {
             int step = Math.Max(1, activeCross / 64);
@@ -887,11 +894,11 @@ public static partial class ImageStitcher
         BitmapData pd = previous.LockBits(
             new Rectangle(0, 0, previous.Width, previous.Height),
             ImageLockMode.ReadOnly,
-            PixelFormat.Format32bppRgb);
+            LockReadFormat);
         BitmapData cd = current.LockBits(
             new Rectangle(0, 0, current.Width, current.Height),
             ImageLockMode.ReadOnly,
-            PixelFormat.Format32bppRgb);
+            LockReadFormat);
         try
         {
             int alongLen = vertical ? previous.Height : previous.Width;
@@ -963,11 +970,11 @@ public static partial class ImageStitcher
         BitmapData pd = previous.LockBits(
             new Rectangle(0, 0, previous.Width, previous.Height),
             ImageLockMode.ReadOnly,
-            PixelFormat.Format32bppRgb);
+            LockReadFormat);
         BitmapData cd = current.LockBits(
             new Rectangle(0, 0, current.Width, current.Height),
             ImageLockMode.ReadOnly,
-            PixelFormat.Format32bppRgb);
+            LockReadFormat);
         try
         {
             int alongLen = vertical ? previous.Height : previous.Width;
@@ -1072,9 +1079,9 @@ public static partial class ImageStitcher
 
         int bandStart = delta < 0 ? overlapStart : overlapEnd - band;
         BitmapData pd = previous.LockBits(new Rectangle(0, 0, previous.Width, previous.Height),
-            ImageLockMode.ReadOnly, PixelFormat.Format32bppRgb);
+            ImageLockMode.ReadOnly, LockReadFormat);
         BitmapData cd = current.LockBits(new Rectangle(0, 0, current.Width, current.Height),
-            ImageLockMode.ReadOnly, PixelFormat.Format32bppRgb);
+            ImageLockMode.ReadOnly, LockReadFormat);
         try
         {
             long difference = 0;
@@ -1301,11 +1308,11 @@ public static partial class ImageStitcher
         BitmapData pd = previous.LockBits(
             new Rectangle(0, 0, previous.Width, previous.Height),
             ImageLockMode.ReadOnly,
-            PixelFormat.Format32bppRgb);
+            LockReadFormat);
         BitmapData cd = current.LockBits(
             new Rectangle(0, 0, current.Width, current.Height),
             ImageLockMode.ReadOnly,
-            PixelFormat.Format32bppRgb);
+            LockReadFormat);
         try
         {
             for (int m = from; m <= to; m++)
@@ -1425,11 +1432,11 @@ public static partial class ImageStitcher
         BitmapData pd = previous.LockBits(
             new Rectangle(0, 0, previous.Width, previous.Height),
             ImageLockMode.ReadOnly,
-            PixelFormat.Format32bppRgb);
+            LockReadFormat);
         BitmapData cd = current.LockBits(
             new Rectangle(0, 0, current.Width, current.Height),
             ImageLockMode.ReadOnly,
-            PixelFormat.Format32bppRgb);
+            LockReadFormat);
         try
         {
             for (int m = from; m <= to; m += 4)
@@ -3670,8 +3677,8 @@ public static partial class ImageStitcher
             int height = Math.Min(previous.Height, current.Height);
             if (width < 80 || height < 80) return;
 
-            BitmapData pd = previous.LockBits(new Rectangle(0, 0, width, height), ImageLockMode.ReadOnly, PixelFormat.Format32bppRgb);
-            BitmapData cd = current.LockBits(new Rectangle(0, 0, width, height), ImageLockMode.ReadOnly, PixelFormat.Format32bppRgb);
+            BitmapData pd = previous.LockBits(new Rectangle(0, 0, width, height), ImageLockMode.ReadOnly, LockReadFormat);
+            BitmapData cd = current.LockBits(new Rectangle(0, 0, width, height), ImageLockMode.ReadOnly, LockReadFormat);
             try
             {
                 byte* pBase = (byte*)pd.Scan0;
@@ -4001,7 +4008,9 @@ public static partial class ImageStitcher
     private static PixelFormat ResolveLockFormat(Bitmap bitmap)
     {
         PixelFormat f = bitmap.PixelFormat;
-        if (f == PixelFormat.Format32bppRgb || f == PixelFormat.Format32bppArgb || f == PixelFormat.Format32bppPArgb)
+        if (f == PixelFormat.Format32bppRgb || f == PixelFormat.Format32bppArgb)
+            return LockReadFormat;
+        if (f == PixelFormat.Format32bppPArgb)
             return f;
         return PixelFormat.Format32bppArgb;
     }

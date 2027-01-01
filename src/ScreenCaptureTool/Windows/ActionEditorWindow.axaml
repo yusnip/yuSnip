@@ -17,7 +17,7 @@
         ExtendClientAreaToDecorationsHint="True"
         ExtendClientAreaChromeHints="NoChrome"
         Background="{DynamicResource SctBackgroundBrush}"
-        FontFamily="Microsoft YaHei UI"
+        FontFamily="Microsoft YaHei UI, PingFang SC"
         FontSize="14">
 
     <Window.Styles>
@@ -64,7 +64,7 @@
         </Style>
 
         <Style Selector="Button.keycap.mouseKeycap">
-            <Setter Property="FontFamily" Value="Microsoft YaHei UI" />
+            <Setter Property="FontFamily" Value="Microsoft YaHei UI, PingFang SC" />
         </Style>
         <Style Selector="Button.keycap.triggerChip">
             <Setter Property="Height" Value="30" />

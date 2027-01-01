@@ -776,6 +776,10 @@ public partial class CaptureWindow : Window
         InitializeComponent();
         long xamlCompleted = System.Diagnostics.Stopwatch.GetTimestamp();
         long xamlAllocated = GC.GetAllocatedBytesForCurrentThread() - xamlAllocatedBefore;
+#if MACOS
+        // 截图遮罩不能激活应用：否则前台窗口会失去焦点（红绿灯变灰、键盘焦点被抢走）。
+        ShowActivated = false;
+#endif
         SliderMosaicBlockSize.ValueChanged += (_, _) =>
         {
             UpdateToolOptionLabels();
@@ -926,7 +930,7 @@ public partial class CaptureWindow : Window
         // e.Handled=true，不声明的话这个气泡观察点永远收不到事件，换组头整条链路就是死代码。
         GroupItemsPanel.AddHandler(Button.ClickEvent, OnGroupMemberClick, RoutingStrategies.Bubble, handledEventsToo: true);
 
-        // Opened 之后再设置位置和尺寸：窗口未创建底层句柄时 DesktopScaling 不可靠
+        // Opened 之后再设置位置和尺寸：窗口未创建底层句柄时 MacAware.EffectiveScaling(this) 不可靠
         Opened += OnWindowOpened;
 
         // 文本拖拽和旋转通过 CaptureSession→TryHandleTextToolInteraction 统一处理
@@ -1163,7 +1167,7 @@ public partial class CaptureWindow : Window
                 if (editor.Mode != ScreenCaptureTool.Core.Capture.CaptureSelectionMode.Freehand)
                     AddRow("拖动节点 / 控制柄", "微调选区轮廓");
                 AddRow("拖动内部 / 方向键", "移动选区");
-                AddRow("Ctrl Z", "撤回选区编辑");
+                AddRow(MacAware.PrimaryKeyLabel + " Z", "撤回选区编辑");
                 AddRow(confirmKey, "完成截图");
                 AddRow("中键", "贴到屏幕");
             }
@@ -1182,7 +1186,7 @@ public partial class CaptureWindow : Window
                 AddRow("Shift", "切换取色格式（HEX / RGB）");
                 AddRow("W / A / S / D", "微移光标（1px）");
                 AddRow("滚轮", "切换嵌套元素层级");
-                AddRow("按住 Alt", "显示参考线 / 十字准星");
+                AddRow("按住 " + MacAware.AltKeyLabel, "显示参考线 / 十字准星");
                 AddRow("中键", "把检测到的元素直接贴图");
                 AddRow(F("capture.restore", "R"), "恢复上一次截图框");
                 AddRow(F("capture.cursor", "`"), "显示/隐藏鼠标光标");
@@ -1208,21 +1212,23 @@ public partial class CaptureWindow : Window
                 AddRow("中键", "贴到屏幕");
                 AddRow(F("capture.restore", "R"), "恢复上一次截图框");
                 AddRow(F("capture.cursor", "`"), "显示/隐藏鼠标光标");
-                AddRow(F("capture.translate", "Ctrl+Q"), "翻译选区");
-                AddRow(F("capture.saveas", "Ctrl+S"), "另存为");
-                AddRow(F("capture.quicksave", "Ctrl+Shift+S"), "快速保存到预设目录");
+                AddRow(F("capture.translate", MacAware.PrimaryShortcutPrefix + (OperatingSystem.IsMacOS() ? "T" : "Q")), "翻译选区");
+                AddRow(F("capture.saveas", MacAware.PrimaryShortcutPrefix + "S"), "另存为");
+                AddRow(F("capture.quicksave", Services.BuiltinShortcutsStore.Format(KeyModifiers.Shift | MacAware.PrimaryModifier, Key.S)), "快速保存到预设目录");
                 AddRow(confirmKey, "完成截图");
                 AddRow(cancelKey, "取消截图");
                 break;
 
             case ShortcutHintState.ToolActive:
                 AddRow("拖动", "绘制当前工具");
-                AddRow("Ctrl + 点击", "选中 / 拖动已画图形");
+                AddRow(MacAware.PrimaryKeyLabel + " + 点击", "选中 / 拖动已画图形");
                 AddRow("滚轮", "调整当前工具参数");
                 AddRow(F("capture.delete", "Delete"), "删除选中标注");
                 AddRow("Space", "退出当前工具");
-                AddRow(F("capture.undo", "Ctrl+Z"), "撤销");
-                AddRow(F("capture.redo", "Ctrl+Y"), "重做");
+                AddRow(F("capture.undo", MacAware.PrimaryShortcutPrefix + "Z"), "撤销");
+                AddRow(F("capture.redo", OperatingSystem.IsMacOS()
+                    ? Services.BuiltinShortcutsStore.Format(KeyModifiers.Shift | MacAware.PrimaryModifier, Key.Z)
+                    : "Ctrl+Y"), "重做");
                 AddRow("双击", "复制并完成截图");
                 AddRow("中键", "贴到屏幕");
                 AddRow(confirmKey, "完成截图");
@@ -1391,6 +1397,10 @@ public partial class CaptureWindow : Window
         Dispatcher.UIThread.VerifyAccess();
         if (FrozenScreenImage.Source == null)
             throw new InvalidOperationException("截图冻结图不可用，取消显示遮罩");
+#if MACOS
+        // Must stay false before Show(): Avalonia activates the app/window when ShowActivated is true.
+        ShowActivated = false;
+#endif
         bool cloaked = WindowPresentationHelper.TrySetCloaked(this, true);
         try
         {
@@ -1411,7 +1421,11 @@ public partial class CaptureWindow : Window
                 catch (Exception ex) { rendered.TrySetException(ex); }
             });
             var rendering = rendered.Task.Unwrap();
-            if (await Task.WhenAny(rendering, Task.Delay(1000)) != rendering)
+            int firstFrameTimeoutMs = 1000;
+#if MACOS
+            firstFrameTimeoutMs = 4000;
+#endif
+            if (await Task.WhenAny(rendering, Task.Delay(firstFrameTimeoutMs)) != rendering)
                 throw new TimeoutException("截图首帧绘制超时");
             await rendering;
         }
@@ -1435,7 +1449,14 @@ public partial class CaptureWindow : Window
     }
 
     /// <summary>窗口在屏幕坐标系中的原点（物理像素）。</summary>
-    public PixelPoint ScreenOrigin => Position;
+#if MACOS
+    // macOS: Avalonia's Position is in points and AppKit may re-frame the overlay after Show, so the
+    // physical origin is captured from the virtual-screen rect we lay the window out with.
+    private PixelPoint _macOriginPhysical;
+    public PixelPoint ScreenOrigin => _macOriginPhysical;
+#else
+    public PixelPoint ScreenOrigin => MacAware.ToPhysicalPosition(Position);
+#endif
 
     public System.Drawing.Color SelectedAnnotationColor { get; private set; } = System.Drawing.Color.FromArgb(255, 51, 136, 255);
 
@@ -2106,12 +2127,12 @@ public partial class CaptureWindow : Window
         if (TxtCounterRadius != null) TxtCounterRadius.Text = Math.Round(clamped).ToString();
     }
 
-    /// <summary>当前 DPI 缩放，<see cref="DesktopScaling"/> 的容错版本。</summary>
+    /// <summary>当前 DPI 缩放，<see cref="MacAware.EffectiveScaling(this)"/> 的容错版本。</summary>
     public double SafeScaling
     {
         get
         {
-            double s = DesktopScaling;
+            double s = MacAware.EffectiveScaling(this);
             return s > 0 ? s : 1.0;
         }
     }
@@ -2128,7 +2149,10 @@ public partial class CaptureWindow : Window
         double scale = dpiScale > 0 ? dpiScale : SafeScaling;
         _preLaidOutVirtualRect = virt;
         _preLaidOutScale = scale;
-        Position = new PixelPoint(virt.X, virt.Y);
+#if MACOS
+        _macOriginPhysical = new PixelPoint(virt.X, virt.Y);
+#endif
+        Position = MacAware.ToWindowPosition(virt.X, virt.Y);
         Width = virt.Width / scale;
         Height = virt.Height / scale;
         Layer.ScreenToDipScale = 1.0 / scale;
@@ -2141,8 +2165,8 @@ public partial class CaptureWindow : Window
     public Rect ScreenRectToWindowDip(System.Drawing.Rectangle screenRect)
     {
         double s = SafeScaling;
-        double x = (screenRect.X - Position.X) / s;
-        double y = (screenRect.Y - Position.Y) / s;
+        double x = (screenRect.X - ScreenOrigin.X) / s;
+        double y = (screenRect.Y - ScreenOrigin.Y) / s;
         double w = screenRect.Width / s;
         double h = screenRect.Height / s;
         return new Rect(x, y, w, h);
@@ -2151,15 +2175,15 @@ public partial class CaptureWindow : Window
     public Point ScreenPointToWindowDip(System.Drawing.Point screen)
     {
         double s = SafeScaling;
-        return new Point((screen.X - Position.X) / s, (screen.Y - Position.Y) / s);
+        return new Point((screen.X - ScreenOrigin.X) / s, (screen.Y - ScreenOrigin.Y) / s);
     }
 
     /// <summary>窗口 DIP 点 → 屏幕物理像素点。</summary>
     public System.Drawing.Point WindowDipToScreenPoint(Point windowDip)
     {
         double s = SafeScaling;
-        int x = (int)Math.Round(windowDip.X * s + Position.X);
-        int y = (int)Math.Round(windowDip.Y * s + Position.Y);
+        int x = (int)Math.Round(windowDip.X * s + ScreenOrigin.X);
+        int y = (int)Math.Round(windowDip.Y * s + ScreenOrigin.Y);
         return new System.Drawing.Point(x, y);
     }
 
@@ -2294,7 +2318,7 @@ public partial class CaptureWindow : Window
     {
         double dipScale = 1.0 / SafeScaling;
         Layer.ScreenToDipScale = dipScale;
-        AnnotationLayer.ScreenOrigin = Position;
+        AnnotationLayer.ScreenOrigin = ScreenOrigin;
         AnnotationLayer.ScreenToDipScale = dipScale;
         AnnotationLayer.InvalidateVisual();
     }
@@ -3569,8 +3593,8 @@ public partial class CaptureWindow : Window
         // 屏幕物理像素 → 窗口 DIP：与 AnnotationLayer.ToDip 同一算式（ScreenOrigin 就是窗口 Position）。
         double s = SafeScaling;
         Rect rect = new Rect(
-            (shapeRect.Left - Position.X) / s,
-            (shapeRect.Top - Position.Y) / s,
+            (shapeRect.Left - ScreenOrigin.X) / s,
+            (shapeRect.Top - ScreenOrigin.Y) / s,
             shapeRect.Width / s,
             shapeRect.Height / s);
         if (rect.Width <= 0 || rect.Height <= 0)
@@ -3679,8 +3703,8 @@ public partial class CaptureWindow : Window
         double s = SafeScaling;
         System.Drawing.RectangleF glyph = counter.GlyphRect;
         Rect box = new(
-            (glyph.Left - Position.X) / s,
-            (glyph.Top - Position.Y) / s,
+            (glyph.Left - ScreenOrigin.X) / s,
+            (glyph.Top - ScreenOrigin.Y) / s,
             glyph.Width / s,
             glyph.Height / s);
         if (box.Width <= 0 || box.Height <= 0)
@@ -3894,7 +3918,7 @@ public partial class CaptureWindow : Window
     internal void SetGlobalMousePointerPosition(System.Drawing.Point screenPoint)
     {
         double scale = SafeScaling;
-        _lastPointerDip = new Point((screenPoint.X - Position.X) / scale, (screenPoint.Y - Position.Y) / scale);
+        _lastPointerDip = new Point((screenPoint.X - ScreenOrigin.X) / scale, (screenPoint.Y - ScreenOrigin.Y) / scale);
     }
     private int _dragPillCount, _pillMeasureCount, _hintMeasureCount, _rawMoveCallbacks, _rawMoveBypasses;
     private long _dragPillTotalTicks, _dragPillMaxTicks, _pillMeasureTotalTicks, _pillMeasureMaxTicks;
@@ -3967,13 +3991,15 @@ public partial class CaptureWindow : Window
         IsHitTestVisible = false;
         Width = virtualScreen.Width / SafeScaling;
         Height = virtualScreen.Height / SafeScaling;
-        Position = new PixelPoint(checked(virtualScreen.Right + 64), virtualScreen.Y);
+        Position = MacAware.ToWindowPosition(checked(virtualScreen.Right + 64), virtualScreen.Y);
         var completion = _firstCapturePreparation.Task;
         // 必须先隐匿再 Show；失败时只保留未显示的预备窗，不冒险出现一张启动遮罩。
         if (!WindowPresentationHelper.TrySetCloaked(this, true))
         {
             _preparingFirstCapture = false;
+#if !MACOS
             ShowActivated = true;
+#endif
             Topmost = true;
             IsHitTestVisible = true;
             ReleaseFirstCapturePreparationBitmap();
@@ -4039,7 +4065,9 @@ public partial class CaptureWindow : Window
             throw new InvalidOperationException("启动窗口无法解除原生隐匿");
         _firstCapturePreparationCloaked = false;
         _preparingFirstCapture = false;
+#if !MACOS
         ShowActivated = true;
+#endif
         Topmost = true;
         IsHitTestVisible = true;
         if (AppLogger.DetailedLoggingEnabled) AppLogger.Debug("CaptureWindow: 首次截图准备结束，原因=" + reason);
@@ -4117,12 +4145,15 @@ public partial class CaptureWindow : Window
         {
             System.Drawing.Rectangle virt = MonitorHelper.GetVirtualScreenRect();
             double scale = SafeScaling;
+#if MACOS
+            _macOriginPhysical = new PixelPoint(virt.X, virt.Y);
+#endif
 
             // Position 是物理像素（PixelPoint），Width/Height 是 DIP
             long stageStarted = System.Diagnostics.Stopwatch.GetTimestamp();
             if (_preLaidOutVirtualRect != virt || Math.Abs(_preLaidOutScale - scale) >= 0.001)
             {
-                Position = new PixelPoint(virt.X, virt.Y);
+                Position = MacAware.ToWindowPosition(virt.X, virt.Y);
                 Width = virt.Width / scale;
                 Height = virt.Height / scale;
             }
@@ -4130,6 +4161,23 @@ public partial class CaptureWindow : Window
             layoutTicks = System.Diagnostics.Stopwatch.GetTimestamp() - stageStarted;
             IntPtr hwnd = GetWindowHwnd();
             _openedHwnd = hwnd;
+#if MACOS
+            try
+            {
+                var macVirt = MonitorHelper.GetVirtualScreenRect();
+                var (ox, oy) = ScreenCaptureTool.Platform.MacNative.PixelsToPoints(macVirt.X, macVirt.Y);
+                var (ox2, oy2) = ScreenCaptureTool.Platform.MacNative.PixelsToPoints(macVirt.Right, macVirt.Bottom);
+                if (AppLogger.DetailedLoggingEnabled)
+                    AppLogger.Info($"CaptureWindow(macOS) diag: SafeScaling={SafeScaling} Width={Width} Height={Height} Bounds={Bounds} Position={Position} RenderScaling={RenderScaling} virt={macVirt} preScale={_preLaidOutScale}");
+                ScreenCaptureTool.Platform.MacNative.ysm_overlay_present(hwnd, ox, oy, ox2 - ox, oy2 - oy);
+                // ysm_overlay_present forces the native frame back to the full virtual screen after
+                // AppKit initially constrained the window below the menu bar. Refresh the annotation
+                // transform immediately and once more after Avalonia catches up with the new frame.
+                UpdateAnnotationTransform();
+                Dispatcher.UIThread.Post(UpdateAnnotationTransform, DispatcherPriority.Loaded);
+            }
+            catch (Exception ex) { AppLogger.Warn("CaptureWindow.OnWindowOpened(macOS): 全屏覆盖失败：" + ex.Message); }
+#endif
             stageStarted = System.Diagnostics.Stopwatch.GetTimestamp();
             // EnforceTopmost 内部已立即断言 ForceTopmost；避免重复断言及拖框中途 50ms 的 Z 序重排抖动。
             try { WindowHelper.EnforceTopmost(hwnd); } catch { }

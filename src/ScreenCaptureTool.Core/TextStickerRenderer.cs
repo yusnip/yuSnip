@@ -72,6 +72,16 @@ namespace ScreenCaptureTool.Core
     public static class TextStickerRenderer
     {
         private const string FontName = "Microsoft YaHei UI";
+
+        private static string ResolveFontName(string name)
+        {
+#if MACOS
+            if (string.IsNullOrEmpty(name)) return "PingFang SC";
+            if (name.StartsWith("Microsoft YaHei", StringComparison.OrdinalIgnoreCase)) return "PingFang SC";
+            if (string.Equals(name, "Consolas", StringComparison.OrdinalIgnoreCase)) return "Menlo";
+#endif
+            return name;
+        }
         private const float FontSizePx = 18f;
         private const int Padding = 16;
         private static readonly Color TextColor = ColorTranslator.FromHtml("#333333");
@@ -116,7 +126,7 @@ namespace ScreenCaptureTool.Core
 
             Color textColor = palette?.Text ?? TextColor;
             bool isCode = IsCodeOrFormatted(text);
-            string fontName = isCode ? "Consolas" : FontName;
+            string fontName = ResolveFontName(isCode ? "Consolas" : FontName);
             Color backColor = isCode
                 ? (palette?.CodeBack ?? ColorTranslator.FromHtml("#F8F9FA"))
                 : (palette?.Back ?? BackColor);
@@ -128,7 +138,12 @@ namespace ScreenCaptureTool.Core
 
             using var font = new Font(fontName, FontSizePx, FontStyle.Regular, GraphicsUnit.Pixel);
             // 先用一个临时 Graphics 测量；TextRenderer 在 GDI 下测量更准。
+#if MACOS
+            using var measureBmp = new System.Drawing.Bitmap(1, 1, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+            using (var measureG = Graphics.FromImage(measureBmp))
+#else
             using (var measureG = Graphics.FromHwnd(IntPtr.Zero))
+#endif
             {
                 measureG.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
                 measureG.SmoothingMode = SmoothingMode.AntiAlias;
@@ -341,7 +356,7 @@ namespace ScreenCaptureTool.Core
             }
 
             bool isCode = IsCodeOrFormatted(plainTextFallback) || overallBgColor.HasValue || HasMultipleColors(parsedLines);
-            string fontName = isCode ? "Consolas" : FontName;
+            string fontName = ResolveFontName(isCode ? "Consolas" : FontName);
 
             // 底色优先级（一条链，不许旁逸）：剪贴板 HTML 自带背景 > 调用方传入的主题色 > 浅色默认。
             // 从深色界面复制"无背景色"的文本时走第二档——此前这里恒为白，
@@ -412,7 +427,12 @@ namespace ScreenCaptureTool.Core
             }
 
             // Create temporary graphics for measurements
+#if MACOS
+            using var measureBmp = new System.Drawing.Bitmap(1, 1, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+            using (var measureG = Graphics.FromImage(measureBmp))
+#else
             using (var measureG = Graphics.FromHwnd(IntPtr.Zero))
+#endif
             {
                 measureG.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
                 measureG.SmoothingMode = SmoothingMode.AntiAlias;
@@ -451,7 +471,7 @@ namespace ScreenCaptureTool.Core
                         if (run.IsBold) style |= FontStyle.Bold;
                         if (run.IsItalic) style |= FontStyle.Italic;
 
-                        using var f = new Font(run.FontName ?? fontName, FontSizePx, style, GraphicsUnit.Pixel);
+                        using var f = new Font(ResolveFontName(run.FontName ?? fontName), FontSizePx, style, GraphicsUnit.Pixel);
                         lineWidth += measureG.MeasureString(run.Text, f, PointF.Empty, sf).Width;
                     }
                     lineWidths.Add(lineWidth);
@@ -487,7 +507,7 @@ namespace ScreenCaptureTool.Core
                             if (run.IsBold) style |= FontStyle.Bold;
                             if (run.IsItalic) style |= FontStyle.Italic;
 
-                            using var f = new Font(run.FontName ?? fontName, FontSizePx, style, GraphicsUnit.Pixel);
+                            using var f = new Font(ResolveFontName(run.FontName ?? fontName), FontSizePx, style, GraphicsUnit.Pixel);
                             using var brush = new SolidBrush(run.Color);
 
                             g.DrawString(run.Text, f, brush, currentX, currentY, sf);

@@ -82,7 +82,7 @@ internal sealed partial class AnnotationEditSession
         {
             // Ctrl+滚轮＝改边框粗细（2026-09-18 用户要求，与截图侧同一改口）：原先 Ctrl 是暗幕的细步档，
             // 现已让位给粗细。夹取区间一律取描边滑杆的 Min/Max（区间真源在滑杆上，这里不另写一份常量）。
-            if (mods.HasFlag(KeyModifiers.Control))
+            if (MacAware.IsPrimaryModifier(mods))
             {
                 double strokeStep = 1.0;
                 var strokeSlider = tb.SpotlightStrokeSlider;
@@ -122,7 +122,7 @@ internal sealed partial class AnnotationEditSession
         // ④ 选中序号：Ctrl+滚轮改编号、滚轮改大小并回灌工具滑杆（截图同档也调 SyncCounterRadiusSlider）
         if (selected is CounterShape counter)
         {
-            if (mods.HasFlag(KeyModifiers.Control))
+            if (MacAware.IsPrimaryModifier(mods))
             {
                 int numberStep = mods.HasFlag(KeyModifiers.Shift) ? 5 : 1;
                 int nextNumber = Math.Max(1, counter.Number + dir * numberStep);

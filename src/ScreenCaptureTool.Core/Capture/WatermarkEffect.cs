@@ -62,7 +62,11 @@ namespace ScreenCaptureTool.Core.Capture
         public const int DefaultSpacing = 300;
 
         /// <summary>字体族与字重：水印没有字体入口（参数只有不透明度/大小/间距三枚），故钉死。</summary>
+#if MACOS
+        public const string FontFamilyName = "PingFang SC";
+#else
         public const string FontFamilyName = "Microsoft YaHei UI";
+#endif
         public const bool FontBold = true;
 
         #endregion

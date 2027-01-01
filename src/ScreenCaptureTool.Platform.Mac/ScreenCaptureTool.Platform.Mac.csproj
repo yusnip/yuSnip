@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <RootNamespace>ScreenCaptureTool.Platform</RootNamespace>
+    <AssemblyName>ScreenCaptureTool.Platform</AssemblyName>
+    <NoWarn>CA1416</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Native bridge; packed as a content file so .NET resolves libYuSnipMac.dylib at run time. -->
+    <Content Include="..\native\macos\libYuSnipMac.dylib" Link="libYuSnipMac.dylib" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>

@@ -108,7 +108,7 @@ public partial class StickerColorPickerWindow : Window
     /// <summary>贴着指针右下方摆放；越出指针所在屏幕的右/下边时翻到左/上侧。</summary>
     public void PlaceNearCursor(int cursorX, int cursorY)
     {
-        double s = DesktopScaling > 0 ? DesktopScaling : 1.0;
+        double s = MacAware.EffectiveScaling(this) > 0 ? MacAware.EffectiveScaling(this) : 1.0;
         int w = (int)Math.Ceiling((Bounds.Width > 0 ? Bounds.Width : 152) * s);
         int h = (int)Math.Ceiling((Bounds.Height > 0 ? Bounds.Height : 200) * s);
         int gap = (int)Math.Round(16 * s);
@@ -123,7 +123,7 @@ public partial class StickerColorPickerWindow : Window
             if (x < r.Left) x = r.Left;
             if (y < r.Top) y = r.Top;
         }
-        var p = new PixelPoint(x, y);
+        var p = MacAware.ToWindowPosition(x, y);
         if (Position != p) Position = p;
     }
 }

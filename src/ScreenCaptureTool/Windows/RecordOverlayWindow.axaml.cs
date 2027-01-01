@@ -106,6 +106,18 @@ public partial class RecordOverlayWindow : Window, IAnnotationEditHost
     /// <summary>选区屏幕物理矩形（RecordFlow 装钩子/热键时要用）。</summary>
     public DrawingRectangle RegionPhys => _regionPhys;
 
+    private PixelPoint PhysicalWindowOrigin
+    {
+        get
+        {
+#if MACOS
+            return new PixelPoint(_virtPhys.X, _virtPhys.Y);
+#else
+            return MacAware.ToPhysicalPosition(Position);
+#endif
+        }
+    }
+
     /// <summary>此刻正在文本档里打字（含序号浮条的说明格）。本窗键盘梯子据此不吞 Esc/Delete/方向键等，
     /// 录屏键帽特效据此静音——后者不在此直接读，走 <see cref="AnnotationTypingChanged"/> 推给钩子侧缓存。</summary>
     private bool IsTypingText => _annoSession.Texts.HasActiveTextEditing || (CounterPillHost?.IsEditingNote ?? false);
@@ -120,7 +132,7 @@ public partial class RecordOverlayWindow : Window, IAnnotationEditHost
     private ToolMode _annoTool = ToolMode.None;
     private static readonly Cursor CrossCursor = new(StandardCursorType.Cross);
     private static readonly Cursor SizeAllCursor = new(StandardCursorType.SizeAll);
-    private static readonly Cursor HiddenBrushCursor = new(StandardCursorType.None);
+    private static Cursor HiddenBrushCursor => HiddenCursor.Instance;
 
     /// <summary>标注模式下 Esc 交还鼠标、以及"该点是否落在画板上"的钩子排除判定，都只看这一个状态；
     /// RecordFlow 订阅它来刷新钩子侧的那份缓存（钩子回调里绝不读可视树）。</summary>
@@ -143,6 +155,10 @@ public partial class RecordOverlayWindow : Window, IAnnotationEditHost
     public RecordOverlayWindow()
     {
         InitializeComponent();
+#if MACOS
+        // 录屏覆盖层同样不能抢前台焦点；键盘输入由 CGEventTap 转发进来。
+        ShowActivated = false;
+#endif
         SetupNumberScale();
         // 会话在 XAML 字段就绪后建：它构造时就要订阅两枚浮条与图层的事件
         _annoSession = new AnnotationEditSession(this);
@@ -185,6 +201,19 @@ public partial class RecordOverlayWindow : Window, IAnnotationEditHost
             _hwnd = hwnd;
             if (hwnd != IntPtr.Zero)
             {
+#if MACOS
+                try
+                {
+                    var macVirt = _virtPhys.Width > 0 && _virtPhys.Height > 0 ? _virtPhys : MonitorHelper.GetVirtualScreenRect();
+                    var (ox, oy) = ScreenCaptureTool.Platform.MacNative.PixelsToPoints(macVirt.X, macVirt.Y);
+                    var (rx, ry) = ScreenCaptureTool.Platform.MacNative.PixelsToPoints(macVirt.Right, macVirt.Bottom);
+                    ScreenCaptureTool.Platform.MacNative.ysm_window_set_overlay_frame(hwnd, ox, oy, rx - ox, ry - oy);
+                    AnnotationLayer.ScreenOrigin = new PixelPoint(macVirt.X, macVirt.Y);
+                    LayoutAnnotationLayer();
+                    ApplySelectionBorderLayout();
+                }
+                catch (Exception ex) { Core.AppLogger.Warn("RecordOverlayWindow(macOS): 全屏覆盖失败：" + ex.Message); }
+#endif
                 WindowHelper.MakeToolWindowNoActivate(hwnd, transparent: false);
                 // 一次性挂上、回调按当下状态逐坐标判定：这条子类化有出口（下面 Closed 里释放）。
                 // 它只负责"进画板后只有选区内收笔"这一半；整窗不挡点击由下面的 WS_EX_TRANSPARENT 兜。
@@ -303,7 +332,7 @@ public partial class RecordOverlayWindow : Window, IAnnotationEditHost
         _scale = dpiScale > 0 ? dpiScale : 1.0;
 
         // 预铺满虚拟屏（物理→DIP），避免 Show 后二次布局闪烁
-        Position = new PixelPoint(virtPhys.X, virtPhys.Y);
+        Position = MacAware.ToWindowPosition(virtPhys.X, virtPhys.Y);
         Width = virtPhys.Width / _scale;
         Height = virtPhys.Height / _scale;
 
@@ -311,7 +340,11 @@ public partial class RecordOverlayWindow : Window, IAnnotationEditHost
         // 铺满整窗（不是只铺选区）才能让那套换算保持不变，越出选区的部分交给下面的 Clip。
         // ⚠ ScreenOrigin 取回读的 Position 而非传入的 virtPhys：Position 经手物理→DIP→物理的往返可能差一格，
         // 而宿主正变换（TryGetAnnotationPoint）用的也是 Position，两边取同一个值才严格互逆。
+#if MACOS
+        AnnotationLayer.ScreenOrigin = new PixelPoint(_virtPhys.X, _virtPhys.Y);
+#else
         AnnotationLayer.ScreenOrigin = Position;
+#endif
         AnnotationLayer.ScreenToDipScale = 1.0 / _scale;
         // 聚光灯压暗的那一层也止步于选区：与 Clip、与 Win32 命中判定用的是同一段矩形的三种单位。
         AnnotationLayer.SpotlightBoundsScreenRect = _regionPhys;
@@ -517,7 +550,7 @@ public partial class RecordOverlayWindow : Window, IAnnotationEditHost
     /// <summary>本画布 DIP 与窗口 DIP 1:1（<see cref="AnnotationLayer.ScreenOrigin"/> 取的就是
     /// <see cref="Window.Position"/>），故这一条正变换与图层里的反变换严格互逆。</summary>
     Point IAnnotationEditHost.ToContentPoint(Point windowPoint)
-        => new(Position.X + windowPoint.X * _scale, Position.Y + windowPoint.Y * _scale);
+        => new(PhysicalWindowOrigin.X + windowPoint.X * _scale, PhysicalWindowOrigin.Y + windowPoint.Y * _scale);
 
     /// <summary>
     /// 界外不起笔——Win32 那层已经放行过一次，这一道是防"选区改了、钩子矩形还没跟上"的窗口期。
@@ -1463,13 +1496,13 @@ public partial class RecordOverlayWindow : Window, IAnnotationEditHost
         var winPos = e.GetPosition(this);
         bool textToolCurrent = _annoKey == "text";
         bool eraserToolCurrent = _annoTool == ToolMode.Eraser;
-        if (eraserToolCurrent && e.KeyModifiers.HasFlag(KeyModifiers.Control))
+        if (eraserToolCurrent && MacAware.IsPrimaryModifier(e.KeyModifiers))
         {
             _annoSession.RaiseTargetAboveEraser(winPos, e.GetPosition(TextHost));
             e.Handled = true;
             return;
         }
-        if (e.KeyModifiers.HasFlag(KeyModifiers.Control) && !eraserToolCurrent)
+        if (MacAware.IsPrimaryModifier(e.KeyModifiers) && !eraserToolCurrent)
         {
             // Ctrl+点击＝编辑已有图元。"点中矢量本体 / 点中手柄 / 点中文本层"三级由共享派发按同一条
             // z 序一次判完，与截图遮罩不可能漂移；未命中时内部已清掉选中并返回 false。
@@ -1629,7 +1662,8 @@ public partial class RecordOverlayWindow : Window, IAnnotationEditHost
         bool isArrow = e.Key is Key.Left or Key.Right or Key.Up or Key.Down;
         if (!isArrow) _annoSession.FlushNudgeSession();
 
-        bool ctrl = e.KeyModifiers.HasFlag(KeyModifiers.Control);
+        bool ctrl = MacAware.IsPrimaryModifier(e.KeyModifiers);
+        bool shift = e.KeyModifiers.HasFlag(KeyModifiers.Shift);
         switch (e.Key)
         {
             case Key.Escape:
@@ -1642,14 +1676,20 @@ public partial class RecordOverlayWindow : Window, IAnnotationEditHost
                 _annoSession.DeleteSelected();
                 e.Handled = true;
                 return;
-            case Key.Z when ctrl:
+            case Key.Z when ctrl && !shift:
                 UndoAnnotation();
                 e.Handled = true;
                 return;
-            case Key.Y when ctrl:
+            case Key.Y when ctrl && !shift:
                 RedoAnnotation();
                 e.Handled = true;
                 return;
+#if MACOS
+            case Key.Z when ctrl && shift:
+                RedoAnnotation();
+                e.Handled = true;
+                return;
+#endif
         }
 
         if (isArrow)
@@ -1742,13 +1782,14 @@ public partial class RecordOverlayWindow : Window, IAnnotationEditHost
         if (plateDip.Width <= 0 || plateDip.Height <= 0) return;   // 卡还没布局：它一变就会再叫这一趟
 
         double cardScale = card.RenderScaling;
-        int px = card.Position.X + (int)Math.Round(plateDip.X * cardScale);
-        int py = card.Position.Y + (int)Math.Round(plateDip.Y * cardScale);
+        int px = MacAware.ToPhysicalPosition(card.Position).X + (int)Math.Round(plateDip.X * cardScale);
+        int py = MacAware.ToPhysicalPosition(card.Position).Y + (int)Math.Round(plateDip.Y * cardScale);
         int pw = (int)Math.Round(plateDip.Width * cardScale);
         int ph = (int)Math.Round(plateDip.Height * cardScale);
 
         // 本窗 DIP 口径的洞（与 AnnotationLayer 的正反变换同一个原点）
-        Rect hole = new((px - Position.X) / _scale, (py - Position.Y) / _scale, pw / _scale, ph / _scale);
+        var winOrigin = PhysicalWindowOrigin;
+        Rect hole = new((px - winOrigin.X) / _scale, (py - winOrigin.Y) / _scale, pw / _scale, ph / _scale);
 
         // 🔴 卡整块不在本窗覆盖的范围里 ⇒ 这一层什么都不画（2026-09-29）。最小化时系统把卡挪到屏幕外
         // （Avalonia 会把那个位置推成 `Position` 变更，正是它触发了上面那道闸），从任务栏唤回的那一拍

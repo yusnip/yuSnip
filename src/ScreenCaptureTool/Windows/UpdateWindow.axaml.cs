@@ -125,6 +125,19 @@ public partial class UpdateWindow : Window
     {
         if (_pending == null) return;
         var info = _pending;
+        if (OperatingSystem.IsMacOS())
+        {
+            try
+            {
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                {
+                    FileName = "https://github.com/yusnip/yuSnip/releases/latest",
+                    UseShellExecute = true,
+                });
+            }
+            catch (Exception ex) { ShowError("无法打开发布页：" + ex.Message); }
+            return;
+        }
         ShowDownloading();
 
         try
@@ -211,6 +224,8 @@ public partial class UpdateWindow : Window
         TxtUpdateDate.Text = string.IsNullOrEmpty(info.UpdatedAt) ? "" : info.UpdatedAt + " 发布";
         TxtChangelog.Text = string.IsNullOrWhiteSpace(info.Changelog) ? "本次更新内容请见发布说明。" : info.Changelog;
         PanelAvailable.IsVisible = true;
+        // macOS 版没有应用内替换安装包的实现（更新包是 Windows 安装器）：按钮改为打开发布页，由用户下载新版 .app
+        if (OperatingSystem.IsMacOS()) BtnUpdate.Content = "打开发布页（下载 macOS 版）";
         BtnUpdate.IsVisible = true;
         BtnLater.Content = _silentAutoCheck ? "稍后提醒" : "关闭";
         BtnLater.IsVisible = true;

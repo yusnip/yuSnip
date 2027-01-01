@@ -165,7 +165,17 @@ internal sealed class ToolbarLayoutView
         {
             chevron.Classes.Add("opened");
             if (_owner?.Screens.ScreenFromWindow(_owner) is { } screen)
-                scroll.MaxWidth = Math.Max(1, screen.WorkingArea.Width / _owner.RenderScaling - 50);
+            {
+                var wa = screen.WorkingArea;
+#if MACOS
+                // Avalonia(macOS) 的工作区是逻辑点、Scaling 恒为 1：先换成物理像素，再按窗口缩放折回 DIP
+                var (wx, wy) = ScreenCaptureTool.Platform.MacNative.PointsToPixels(wa.X, wa.Y);
+                double ws = ScreenCaptureTool.Platform.MacNative.ScaleAtPoint(wx, wy);
+                if (ws <= 0) ws = 1.0;
+                wa = new PixelRect((int)Math.Round(wx), (int)Math.Round(wy), (int)Math.Round(wa.Width * ws), (int)Math.Round(wa.Height * ws));
+#endif
+                scroll.MaxWidth = Math.Max(1, wa.Width / _owner.RenderScaling - 50);
+            }
         };
         popup.Closed += (_, _) => { chevron.Classes.Remove("opened"); CloseNested(group); };
         surface.KeyDown += (_, e) => { if (e.Key == Key.Escape) { popup.IsOpen = false; e.Handled = true; } };

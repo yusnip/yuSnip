@@ -75,6 +75,9 @@ public partial class CounterPill : UserControl
     public CounterPill()
     {
         InitializeComponent();
+        string wheelHint = MacAware.PrimaryKeyLabel + "+滚轮同效";
+        ToolTip.SetTip(BtnMinus, "编号减 1（" + wheelHint + "）");
+        ToolTip.SetTip(BtnPlus, "编号加 1（" + wheelHint + "）");
         NoteBox.KeyDown += OnNoteBoxKeyDown;
         NoteBox.LostFocus += (_, _) => CommitNote();
 

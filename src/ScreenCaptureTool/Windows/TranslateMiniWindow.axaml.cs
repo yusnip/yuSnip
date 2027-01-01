@@ -254,8 +254,8 @@ public partial class TranslateMiniWindow : Window
             PixelRect area;
             if (screen != null)
             {
-                area = screen.WorkingArea;
-                if (area.Width <= 0 || area.Height <= 0) area = screen.Bounds;
+                area = MacAware.WorkingAreaPx(screen);
+                if (area.Width <= 0 || area.Height <= 0) area = MacAware.ScreenBoundsPx(screen);
             }
             else
             {
@@ -311,7 +311,7 @@ public partial class TranslateMiniWindow : Window
             cx = Math.Clamp(cx, minCx, Math.Max(minCx, area.Right - gap - cardW));
             cy = Math.Clamp(cy, minCy, Math.Max(minCy, area.Bottom - gap - cardH));
 
-            Position = new PixelPoint(cx - pad, cy - pad);
+            Position = MacAware.ToWindowPosition(cx - pad, cy - pad);
         }
         catch (Exception ex)
         {
@@ -330,11 +330,11 @@ public partial class TranslateMiniWindow : Window
 
         foreach (var screen in screens)
         {
-            if (screen.Bounds.Contains(center)) return screen;
+            if (MacAware.ScreenBoundsPx(screen).Contains(center)) return screen;
         }
 
         return screens
-            .OrderBy(s => CenterDistance(s.Bounds, center))
+            .OrderBy(s => CenterDistance(MacAware.ScreenBoundsPx(s), center))
             .FirstOrDefault() ?? Screens.Primary;
     }
 
@@ -347,8 +347,7 @@ public partial class TranslateMiniWindow : Window
 
     private double GetScreenScale(Screen? screen)
     {
-        if (screen != null && screen.Scaling > 0) return screen.Scaling;
-        return DesktopScaling > 0 ? DesktopScaling : 1.0;
+        return MacAware.ScreenScaling(screen, MacAware.EffectiveScaling(this) > 0 ? MacAware.EffectiveScaling(this) : 1.0);
     }
 
     // ── 翻译执行 ──────────────────────────────────────────────
@@ -997,7 +996,7 @@ public partial class TranslateMiniWindow : Window
     /// <summary>快捷键：Esc 关闭 / Ctrl+C 复制译文 / Ctrl+Shift+C 复制原文。</summary>
     private void OnPreviewKeyDown(object? sender, KeyEventArgs e)
     {
-        bool ctrl = (e.KeyModifiers & KeyModifiers.Control) != 0;
+        bool ctrl = MacAware.IsPrimaryModifier(e.KeyModifiers);
         bool shift = (e.KeyModifiers & KeyModifiers.Shift) != 0;
 
         if (e.Key == Key.Escape)

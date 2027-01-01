@@ -15,7 +15,7 @@
         ExtendClientAreaToDecorationsHint="True"
         ExtendClientAreaChromeHints="NoChrome"
         Background="{DynamicResource SctTitleBarBrush}"
-        FontFamily="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Microsoft YaHei UI', Roboto, sans-serif"
+        FontFamily="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Microsoft YaHei UI, PingFang SC', Roboto, sans-serif"
         FontSize="14">
 
 
@@ -222,7 +222,7 @@
 
         <!-- 浮动胶囊内平铺无边框输入框样式（彻底消除 :focus / :pointerover / :pressed 下的焦点边框与背景跳变） -->
         <Style Selector="TextBox.flatPromptInput">
-            <Setter Property="FontFamily" Value="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Microsoft YaHei UI', Roboto, sans-serif" />
+            <Setter Property="FontFamily" Value="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Microsoft YaHei UI, PingFang SC', Roboto, sans-serif" />
             <Setter Property="FontSize" Value="13.5" />
             <Setter Property="Background" Value="Transparent" />
             <Setter Property="Foreground" Value="{DynamicResource SctTextPrimaryBrush}" />

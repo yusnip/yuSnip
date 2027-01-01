@@ -177,7 +177,8 @@ public partial class ColorPickerWindow : Window
         {
             double dipW = Width > 0 ? Width : 288;
             double dipH = Height > 0 ? Height : 432;
-            double scale = owner.DesktopScaling > 0 ? owner.DesktopScaling : 1.0;
+            double scale = MacAware.EffectiveScaling(owner);
+            if (scale <= 0) scale = 1.0;
             int pickerW = (int)Math.Round(dipW * scale);
             int pickerH = (int)Math.Round(dipH * scale);
 
@@ -196,8 +197,8 @@ public partial class ColorPickerWindow : Window
 
             if (anchor != null && anchor.IsLoaded && anchor.GetVisualRoot() != null)
             {
-                PixelPoint anchorScreenTopLeft = anchor.PointToScreen(new Point(0, 0));
-                PixelPoint anchorScreenBottomLeft = anchor.PointToScreen(new Point(0, anchor.Bounds.Height));
+                PixelPoint anchorScreenTopLeft = MacAware.PointToScreenPx(anchor, new Point(0, 0));
+                PixelPoint anchorScreenBottomLeft = MacAware.PointToScreenPx(anchor, new Point(0, anchor.Bounds.Height));
                 int anchorW = (int)Math.Round(anchor.Bounds.Width * scale);
 
                 // 水平居中对齐 anchor
@@ -225,7 +226,7 @@ public partial class ColorPickerWindow : Window
             targetX = Math.Clamp(targetX, workArea.Left + margin, Math.Max(workArea.Left + margin, workArea.Right - pickerW - margin));
             targetY = Math.Clamp(targetY, workArea.Top + margin, Math.Max(workArea.Top + margin, workArea.Bottom - pickerH - margin));
 
-            Position = new PixelPoint(targetX, targetY);
+            Position = MacAware.ToWindowPosition(targetX, targetY);
         }
         catch (Exception ex)
         {

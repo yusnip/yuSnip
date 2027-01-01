@@ -15,7 +15,7 @@
         ExtendClientAreaToDecorationsHint="True"
         ExtendClientAreaChromeHints="NoChrome"
         Background="{DynamicResource SctBackgroundBrush}"
-        FontFamily="Microsoft YaHei UI"
+        FontFamily="Microsoft YaHei UI, PingFang SC"
         FontSize="14">
 
     <Window.Styles>

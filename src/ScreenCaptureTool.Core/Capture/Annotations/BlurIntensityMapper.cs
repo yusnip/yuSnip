@@ -2,6 +2,9 @@ using System;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
+#if MACOS
+using OpenCvSharp;
+#endif
 
 namespace ScreenCaptureTool.Core.Capture.Annotations;
 
@@ -60,6 +63,44 @@ public static class GaussianBlurHelper
         int downH = Math.Max(1, (source.Height + factor - 1) / factor);
 
         var down = new Bitmap(downW, downH, PixelFormat.Format32bppArgb);
+#if MACOS
+        // GDI+ (libgdiplus) full-screen resize + naive managed convolution takes seconds on Retina
+        // screens. OpenCV's SIMD resize/GaussianBlur keeps the preview responsive while producing
+        // the same downsampled blurred layer.
+        var srcFormat = source.PixelFormat is PixelFormat.Format32bppArgb or PixelFormat.Format32bppRgb or PixelFormat.Format32bppPArgb
+            ? source.PixelFormat
+            : PixelFormat.Format32bppArgb;
+        BitmapData srcData = source.LockBits(new Rectangle(0, 0, source.Width, source.Height), ImageLockMode.ReadOnly, srcFormat);
+        BitmapData? dstData = null;
+        try
+        {
+            dstData = down.LockBits(new Rectangle(0, 0, downW, downH), ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
+            using var srcMat = OpenCvSharp.Mat.FromPixelData(source.Height, source.Width, MatType.CV_8UC4, srcData.Scan0, srcData.Stride);
+            using var resized = new OpenCvSharp.Mat();
+            Cv2.Resize(srcMat, resized, new OpenCvSharp.Size(downW, downH), 0, 0, InterpolationFlags.Area);
+            double sigma = Math.Max(0.5, intensity / factor);
+            using var blurred = new OpenCvSharp.Mat();
+            Cv2.GaussianBlur(resized, blurred, new OpenCvSharp.Size(0, 0), sigma, sigma, BorderTypes.Reflect101);
+            unsafe
+            {
+                byte* p = (byte*)blurred.DataPointer;
+                long step = blurred.Step();
+                for (int y = 0; y < downH; y++)
+                {
+                    byte* row = p + y * step;
+                    for (int x = 0; x < downW; x++) row[x * 4 + 3] = 255;
+                }
+            }
+            using var dstMat = OpenCvSharp.Mat.FromPixelData(downH, downW, MatType.CV_8UC4, dstData.Scan0, dstData.Stride);
+            blurred.CopyTo(dstMat);
+        }
+        finally
+        {
+            if (dstData != null) down.UnlockBits(dstData);
+            source.UnlockBits(srcData);
+        }
+        return down;
+#else
         using (Graphics g = Graphics.FromImage(down))
         {
             g.CompositingMode = CompositingMode.SourceCopy;
@@ -73,6 +114,7 @@ public static class GaussianBlurHelper
         double scaledIntensity = intensity / factor;
         ApplyGaussianBlurDirect(down, scaledIntensity);
         return down;
+#endif
     }
 
     /// <summary>

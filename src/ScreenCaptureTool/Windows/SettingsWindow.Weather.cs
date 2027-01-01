@@ -352,7 +352,7 @@ public partial class SettingsWindow
             else CloseWeatherPicker();
             e.Handled = true;
         }
-        else if (e.KeyModifiers == KeyModifiers.Control && e.Key is Key.K or Key.F)
+        else if (e.KeyModifiers == MacAware.PrimaryModifier && e.Key is Key.K or Key.F)
         {
             TxtWeatherSearch.Focus(); TxtWeatherSearch.SelectAll(); e.Handled = true;
         }

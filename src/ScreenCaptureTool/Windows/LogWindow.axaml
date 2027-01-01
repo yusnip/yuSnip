@@ -16,7 +16,7 @@
         ExtendClientAreaToDecorationsHint="True"
         ExtendClientAreaChromeHints="NoChrome"
         Background="{DynamicResource SctTitleBarBrush}"
-        FontFamily="Microsoft YaHei UI"
+        FontFamily="Microsoft YaHei UI, PingFang SC"
         FontSize="13.5">
 
     <Window.Styles>
@@ -67,7 +67,7 @@
             <Setter Property="Foreground" Value="{DynamicResource SctTextPrimaryBrush}" />
             <Setter Property="TextWrapping" Value="Wrap" />
             <Setter Property="FontSize" Value="12.5" />
-            <Setter Property="FontFamily" Value="Consolas, 'Microsoft YaHei UI'" />
+            <Setter Property="FontFamily" Value="Consolas, 'Microsoft YaHei UI, PingFang SC'" />
             <Setter Property="LineHeight" Value="18" />
         </Style>
         <Style Selector="TextBlock.logMsg.levelERROR">
@@ -151,7 +151,7 @@
                             <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                                 <TextBlock Text="{Binding TimeText}"
                                            Foreground="{DynamicResource SctTextMutedBrush}"
-                                           FontSize="11" FontFamily="Consolas, 'Microsoft YaHei UI'"
+                                           FontSize="11" FontFamily="Consolas, 'Microsoft YaHei UI, PingFang SC'"
                                            VerticalAlignment="Center" />
                                 <round:ContinuousBorder Classes="logBadge" Classes.levelERROR="{Binding IsError}"
                                         Classes.levelWARN="{Binding IsWarn}"

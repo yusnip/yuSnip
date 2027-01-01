@@ -94,6 +94,19 @@ namespace ScreenCaptureTool.Services
 
         // —— 内置快捷键目录（Id / 名称 / 分组 / 默认修饰键 / 默认主键） ——
         // 默认参考 Snipaste / PixPin / ShareX 习惯：标注工具统一 Shift+字母，防单字母误触。
+        // macOS 继承自 Windows 习惯的 Ctrl 命令统一改为 Command（⌘）；重做用 ⇧⌘Z；
+        // 翻译默认避开 ⌘Q（系统退出），改用 ⌘T。
+        private static readonly KeyModifiers PrimaryMods = MacAware.PrimaryModifier;
+        private static readonly KeyModifiers PrimaryShiftMods = MacAware.PrimaryModifier | KeyModifiers.Shift;
+#if MACOS
+        private static readonly KeyModifiers RedoMods = KeyModifiers.Meta | KeyModifiers.Shift;
+        private static readonly Key RedoKey = Key.Z;
+        private static readonly Key TranslateKey = Key.T;
+#else
+        private static readonly KeyModifiers RedoMods = KeyModifiers.Control;
+        private static readonly Key RedoKey = Key.Y;
+        private static readonly Key TranslateKey = Key.Q;
+#endif
         private static readonly (string Id, string Name, string Group, KeyModifiers Mods, Key Key)[] Catalog =
         {
             // 截图会话
@@ -106,13 +119,13 @@ namespace ScreenCaptureTool.Services
             ("capture.counter",     "序号工具",        GroupCapture, KeyModifiers.Shift, Key.C),
             ("capture.eraser",      "橡皮擦",          GroupCapture, KeyModifiers.Shift, Key.E),
             ("capture.colorpicker", "取色器",          GroupCapture, KeyModifiers.None, Key.C),
-            ("capture.undo",        "撤销",            GroupCapture, KeyModifiers.Control, Key.Z),
-            ("capture.redo",        "重做",            GroupCapture, KeyModifiers.Control, Key.Y),
-            ("capture.translate",   "翻译选区",        GroupCapture, KeyModifiers.Control, Key.Q),
+            ("capture.undo",        "撤销",            GroupCapture, PrimaryMods, Key.Z),
+            ("capture.redo",        "重做",            GroupCapture, RedoMods, RedoKey),
+            ("capture.translate",   "翻译选区",        GroupCapture, PrimaryMods, TranslateKey),
             ("capture.qrcode",      "扫二维码",        GroupCapture, KeyModifiers.Shift, Key.Q),
             ("capture.matting",     "智能抠图",        GroupCapture, KeyModifiers.Shift, Key.K),
-            ("capture.saveas",      "另存为",          GroupCapture, KeyModifiers.Control, Key.S),
-            ("capture.quicksave",   "快速保存",        GroupCapture, KeyModifiers.Control | KeyModifiers.Shift, Key.S),
+            ("capture.saveas",      "另存为",          GroupCapture, PrimaryMods, Key.S),
+            ("capture.quicksave",   "快速保存",        GroupCapture, PrimaryShiftMods, Key.S),
             ("capture.delete",      "删除选中图元",    GroupCapture, KeyModifiers.None, Key.Delete),
             ("capture.confirm",     "完成截图",        GroupCapture, KeyModifiers.None, Key.Enter),
             ("capture.cancel",      "取消截图",        GroupCapture, KeyModifiers.None, Key.Escape),
@@ -133,20 +146,20 @@ namespace ScreenCaptureTool.Services
             ("capture.cursor",      "显示鼠标光标",    GroupCapture, KeyModifiers.None, Key.OemTilde),
 
             // 贴图窗口
-            ("sticker.lock",        "锁定 / 解锁",     GroupSticker, KeyModifiers.Control, Key.L),
-            ("sticker.canvas",      "进出画布模式",    GroupSticker, KeyModifiers.Control, Key.X),
-            ("sticker.penetrate",   "鼠标穿透",        GroupSticker, KeyModifiers.Control, Key.P),
+            ("sticker.lock",        "锁定 / 解锁",     GroupSticker, PrimaryMods, Key.L),
+            ("sticker.canvas",      "进出画布模式",    GroupSticker, PrimaryMods, Key.X),
+            ("sticker.penetrate",   "鼠标穿透",        GroupSticker, PrimaryMods, Key.P),
             ("sticker.thumbnail",   "缩略图模式",      GroupSticker, KeyModifiers.Shift, Key.R),
             ("sticker.shadow",      "贴图阴影",        GroupSticker, KeyModifiers.Shift, Key.Y),
             ("sticker.pickhold",    "取色器唤出键",    GroupSticker, KeyModifiers.Shift, Key.None),
             ("sticker.finezoom",    "精细缩放修饰键",  GroupSticker, KeyModifiers.Alt, Key.None),
-            ("sticker.copy",        "复制贴图",        GroupSticker, KeyModifiers.Control, Key.C),
-            ("sticker.save",        "保存贴图",        GroupSticker, KeyModifiers.Control, Key.S),
-            ("sticker.translate",   "贴图翻译",        GroupSticker, KeyModifiers.Control, Key.Q),
+            ("sticker.copy",        "复制贴图",        GroupSticker, PrimaryMods, Key.C),
+            ("sticker.save",        "保存贴图",        GroupSticker, PrimaryMods, Key.S),
+            ("sticker.translate",   "贴图翻译",        GroupSticker, PrimaryMods, TranslateKey),
             // 标注编辑三键：与截图组 capture.undo / capture.redo / capture.delete 同一键位口径，
             // 不另立一套习惯（Delete 与 Backspace 的等价由 Matches 的别名负责，不重复建条目）
-            ("sticker.undo",        "撤销标注",        GroupSticker, KeyModifiers.Control, Key.Z),
-            ("sticker.redo",        "重做标注",        GroupSticker, KeyModifiers.Control, Key.Y),
+            ("sticker.undo",        "撤销标注",        GroupSticker, PrimaryMods, Key.Z),
+            ("sticker.redo",        "重做标注",        GroupSticker, RedoMods, RedoKey),
             ("sticker.delete",      "删除选中标注",    GroupSticker, KeyModifiers.None, Key.Delete),
             ("sticker.close",       "关闭贴图",        GroupSticker, KeyModifiers.None, Key.Escape),
             // 贴图取色器的两枚动作键（2026-09-29）：取色器本身是「按住唤出键期间才存在」的手势，
@@ -167,7 +180,7 @@ namespace ScreenCaptureTool.Services
             ("record.pause",        "暂停 / 继续录制",  GroupRecord, KeyModifiers.None, Key.F10),
             ("record.stop",         "完成录制（进预览）", GroupRecord, KeyModifiers.None, Key.F11),
             ("record.restart",      "重新录制（本段作废）", GroupRecord, KeyModifiers.None, Key.F8),
-            ("record.complete",     "完成录制（兜底键）", GroupRecord, KeyModifiers.Control, Key.Delete),
+            ("record.complete",     "完成录制（兜底键）", GroupRecord, PrimaryMods, Key.Delete),
             ("record.cancel",       "取消录制 / 倒计时", GroupRecord, KeyModifiers.None, Key.Escape),
         };
 
@@ -282,10 +295,7 @@ namespace ScreenCaptureTool.Services
             // 全局注册先消费消息，局部窗口匹配同一组合时将收不到输入；包含 Delete／Backspace 别名。
             uint canonical = ConflictVirtualKeyOf(shortcut.Key);
             if (canonical == 0 || canonical != (key == 8 ? 46u : key)) return false;
-            var pressed = (KeyModifiers)(((modifiers & 1) != 0 ? (int)KeyModifiers.Alt : 0)
-                | ((modifiers & 2) != 0 ? (int)KeyModifiers.Control : 0)
-                | ((modifiers & 4) != 0 ? (int)KeyModifiers.Shift : 0)
-                | ((modifiers & 8) != 0 ? (int)KeyModifiers.Meta : 0));
+            var pressed = MacAware.FromWin32Modifiers(modifiers);
             return Matches(shortcut, shortcut.Key, pressed);
         }
 
@@ -369,7 +379,8 @@ namespace ScreenCaptureTool.Services
             {
                 Key.Space => 0x20,
                 Key.Tab => 0x09,
-                Key.Enter => 0x0D,
+                Key.Enter or Key.Return => 0x0D,
+                Key.Escape => 0x1B,
                 Key.Back => 0x08,
                 Key.Delete => 0x2E,
                 Key.Insert => 0x2D,
@@ -396,14 +407,21 @@ namespace ScreenCaptureTool.Services
             };
         }
 
-        /// <summary>Avalonia 修饰键 → Win32 修饰键位。</summary>
+        /// <summary>Avalonia 修饰键 → Win32 修饰键位。
+        /// macOS 侧同一套 Win32 位随后由 HotKeyManager 映射：MOD_CONTROL→⌘、MOD_WIN→⌃，
+        /// 而 Avalonia 在 macOS 上 Meta＝⌘、Control＝⌃，因此需要按平台对调。</summary>
         public static uint WinModifiersOf(KeyModifiers m)
         {
             uint mods = 0;
             if (m.HasFlag(KeyModifiers.Alt)) mods |= ModAlt;
-            if (m.HasFlag(KeyModifiers.Control)) mods |= ModControl;
             if (m.HasFlag(KeyModifiers.Shift)) mods |= ModShift;
+#if MACOS
+            if (m.HasFlag(KeyModifiers.Control)) mods |= ModWin;
+            if (m.HasFlag(KeyModifiers.Meta)) mods |= ModControl;
+#else
+            if (m.HasFlag(KeyModifiers.Control)) mods |= ModControl;
             if (m.HasFlag(KeyModifiers.Meta)) mods |= ModWin;
+#endif
             return mods;
         }
 
@@ -471,14 +489,21 @@ namespace ScreenCaptureTool.Services
             return key == Key.Return ? Key.Enter : key;
         }
 
-        /// <summary>格式化为展示文本，如 "Ctrl+Shift+A" / "Del" / "Enter"。</summary>
+        /// <summary>格式化为展示文本，如 "Ctrl+Shift+A"（Windows）/ "⌘⇧A"（macOS）/ "Del" / "Enter"。</summary>
         public static string Format(KeyModifiers mods, Key key)
         {
             var sb = new StringBuilder();
+#if MACOS
+            if (mods.HasFlag(KeyModifiers.Meta)) sb.Append("⌘");
+            if (mods.HasFlag(KeyModifiers.Alt)) sb.Append("⌥");
+            if (mods.HasFlag(KeyModifiers.Shift)) sb.Append("⇧");
+            if (mods.HasFlag(KeyModifiers.Control)) sb.Append("⌃");
+#else
             if (mods.HasFlag(KeyModifiers.Control)) sb.Append("Ctrl+");
             if (mods.HasFlag(KeyModifiers.Alt)) sb.Append("Alt+");
             if (mods.HasFlag(KeyModifiers.Shift)) sb.Append("Shift+");
             if (mods.HasFlag(KeyModifiers.Meta)) sb.Append("Win+");
+#endif
             sb.Append(FriendlyKeyName(key));
             return sb.ToString();
         }
@@ -488,7 +513,11 @@ namespace ScreenCaptureTool.Services
         {
             if (sc.ModifierOnly) return sc.Modifiers switch
             {
+#if MACOS
+                KeyModifiers.Meta => "⌘", KeyModifiers.Control => "⌃", KeyModifiers.Alt => "⌥", KeyModifiers.Shift => "⇧", _ => "未绑定",
+#else
                 KeyModifiers.Control => "Ctrl", KeyModifiers.Alt => "Alt", KeyModifiers.Shift => "Shift", _ => "未绑定",
+#endif
             };
             return Format(sc.Modifiers, sc.Key);
         }

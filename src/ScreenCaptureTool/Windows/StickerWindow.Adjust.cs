@@ -66,7 +66,7 @@ public partial class StickerWindow
     /// <summary>Ctrl+滚轮：上滚更不透明、下滚更透明。返回 true＝已消费。</summary>
     private bool TryHandleOpacityWheel(PointerWheelEventArgs e)
     {
-        if (e.KeyModifiers != KeyModifiers.Control) return false;
+        if (e.KeyModifiers != MacAware.PrimaryModifier) return false;
         e.Handled = true;
         if (e.Delta.Y == 0) return true;
         SetStickerOpacity(_stickerOpacity + e.Delta.Y * OpacityWheelStep, showToast: true);
@@ -429,7 +429,7 @@ public partial class StickerWindow
         }
         else
         {
-            wl = Position.X; wt = Position.Y;
+            wl = MacAware.ToPhysicalPosition(Position).X; wt = MacAware.ToPhysicalPosition(Position).Y;
             contW = Width * s - mPx * 2;
             contH = Height * s - mPx * 2;
         }
@@ -586,7 +586,8 @@ public partial class StickerWindow
         if (ps.Width <= 0 || ps.Height <= 0 || bw <= 0 || bh <= 0) return false;
 
         // PointToClient 逆算控件自身与祖先的全部渲染变换（缩放补帧倍率、平移），与所见严格一致
-        var local = StickerImage.PointToClient(new PixelPoint(cp.X, cp.Y));
+        //（cp 是屏幕物理像素；macOS 的 PointToClient 吃逻辑点，须经 MacAware 换算）
+        var local = MacAware.PointToClientPx(StickerImage, new PixelPoint(cp.X, cp.Y));
         if (local.X < 0 || local.Y < 0 || local.X >= bw || local.Y >= bh) return false;
         px = Math.Clamp((int)Math.Floor(local.X / bw * ps.Width), 0, ps.Width - 1);
         py = Math.Clamp((int)Math.Floor(local.Y / bh * ps.Height), 0, ps.Height - 1);

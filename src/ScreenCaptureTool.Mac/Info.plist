@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
+  <key>CFBundleName</key><string>yuSnip</string>
+  <key>CFBundleDisplayName</key><string>yuSnip</string>
+  <key>CFBundleIdentifier</key><string>top.yusnip.yuSnip</string>
+  <key>CFBundleVersion</key><string>1.7.8</string>
+  <key>CFBundleShortVersionString</key><string>1.7.8</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleSignature</key><string>????</string>
+  <key>CFBundleExecutable</key><string>yuSnip</string>
+  <key>CFBundleIconFile</key><string>AppIcon</string>
+  <key>LSMinimumSystemVersion</key><string>11.0</string>
+  <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
+  <key>LSUIElement</key><true/>
+  <key>NSHighResolutionCapable</key><true/>
+  <key>NSPrincipalClass</key><string>NSApplication</string>
+  <key>NSHumanReadableCopyright</key><string>MIT License</string>
+  <key>NSMicrophoneUsageDescription</key><string>yuSnip 需要访问麦克风以在录屏时录制讲解声音。</string>
+  <key>NSScreenCaptureUsageDescription</key><string>yuSnip 需要屏幕录制权限以完成截图、长截图与录屏。</string>
+  <key>NSAudioCaptureUsageDescription</key><string>yuSnip 需要访问音频设备以在录屏时录制讲解声音。</string>
+</dict>
+</plist>

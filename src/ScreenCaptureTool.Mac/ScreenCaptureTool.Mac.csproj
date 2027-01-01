@@ -1,0 +1,77 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <!-- 默认 arm64；Intel 由 tools/build-macos.sh 以 -r osx-x64 覆盖 -->
+    <RuntimeIdentifier Condition="'$(RuntimeIdentifier)' == ''">osx-arm64</RuntimeIdentifier>
+    <SelfContained>true</SelfContained>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <NoWarn>CA1416;IL2104;IL3000;AVLN3001;CS0618;CS0414;CS0169;CS0649;CS0436</NoWarn>
+    <RootNamespace>ScreenCaptureTool</RootNamespace>
+    <AssemblyName>yuSnip</AssemblyName>
+    <Version>1.7.8</Version>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <EnableDefaultAvaloniaItems>false</EnableDefaultAvaloniaItems>
+    <DefineConstants>$(DefineConstants);MACOS</DefineConstants>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <RuntimeHostConfigurationOption Include="System.Drawing.EnableUnixSupport" Value="true" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- macOS-specific entry point / platform glue -->
+    <Compile Include="*.cs" Exclude="bin\**;obj\**" />
+
+    <!-- Shared application sources: the real yuSnip UI and services, compiled unchanged. -->
+    <Compile Include="..\ScreenCaptureTool\**\*.cs"
+             Exclude="..\ScreenCaptureTool\bin\**\*.cs;..\ScreenCaptureTool\obj\**\*.cs;
+                      ..\ScreenCaptureTool\Program.cs;
+                      ..\ScreenCaptureTool\Native\EmbeddedNativeLoader.cs"
+             Link="App\%(RecursiveDir)%(Filename)%(Extension)" />
+
+    <!-- Shared XAML (linked with original relative paths so avares://yuSnip/... URIs resolve). -->
+    <AvaloniaXaml Include="..\ScreenCaptureTool\**\*.axaml"
+                  Exclude="..\ScreenCaptureTool\bin\**\*.axaml;..\ScreenCaptureTool\obj\**\*.axaml;..\ScreenCaptureTool\App.axaml"
+                  Link="%(RecursiveDir)%(Filename)%(Extension)" />
+
+    <AvaloniaResource Include="..\ScreenCaptureTool\Assets\**"
+                      Link="Assets\%(RecursiveDir)%(Filename)%(Extension)" />
+
+    <Content Include="..\native\macos\libYuSnipMac.dylib" Link="libYuSnipMac.dylib" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Assets\tray_icon.png" Link="tray_icon.png" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Avalonia" Version="11.2.8" />
+    <PackageReference Include="Avalonia.Desktop" Version="11.2.8" />
+    <PackageReference Include="Avalonia.Themes.Fluent" Version="11.2.8" />
+    <PackageReference Include="Avalonia.Fonts.Inter" Version="11.2.8" />
+    <PackageReference Include="SkiaSharp" Version="2.88.9" />
+    <PackageReference Include="System.Drawing.Common" Version="6.0.0" />
+  </ItemGroup>
+
+  <!-- dotnet run / dotnet build：把与目标架构匹配的 Homebrew libgdiplus 复制到输出目录，
+       让 System.Drawing.Common 能在可执行文件旁 P/Invoke 到它（.app 打包由 tools/build-macos.sh 单独处理）。
+       Apple Silicon 的 Homebrew 在 /opt/homebrew，Intel Homebrew 在 /usr/local，两者不能混拷。 -->
+  <Target Name="BundleLibGdiPlus" AfterTargets="Build" Condition="'$(OS)' != 'Windows_NT'">
+    <PropertyGroup>
+      <_GdiPlusSrc Condition="'$(RuntimeIdentifier)' == 'osx-x64' And Exists('/usr/local/lib/libgdiplus.dylib')">/usr/local/lib/libgdiplus.dylib</_GdiPlusSrc>
+      <_GdiPlusSrc Condition="'$(RuntimeIdentifier)' != 'osx-x64' And Exists('/opt/homebrew/lib/libgdiplus.dylib')">/opt/homebrew/lib/libgdiplus.dylib</_GdiPlusSrc>
+      <_GdiPlusSrc Condition="'$(_GdiPlusSrc)' == '' And Exists('/opt/homebrew/lib/libgdiplus.dylib')">/opt/homebrew/lib/libgdiplus.dylib</_GdiPlusSrc>
+      <_GdiPlusSrc Condition="'$(_GdiPlusSrc)' == '' And Exists('/usr/local/lib/libgdiplus.dylib')">/usr/local/lib/libgdiplus.dylib</_GdiPlusSrc>
+    </PropertyGroup>
+    <Copy SourceFiles="$(_GdiPlusSrc)" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true"
+          ContinueOnError="WarnAndContinue" Condition="'$(_GdiPlusSrc)' != ''" />
+  </Target>
+
+  <ItemGroup>
+    <ProjectReference Include="..\ScreenCaptureTool.Core.Mac\ScreenCaptureTool.Core.Mac.csproj" />
+    <ProjectReference Include="..\ScreenCaptureTool.Platform.Mac\ScreenCaptureTool.Platform.Mac.csproj" />
+    <ProjectReference Include="..\ScreenCaptureTool.LongScroll.Mac\ScreenCaptureTool.LongScroll.Mac.csproj" />
+  </ItemGroup>
+
+</Project>

@@ -176,6 +176,40 @@ public partial class SettingsWindow : Window
             }
         }
         InitializeComponent();
+        TxtSearchHotKeyHint.Text = MacAware.PrimaryKeyLabel + " K";
+        RadGuidelineModeHoldAlt.Content = "按住 " + MacAware.AltKeyLabel;
+        RadCrosshairModeHoldAlt.Content = "按住 " + MacAware.AltKeyLabel;
+        TxtStickerOcrHint.Text = TxtStickerOcrHint.Text.Replace("Alt", MacAware.AltKeyLabel);
+        ToolTip.SetTip(RadStickerOcrOnDemand, ((string)ToolTip.GetTip(RadStickerOcrOnDemand)!).Replace("Alt", MacAware.AltKeyLabel));
+        ToolTip.SetTip(RadStickerOcrPrewarm, ((string)ToolTip.GetTip(RadStickerOcrPrewarm)!).Replace("Alt", MacAware.AltKeyLabel));
+        ToolTip.SetTip(RadStickerOcrDirectSelect, ((string)ToolTip.GetTip(RadStickerOcrDirectSelect)!).Replace("Alt", MacAware.AltKeyLabel));
+        TxtStickerFixedGestures.Text = "以下手势固定、不参与自定义：方向键移动选中标注、+ / - 改序号、"
+            + MacAware.PrimaryKeyLabel + "+滚轮不透明度、滚轮缩放、Shift+双击进缩略图、" + MacAware.AltKeyLabel + "+拖选文字、"
+            + MacAware.PrimaryKeyLabel + "+拖拽导出。";
+#if MACOS
+        // 「管理员模式」是 Windows 提权概念（macOS 无 UAC / 计划任务），整行隐藏
+        RowAdminMode.IsVisible = false;
+        DividerAdminMode.IsVisible = false;
+        // macOS 开机启动走用户级 LaunchAgent（~/Library/LaunchAgents），不弹终端、不涉及管理员模式。
+        TxtRunOnStartupHint.Text = "登录 macOS 后在后台自动启动 yuSnip（写入用户级 LaunchAgent，不弹出终端窗口）。";
+        // macOS 版暂不提供应用内自动更新：隐藏检查更新/自动更新入口，避免下载 Windows 更新包。
+        BtnAboutCheckUpdate.IsVisible = false;
+        RowUpdateMode.IsVisible = false;
+        BtnOverviewUpdate.IsVisible = false;
+        TxtOverviewUpdate.Text = "macOS 版暂不支持应用内更新";
+        TxtOverviewUpdate.Classes.Set("busy", false);
+        TxtOverviewUpdate.Classes.Set("error", false);
+        ToolTip.SetTip(TxtOverviewUpdate, null);
+        // 本地离线翻译依赖 Windows 原生二进制（bergamot.dll / llama-server.exe），macOS 不支持：
+        // 去掉「本地离线模型」选项与对应依赖行，避免下载错架构的包。
+        for (int i = CmbTranslateProvider.ItemCount - 1; i >= 0; i--)
+            if (CmbTranslateProvider.Items[i] is ComboBoxItem item && item.Tag is string tag && tag == "Local")
+                CmbTranslateProvider.Items.RemoveAt(i);
+        RowDepMtLite.IsVisible = false;
+        DivDepMtLite.IsVisible = false;
+        RowDepMtPro.IsVisible = false;
+        DivDepMtPro.IsVisible = false;
+#endif
         AddHandler(PointerPressedEvent, OnWeatherSearchFollowupPressed, Avalonia.Interactivity.RoutingStrategies.Tunnel);
         AddHandler(PointerReleasedEvent, OnWeatherSearchFollowupReleased, Avalonia.Interactivity.RoutingStrategies.Tunnel, handledEventsToo: true);
         Deactivated += (_, _) => ResetWeatherSearchClick();
@@ -307,7 +341,7 @@ public partial class SettingsWindow : Window
         ShowInTaskbar = false;
         ShowActivated = false;
         IsHitTestVisible = false;
-        Position = new PixelPoint(checked(virtualScreen.Right + 64), virtualScreen.Y);
+        Position = MacAware.ToWindowPosition(checked(virtualScreen.Right + 64), virtualScreen.Y);
 
         if (!Services.WindowPresentationHelper.TrySetCloaked(this, true))
         {
@@ -389,7 +423,7 @@ public partial class SettingsWindow : Window
                     if (hwnd != IntPtr.Zero)
                         NativeMethods.SetWindowPos(hwnd, IntPtr.Zero, x, y, 0, 0,
                             NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOZORDER | NativeMethods.SWP_NOACTIVATE);
-                    Position = new PixelPoint(x, y);
+                    Position = MacAware.ToWindowPosition(x, y);
                 }
                 finally { _selfPositioning = false; }
             }
@@ -636,8 +670,9 @@ public partial class SettingsWindow : Window
             (monitor, work) = ScreenCaptureTool.Platform.MonitorHelper.GetMonitorAndWorkAreaForRegion(new System.Drawing.Rectangle(pt.X, pt.Y, 1, 1));
             try
             {
-                double? screenScaling = Screens?.ScreenFromPoint(new PixelPoint(pt.X, pt.Y))?.Scaling;
-                if (screenScaling is > 0) scaling = screenScaling.Value;
+                double screenScaling = MacAware.ScreenScaling(
+                    MacAware.ScreenFromPhysicalPoint(this, new PixelPoint(pt.X, pt.Y)), 0);
+                if (screenScaling > 0) scaling = screenScaling;
             }
             catch { }
         }
@@ -647,14 +682,14 @@ public partial class SettingsWindow : Window
             (_, work) = ScreenCaptureTool.Platform.MonitorHelper.GetMonitorAndWorkAreaForRegion(monitor);
             try
             {
-                double? screenScaling = Screens?.Primary?.Scaling;
-                if (screenScaling is > 0) scaling = screenScaling.Value;
+                double screenScaling = MacAware.ScreenScaling(Screens?.Primary, 0);
+                if (screenScaling > 0) scaling = screenScaling;
             }
             catch { }
         }
 
         if (work.Width <= 0 || work.Height <= 0) work = monitor;
-        if (scaling <= 0) scaling = DesktopScaling > 0 ? DesktopScaling : 1.0;
+        if (scaling <= 0) scaling = MacAware.EffectiveScaling(this) > 0 ? MacAware.EffectiveScaling(this) : 1.0;
         return (work, scaling);
     }
 
@@ -695,7 +730,7 @@ public partial class SettingsWindow : Window
                         NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOZORDER | NativeMethods.SWP_NOACTIVATE);
                 }
 
-                Position = new PixelPoint(x, y);
+                Position = MacAware.ToWindowPosition(x, y);
             }
             finally
             {
@@ -720,7 +755,7 @@ public partial class SettingsWindow : Window
             if (work.Width <= 0 || work.Height <= 0) return;
 
             _guardWorkArea = work;
-            double actualScale = DesktopScaling > 0 ? DesktopScaling : 1.0;
+            double actualScale = MacAware.EffectiveScaling(this) > 0 ? MacAware.EffectiveScaling(this) : 1.0;
             var (targetWidth, targetHeight, x, y) = ComputeCenteredPlacement(
                 work, actualScale, Width, Height, MinWidth, MinHeight);
 
@@ -747,7 +782,7 @@ public partial class SettingsWindow : Window
                         NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOZORDER | NativeMethods.SWP_NOACTIVATE);
                 }
 
-                Position = new PixelPoint(x, y);
+                Position = MacAware.ToWindowPosition(x, y);
             }
             finally
             {
@@ -804,7 +839,7 @@ public partial class SettingsWindow : Window
                             {
                                 NativeMethods.SetWindowPos(hWnd, IntPtr.Zero, targetX, targetY, 0, 0,
                                     NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOZORDER | NativeMethods.SWP_NOACTIVATE);
-                                Position = new PixelPoint(targetX, targetY);
+                                Position = MacAware.ToWindowPosition(targetX, targetY);
                             }
                             finally
                             {
@@ -1882,7 +1917,7 @@ public partial class SettingsWindow : Window
         try
         {
             bool applied = await Task.Run(() => AutostartCoordinator.Apply(AppSettings.Current));
-            if (!applied) ShowStatus("开机启动设置未能同步到 Windows，请检查运行日志后重试。");
+            if (!applied) ShowStatus("开机启动设置未能同步到系统，请检查运行日志后重试。");
         }
         catch (Exception ex) { AppLogger.Error("同步开机启动设置失败", ex); }
     }
@@ -2289,6 +2324,11 @@ public partial class SettingsWindow : Window
 
     private void OnCheckUpdateClick(object? sender, RoutedEventArgs e)
     {
+        if (OperatingSystem.IsMacOS())
+        {
+            ShowStatus("macOS 版暂不支持应用内更新，请前往 GitHub Releases 下载新版本。");
+            return;
+        }
         var win = new UpdateWindow(silentAutoCheck: false);
         win.Show(this);
     }
@@ -4048,7 +4088,7 @@ public partial class SettingsWindow : Window
         else
         {
             ToolTip.SetTip(chip, sc.ModifierOnly
-                ? sc.Id == "sticker.finezoom" ? "点击后单独按 Shift 或 Alt；滚轮固定，Ctrl+滚轮保留调整透明度"
+                ? sc.Id == "sticker.finezoom" ? "点击后单独按 Shift 或 Alt；滚轮固定，" + MacAware.PrimaryKeyLabel + "+滚轮保留调整透明度"
                     : "点击后单独按 Shift、Alt 或 Ctrl；仍为按住唤出，松开隐藏"
                 : hasConflict ? "此组合已被" + Services.BuiltinShortcutsStore.FindConflict(sc, _builtinShortcutsDraft, _actionsDraft)
                     + "占用，点击重新录制" : "点击重新录制快捷键");
@@ -4158,7 +4198,7 @@ public partial class SettingsWindow : Window
                 else BtnConfirmCancel.Focus();
                 e.Handled = true;
             }
-            else if (e.Key == Key.K && e.KeyModifiers.HasFlag(KeyModifiers.Control)) e.Handled = true;
+            else if (e.Key == Key.K && MacAware.IsPrimaryModifier(e.KeyModifiers)) e.Handled = true;
             return;
         }
         if (e.Key == Key.Escape && _toolbarDrag.IsActive)
@@ -4166,7 +4206,7 @@ public partial class SettingsWindow : Window
             ResetToolbarDrag(); RenderToolbarPage(); e.Handled = true; return;
         }
         if (WeatherPickerOverlay.IsVisible) { HandleWeatherPickerKey(e); return; }
-        if (_recordingBuiltin == null && e.Key == Key.K && e.KeyModifiers == KeyModifiers.Control)
+        if (_recordingBuiltin == null && e.Key == Key.K && e.KeyModifiers == MacAware.PrimaryModifier)
         {
             TxtSearchBox.Focus();
             TxtSearchBox.SelectAll();
@@ -4244,8 +4284,8 @@ public partial class SettingsWindow : Window
             return;
         }
 
-        // Ctrl+F：任意页面聚焦顶部搜索框（录制态优先，已在上方拦截）
-        if (e.Key == Key.F && e.KeyModifiers == KeyModifiers.Control)
+        // ⌘F（Windows：Ctrl+F）：任意页面聚焦顶部搜索框（录制态优先，已在上方拦截）
+        if (e.Key == Key.F && e.KeyModifiers == MacAware.PrimaryModifier)
         {
             e.Handled = true;
             if (TxtSearchBox != null)
@@ -4511,12 +4551,25 @@ public partial class SettingsWindow : Window
         TxtFfmpegSourcePath.IsVisible = selected;
         TxtFfmpegSourcePath.Text = path;
         ToolTip.SetTip(TxtFfmpegSourcePath, selected ? path : null);
+#if MACOS
+        TxtFfmpegSourceStatus.Text = !selected
+            ? (DependencyManager.FilePath(DepIds.Ffmpeg, FfmpegLocator.ExeName) != null
+                ? "默认托管组件（优先）"
+                : "默认托管组件 / 系统 FFmpeg")
+            : version switch
+            {
+                null => "正在检查自定义 FFmpeg…",
+                "" => "自定义 FFmpeg 不可用，请重新选择或恢复默认",
+                _ => "自定义 · " + version,
+            };
+#else
         TxtFfmpegSourceStatus.Text = !selected ? "默认托管组件" : version switch
         {
             null => "正在检查自定义 FFmpeg…",
             "" => "自定义 FFmpeg 不可用，请重新选择或恢复默认",
             _ => "自定义 · " + version,
         };
+#endif
     }
 
     private async void OnPickFfmpegDirectoryClick(object? sender, RoutedEventArgs e)
@@ -4558,9 +4611,9 @@ public partial class SettingsWindow : Window
             return (executable, executable == null ? "" : FfmpegLocator.VersionOf(executable));
         });
         if (!_depsSubscribed) return;
-        if (exe == null) ShowError("所选目录及其 bin 子目录中没有找到 ffmpeg.exe。");
-        else if (version.Length == 0) ShowError("所选目录中的 ffmpeg.exe 未能通过版本检查，请选择其他目录。");
-        else if (DependencyManager.FilePath(DepIds.Ffmpeg, "ffmpeg.exe") is { } managedExe
+        if (exe == null) ShowError($"所选目录及其 bin 子目录中没有找到 {FfmpegLocator.ExeName}。");
+        else if (version.Length == 0) ShowError($"所选目录中的 {FfmpegLocator.ExeName} 未能通过版本检查，请选择其他目录。");
+        else if (DependencyManager.FilePath(DepIds.Ffmpeg, FfmpegLocator.ExeName) is { } managedExe
             && string.Equals(System.IO.Path.GetFullPath(exe), System.IO.Path.GetFullPath(managedExe), StringComparison.OrdinalIgnoreCase))
         {
             SetFfmpegSource("");
@@ -9103,7 +9156,10 @@ public partial class SettingsWindow : Window
             _overviewClock.Start();
         }
         // 尊重已有更新策略（关闭时不自动检查），每个设置窗口只自动检查一次，不循环请求。
-        if (AppSettings.NormalizeUpdateMode(_settings.UpdateMode) != "Off" && !_overviewUpdateAttempted) _ = CheckOverviewUpdateAsync();
+        // macOS 版暂不提供应用内更新，不自动检查更新。
+        if (!OperatingSystem.IsMacOS()
+            && AppSettings.NormalizeUpdateMode(_settings.UpdateMode) != "Off"
+            && !_overviewUpdateAttempted) _ = CheckOverviewUpdateAsync();
     }
 
     private void UpdateOverviewMotion()
@@ -9154,6 +9210,14 @@ public partial class SettingsWindow : Window
             : mtPro.State == DepState.Ready ? mtPro
             : mtLite.State == DepState.Ready ? mtLite
             : AppSettings.ParseTranslateLocalTier(_settings.TranslateLocalTier) == LocalMtTier.Lite ? mtLite : mtPro;
+#if MACOS
+        var list = new List<DepSnapshot>
+        {
+            DependencyManager.Get(DepIds.Ocr),
+            DependencyManager.Get(DepIds.Matting),
+            DependencyManager.Get(DepIds.Inpaint),
+        };
+#else
         var list = new List<DepSnapshot>
         {
             DependencyManager.Get(DepIds.Ocr),
@@ -9161,6 +9225,7 @@ public partial class SettingsWindow : Window
             mtActive,
             DependencyManager.Get(DepIds.Ffmpeg),
         };
+#endif
         RenderOverviewDependencies(list, known);
     }
 
@@ -9183,6 +9248,7 @@ public partial class SettingsWindow : Window
                 DepIds.Matting => ("抠图模型", "智能移除背景"),
                 DepIds.MtLite => ("本地翻译模型", snapshot.State == DepState.Ready ? "Mozilla Bergamot（中↔英，含背景修复）" : "轻量包 / 高精包二选一"),
                 DepIds.MtPro => ("本地翻译模型", snapshot.State == DepState.Ready ? "腾讯混元 Hy-MT3（102 语种，含背景修复）" : "轻量包 / 高精包二选一"),
+                DepIds.Inpaint => ("背景修复模型", "无痕消除与图片翻译"),
                 _ => ("FFmpeg", "录屏与视频处理")
             };
             string state = snapshot.State switch
@@ -9249,6 +9315,11 @@ public partial class SettingsWindow : Window
 
     private async Task CheckOverviewUpdateAsync()
     {
+        if (OperatingSystem.IsMacOS())
+        {
+            TxtOverviewUpdate.Text = "macOS 版暂不支持应用内更新";
+            return;
+        }
         if (!_runtimeEnabled || _overviewClosed || _overviewUpdateBusy) return;
         _overviewUpdateAttempted = true;
         _overviewUpdateBusy = true;
@@ -9288,6 +9359,11 @@ public partial class SettingsWindow : Window
     private void OnOverviewUpdateClick(object? sender, RoutedEventArgs e)
     {
         if (!_runtimeEnabled) return;
+        if (OperatingSystem.IsMacOS())
+        {
+            ShowStatus("macOS 版暂不支持应用内更新，请前往 GitHub Releases 下载新版本。");
+            return;
+        }
         if (_overviewUpdateInfo != null && Core.Update.UpdateService.HasNewer(_overviewUpdateInfo))
             new UpdateWindow(silentAutoCheck: false, known: _overviewUpdateInfo).Show(this);
         else _ = CheckOverviewUpdateAsync();

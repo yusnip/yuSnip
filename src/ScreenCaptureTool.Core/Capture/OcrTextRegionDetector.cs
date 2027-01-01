@@ -8,6 +8,7 @@ using System.Threading.Tasks;
 
 namespace ScreenCaptureTool.Core.Capture;
 
+#if WINDOWS
 public static class OcrTextRegionDetector
 {
     public static Task<IReadOnlyList<RectangleF>> DetectTextRegionsAsync(Bitmap bitmap, double dpiScale = 1.0, CancellationToken cancellationToken = default)
@@ -430,8 +431,20 @@ public static class OcrTextRegionDetector
     }
 }
 
+#else
+public static class OcrTextRegionDetector
+{
+    public static Task<IReadOnlyList<RectangleF>> DetectTextRegionsAsync(Bitmap bitmap, double dpiScale = 1.0, CancellationToken cancellationToken = default)
+        => Task.FromResult<IReadOnlyList<RectangleF>>(Array.Empty<RectangleF>());
+
+    public static IReadOnlyList<RectangleF> DetectTextRegions(Bitmap bitmap, double dpiScale = 1.0)
+        => Array.Empty<RectangleF>();
+}
+#endif
+
 /// <summary>
 /// OCR 识别结果：一行文本及其在图片中的物理像素边界框。
+
 /// </summary>
 public sealed class OcrTextLine
 {

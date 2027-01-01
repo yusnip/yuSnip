@@ -2755,7 +2755,7 @@ public partial class CaptureHistoryWindow : Window
 
 
 
-                int idx = text.IndexOf(term.AsSpan(from, length), StringComparison.OrdinalIgnoreCase);
+                int idx = text.AsSpan().IndexOf(term.AsSpan(from, length), StringComparison.OrdinalIgnoreCase);
 
 
 
@@ -4276,7 +4276,7 @@ public partial class CaptureHistoryWindow : Window
 
 
 
-                sticker.Position = new PixelPoint(archive.State.X, archive.State.Y);
+                sticker.Position = MacAware.ToWindowPosition(archive.State.X, archive.State.Y);
 
 
 
@@ -5103,7 +5103,7 @@ public partial class CaptureHistoryWindow : Window
 
 
 
-        if (e.Key == Key.F && e.KeyModifiers.HasFlag(KeyModifiers.Control))
+        if (e.Key == Key.F && MacAware.IsPrimaryModifier(e.KeyModifiers))
 
 
 
@@ -5369,27 +5369,7 @@ public partial class CaptureHistoryWindow : Window
 
             if (screen == null) return;
 
-
-
-
-
-
-
-            double scale = screen.Scaling;
-
-
-
-            if (scale <= 0) scale = 1.0;
-
-
-
-            double waH = screen.WorkingArea.Height / scale;
-
-
-
-            double waW = screen.WorkingArea.Width / scale;
-
-
+            var (waW, waH) = MacAware.WorkingAreaDip(screen);
 
             if (waH <= 0 || waW <= 0) return;
 

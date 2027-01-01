@@ -252,7 +252,7 @@ public partial class StickerWindow
         if (!props.IsLeftButtonPressed || _isLocked || _isMousePenetration) return true;
         RootBorder.ContextMenu?.Close();
         StickerFocusManager.SetFocus(this);
-        var corner = e.KeyModifiers.HasFlag(KeyModifiers.Control)
+        var corner = MacAware.IsPrimaryModifier(e.KeyModifiers)
             ? GetCanvasResizeCorner(e.GetPosition(this)) : null;
         if (corner.HasValue)
         {
@@ -320,7 +320,7 @@ public partial class StickerWindow
             e.Handled = true;
             return true;
         }
-        UpdateCanvasResizeHints(e.KeyModifiers.HasFlag(KeyModifiers.Control), e.GetPosition(this));
+        UpdateCanvasResizeHints(MacAware.IsPrimaryModifier(e.KeyModifiers), e.GetPosition(this));
         if (_canvasMovingWindow && !_isLocked && e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
         {
             var origin = GetWindowOriginPx();
@@ -349,7 +349,7 @@ public partial class StickerWindow
             if (e.KeyModifiers.HasFlag(KeyModifiers.Alt)
                 || _isTextSelectable && FindWordIndexAt(e.GetPosition(StickerCanvas)) >= 0)
                 Cursor = new Cursor(StandardCursorType.Ibeam);
-            UpdateCanvasResizeHints(e.KeyModifiers.HasFlag(KeyModifiers.Control), e.GetPosition(this));
+            UpdateCanvasResizeHints(MacAware.IsPrimaryModifier(e.KeyModifiers), e.GetPosition(this));
         }
         e.Handled = true;
         return true;
@@ -851,7 +851,7 @@ public partial class StickerWindow
         EndCanvasPan();
         if (!_isLocked && !_isMousePenetration && e.Delta.Y != 0)
         {
-            if (e.KeyModifiers.HasFlag(KeyModifiers.Control))
+            if (MacAware.IsPrimaryModifier(e.KeyModifiers))
             {
                 _wheelPendingRatio *= WheelZoomRatio(e.Delta.Y, e.KeyModifiers, continuous: true);
                 UpdateWheelGestureAnchor(e);
@@ -935,7 +935,7 @@ public partial class StickerWindow
            && _bitmap != null && !TextViewbox.IsVisible && !StickerColorSwatch.IsVisible
            && !_isThumbnailMode && !_thumbApplyPending && _canvasDragSource != null
            && _canvasDragSource != this && !_canvasDragSource._isClosed && _canvasDragFile != null
-           && e.KeyModifiers.HasFlag(KeyModifiers.Control)
+           && MacAware.IsPrimaryModifier(e.KeyModifiers)
            && e.Data.Get(DataFormats.FileNames) is IEnumerable<string> paths
            && paths.Any(path => string.Equals(path, _canvasDragFile, StringComparison.OrdinalIgnoreCase));
 
@@ -1067,7 +1067,7 @@ public partial class StickerWindow
             ToggleCanvasMode(); e.Handled = true; return true;
         }
         if (!_isCanvasMode) return false;
-        if (e.Key is Key.LeftCtrl or Key.RightCtrl)
+        if (MacAware.IsPrimaryModifierKey(e.Key))
         {
             UpdateCanvasResizeHints(true);
             e.Handled = true;

@@ -125,7 +125,7 @@ internal static class LongScrollSeamSelector
                         BitmapData stripData = strip.Bitmap.LockBits(
                             new Rectangle(0, stripStartY, current.Width, copyRows),
                             ImageLockMode.ReadOnly,
-                            PixelFormat.Format32bppRgb);
+                            ImageStitcher.LockReadFormat);
                         try
                         {
                             for (int i = first; i <= last; i++)
@@ -145,7 +145,7 @@ internal static class LongScrollSeamSelector
             currentData = current.LockBits(
                 new Rectangle(0, 0, current.Width, current.Height),
                 ImageLockMode.ReadOnly,
-                PixelFormat.Format32bppRgb);
+                ImageStitcher.LockReadFormat);
             byte* curBase = (byte*)currentData.Scan0;
             int curStride = currentData.Stride;
 
@@ -670,7 +670,7 @@ internal static class LongScrollSeamSelector
         BitmapData? currentData = null;
         try
         {
-            currentData = current.LockBits(new Rectangle(0, start, current.Width, length), ImageLockMode.ReadOnly, PixelFormat.Format32bppRgb);
+            currentData = current.LockBits(new Rectangle(0, start, current.Width, length), ImageLockMode.ReadOnly, ImageStitcher.LockReadFormat);
             // 一条历史位图可能有多段可见，按条带合并 LockBits，避免逐行锁定。
             for (int first = 0; first < length; first++)
             {
@@ -687,7 +687,7 @@ internal static class LongScrollSeamSelector
                     // 只在复制最多 512 行时占用原图，逐像素接缝分析在独立缓冲上进行，避免阻塞预览。
                     lock (StitchedStrip.GetBitmapSyncRoot(strip.Bitmap))
                     {
-                        BitmapData data = strip.Bitmap.LockBits(new Rectangle(0, sourceStart, current.Width, last - first + 1), ImageLockMode.ReadOnly, PixelFormat.Format32bppRgb);
+                        BitmapData data = strip.Bitmap.LockBits(new Rectangle(0, sourceStart, current.Width, last - first + 1), ImageLockMode.ReadOnly, ImageStitcher.LockReadFormat);
                         try
                         {
                             for (int y = first; y <= last; y++)

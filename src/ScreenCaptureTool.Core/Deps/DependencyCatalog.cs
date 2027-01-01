@@ -67,6 +67,9 @@ namespace ScreenCaptureTool.Core.Deps
         public string Generated { get; private init; } = "";
         public IReadOnlyList<DepPackageDef> Packages { get; private init; } = Array.Empty<DepPackageDef>();
 
+        internal static DepManifest FromPackages(int schema, string generated, IReadOnlyList<DepPackageDef> packages)
+            => new() { Schema = schema, Generated = generated, Packages = packages };
+
         public DepPackageDef? Find(string id)
         {
             foreach (var p in Packages)
@@ -124,6 +127,11 @@ namespace ScreenCaptureTool.Core.Deps
                 }
                 if (list.Count == 0) return false;
 
+#if MACOS
+                list = NormalizeMacPackages(list);
+#endif
+                if (list.Count == 0) return false;
+
                 manifest = new DepManifest { Schema = schema, Generated = generated, Packages = list };
                 return true;
             }
@@ -140,6 +148,106 @@ namespace ScreenCaptureTool.Core.Deps
             name.Length > 0 && name is not "." and not ".."
             && !name.EndsWith('.') && !name.EndsWith(' ')
             && name.IndexOfAny(Path.GetInvalidFileNameChars()) < 0;
+
+#if MACOS
+        /// <summary>
+        /// macOS 与 Windows 的运行时二进制架构不同：ffmpeg.exe / bergamot.dll 都是 Windows PE。
+        /// 这里把平台专属包统一成逻辑 id（ffmpeg / mt-lite / mt-pro），丢弃 Windows PE 包；
+        /// 清单没有提供 macOS 版 FFmpeg 时补上内置的官方静态包，保证「软件内下载」开箱可用。
+        /// </summary>
+        private static List<DepPackageDef> NormalizeMacPackages(List<DepPackageDef> source)
+        {
+            string arch = System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture
+                == System.Runtime.InteropServices.Architecture.X64 ? "x64" : "arm64";
+            string macFfmpegId = "ffmpeg-macos-" + arch;
+            var result = new List<DepPackageDef>();
+            bool hasFfmpeg = false;
+            foreach (var p in source)
+            {
+                string id = p.Id;
+                if (string.Equals(id, DepIds.Ffmpeg, StringComparison.OrdinalIgnoreCase)) continue; // Windows ffmpeg.exe
+                if (string.Equals(id, "ffmpeg-macos-arm64", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(id, "ffmpeg-macos-x64", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (!string.Equals(id, macFfmpegId, StringComparison.OrdinalIgnoreCase)) continue;
+                    result.Add(CloneWithId(p, DepIds.Ffmpeg));
+                    hasFfmpeg = true;
+                    continue;
+                }
+                if (string.Equals(id, DepIds.MtLite, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(id, DepIds.MtPro, StringComparison.OrdinalIgnoreCase)) continue; // Windows translate binaries
+                if (string.Equals(id, DepIds.MtLite + "-macos", StringComparison.OrdinalIgnoreCase))
+                {
+                    result.Add(CloneWithId(p, DepIds.MtLite));
+                    continue;
+                }
+                if (string.Equals(id, DepIds.MtPro + "-macos", StringComparison.OrdinalIgnoreCase))
+                {
+                    result.Add(CloneWithId(p, DepIds.MtPro));
+                    continue;
+                }
+                result.Add(p);
+            }
+            if (!hasFfmpeg)
+            {
+                var builtin = MacBuiltinFfmpeg();
+                if (builtin != null) result.Add(builtin);
+            }
+            return result;
+        }
+
+        private static DepPackageDef CloneWithId(DepPackageDef p, string id) => new()
+        {
+            Id = id, Version = p.Version, FileName = p.FileName, DownloadUrl = p.DownloadUrl,
+            Size = p.Size, Sha256 = p.Sha256, Files = p.Files,
+        };
+
+        /// <summary>内置 macOS FFmpeg 静态构建（ffmpeg-static b6.1.1，支持 avfoundation / libx264 / aac）。</summary>
+        internal static DepPackageDef? MacBuiltinFfmpeg()
+        {
+            bool arm = System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture
+                != System.Runtime.InteropServices.Architecture.X64;
+            if (arm)
+            {
+                return new DepPackageDef
+                {
+                    Id = DepIds.Ffmpeg,
+                    Version = "6.1.1",
+                    FileName = "ffmpeg-macos-arm64-6.1.1.gz",
+                    DownloadUrl = "https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/ffmpeg-darwin-arm64.gz",
+                    Size = 19246198,
+                    Sha256 = "8923876afa8db5585022d7860ec7e589af192f441c56793971276d450ed3bbfa",
+                    Files = new[]
+                    {
+                        new DepFileDef
+                        {
+                            Name = "ffmpeg",
+                            Size = 45568216,
+                            Sha256 = "a90e3db6a3fd35f6074b013f948b1aa45b31c6375489d39e572bea3f18336584",
+                        },
+                    },
+                };
+            }
+            return new DepPackageDef
+            {
+                Id = DepIds.Ffmpeg,
+                Version = "6.1.1",
+                FileName = "ffmpeg-macos-x64-6.1.1.gz",
+                DownloadUrl = "https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/ffmpeg-darwin-x64.gz",
+                Size = 25296431,
+                Sha256 = "929b375c1182d956c51f7ac25e0b2b0411fb01f6f407aa15c9758efeb4242106",
+                Files = new[]
+                {
+                    new DepFileDef
+                    {
+                        Name = "ffmpeg",
+                        Size = 78862176,
+                        Sha256 = "ebdddc936f61e14049a2d4b549a412b8a40deeff6540e58a9f2a2da9e6b18894",
+                    },
+                },
+            };
+        }
+#endif
     }
 
     /// <summary>已就绪登记（deps.lock.json）里的一条。</summary>
@@ -158,6 +266,15 @@ namespace ScreenCaptureTool.Core.Deps
     public static class DependencyCatalog
     {
         public static string RootDir => Path.Combine(AppSettings.SettingsDirectory, "deps");
+#if MACOS
+        /// <summary>网络不可用、还没有缓存清单时的最小清单：至少保证 FFmpeg 可在软件内下载。</summary>
+        internal static DepManifest? CreateBuiltinMacManifest()
+        {
+            var pkg = DepManifest.MacBuiltinFfmpeg();
+            if (pkg == null) return null;
+            return DepManifest.FromPackages(1, "", new[] { pkg });
+        }
+#endif
         private static string ManifestCachePath => Path.Combine(RootDir, ReleaseChannel.IsGitHub ? "deps-github.json" : "deps.json");
         private static string LockPath => Path.Combine(RootDir, "deps.lock.json");
         public static string DownloadDir => Path.Combine(RootDir, ReleaseChannel.IsGitHub ? "_download-github" : "_download");

@@ -46,7 +46,7 @@ public partial class CaptureWindow
 
         _qrTotalCount = results.Count;
         double scale = SafeScaling;
-        var virt = Position;
+        var virt = ScreenOrigin;
 
         Border? firstBox = null;
         QrScanResult? firstResult = null;

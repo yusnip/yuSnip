@@ -327,8 +327,14 @@ public partial class LongScrollControlWindow : Window
         bool barAboveRegion;
         try
         {
+#if MACOS
+            double scale = RenderScaling > 0 ? RenderScaling : 1.0;
+            var (_, physTop) = ScreenCaptureTool.Platform.MacNative.PointsToPixels(Position.X, Position.Y);
+            double barCenterY = physTop + Bounds.Height * scale / 2.0;
+#else
             double scale = DesktopScaling > 0 ? DesktopScaling : 1.0;
             double barCenterY = Position.Y + Bounds.Height * scale / 2.0;
+#endif
             barAboveRegion = _regionBottomPx > _regionTopPx
                 && barCenterY < (_regionTopPx + _regionBottomPx) / 2.0;
         }
@@ -372,7 +378,11 @@ public partial class LongScrollControlWindow : Window
         _isOffsetDragging = true;
         var startPosition = e.GetPosition(this);
         _offsetDragStartDipAlong = _axis == ScrollAxis.Horizontal ? startPosition.X : startPosition.Y;
+#if MACOS
+        _offsetDragScale = RenderScaling > 0 ? RenderScaling : 1.0;   // macOS 的 DesktopScaling 恒为 1，Retina 下不是真实缩放
+#else
         _offsetDragScale = DesktopScaling > 0 ? DesktopScaling : 1.0;
+#endif
         _offsetLastTotal = 0;
         _offsetUsesScreenCoordinates = NativeMethods.GetCursorPos(out NativeMethods.POINT cursor);
         if (_offsetUsesScreenCoordinates)

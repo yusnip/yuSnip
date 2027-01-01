@@ -58,7 +58,7 @@ public sealed class CloudSnapshot
         Hash = Digest((secrets ? "secrets:on\n" : "secrets:off\n") + string.Join("\n\u0000\n", Content));
     }
 
-    public static string Digest(string text) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
+    public static string Digest(string text) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text))).ToLowerInvariant();
     public static SortedDictionary<string, string> ParseSettings(string text)
     {
         var result = new SortedDictionary<string, string>(StringComparer.OrdinalIgnoreCase);

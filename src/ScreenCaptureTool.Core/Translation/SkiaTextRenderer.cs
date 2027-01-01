@@ -52,7 +52,7 @@ public static class SkiaTextRenderer
             if (box.Width < 6f || box.Height < 6f) continue;
 
             int reqWeight = block.Style.FontWeight > 0 ? block.Style.FontWeight : (block.Style.IsBold ? 700 : 400);
-            using var typeface = ResolveTypeface(targetLanguage, reqWeight);
+            using var typeface = ResolveTypeface(targetLanguage, reqWeight, text);
             var (bgMean, bgStd) = SampleBackgroundStats(canvasBitmap, box, pivotX, pivotY, effectiveAngle);
 
             bool drawVertical = block.IsVertical && targetIsCjk && box.Height > box.Width * 1.4f;
@@ -942,8 +942,24 @@ public static class SkiaTextRenderer
         return (l1 + 0.05) / (l2 + 0.05);
     }
 
-    private static SKTypeface ResolveTypeface(string targetLanguage, int fontWeight)
+    private static SKTypeface ResolveTypeface(string targetLanguage, int fontWeight, string text)
     {
+#if MACOS
+        // Microsoft YaHei / Segoe UI / Yu Gothic are Windows-only. If none of them match, Skia
+        // silently falls back to the default Latin face and draws CJK as tofu boxes, so use the
+        // real macOS system fonts and verify glyph coverage against the translated text.
+        string[] candidates = targetLanguage switch
+        {
+            "zh" => new[] { "PingFang SC", "Hiragino Sans GB", "Heiti SC", "Songti SC", "STHeiti" },
+            "cht" => new[] { "PingFang TC", "PingFang HK", "Heiti TC", "Songti TC", "PingFang SC" },
+            "ja" => new[] { "Hiragino Sans", "Hiragino Sans GB", "Hiragino Maru Gothic ProN", "Toppan Bunkyu Gothic" },
+            "ko" => new[] { "Apple SD Gothic Neo", "AppleGothic" },
+            "ru" or "uk" or "bg" or "sr" => new[] { "Helvetica Neue", "Arial", "PingFang SC" },
+            "ar" or "he" or "fa" or "ur" => new[] { "Geeza Pro", "Helvetica Neue", "Arial", "PingFang SC" },
+            "th" => new[] { "Thonburi", "Ayuthaya", "Helvetica Neue", "PingFang SC" },
+            _ => new[] { "Helvetica Neue", "PingFang SC", "Arial" }
+        };
+#else
         string[] candidates = targetLanguage switch
         {
             "ja" => new[] { "Yu Gothic UI", "Yu Gothic", "Meiryo", "Microsoft YaHei UI" },
@@ -953,6 +969,7 @@ public static class SkiaTextRenderer
             "th" => new[] { "Leelawadee UI", "Tahoma" },
             _ => new[] { "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI" }
         };
+#endif
         var weight = fontWeight switch
         {
             <= 350 => SKFontStyleWeight.Light,
@@ -962,13 +979,72 @@ public static class SkiaTextRenderer
             _ => SKFontStyleWeight.ExtraBold,
         };
         var style = new SKFontStyle(weight, SKFontStyleWidth.Normal, SKFontStyleSlant.Upright);
+        int required = CountRenderableGlyphs(text);
+        SKTypeface? best = null;
+        int bestCovered = -1;
         foreach (var name in candidates)
         {
             var tf = SKTypeface.FromFamilyName(name, style);
-            if (tf != null && string.Equals(tf.FamilyName, name, StringComparison.OrdinalIgnoreCase))
-                return tf;
-            tf?.Dispose();
+            if (tf == null) continue;
+            if (!string.Equals(tf.FamilyName, name, StringComparison.OrdinalIgnoreCase))
+            {
+                tf.Dispose();
+                continue;
+            }
+            int covered = CountCoveredGlyphs(tf, text);
+            if (covered >= required) return tf;
+            if (covered > bestCovered)
+            {
+                best?.Dispose();
+                best = tf;
+                bestCovered = covered;
+            }
+            else
+            {
+                tf.Dispose();
+            }
         }
+        if (best != null) return best;
         return SKTypeface.FromFamilyName(candidates[0], style) ?? SKTypeface.Default;
+    }
+
+    private static int CountRenderableGlyphs(string text)
+    {
+        int count = 0;
+        for (int i = 0; i < text.Length; i++)
+        {
+            char c = text[i];
+            if (char.IsHighSurrogate(c) && i + 1 < text.Length && char.IsLowSurrogate(text[i + 1]))
+            {
+                count++;
+                i++;
+                continue;
+            }
+            if (char.IsWhiteSpace(c) || char.IsControl(c) || char.IsLowSurrogate(c)) continue;
+            count++;
+        }
+        return count;
+    }
+
+    private static int CountCoveredGlyphs(SKTypeface typeface, string text)
+    {
+        int count = 0;
+        for (int i = 0; i < text.Length; i++)
+        {
+            char c = text[i];
+            int codepoint;
+            if (char.IsHighSurrogate(c) && i + 1 < text.Length && char.IsLowSurrogate(text[i + 1]))
+            {
+                codepoint = char.ConvertToUtf32(c, text[i + 1]);
+                i++;
+            }
+            else
+            {
+                if (char.IsWhiteSpace(c) || char.IsControl(c) || char.IsLowSurrogate(c)) continue;
+                codepoint = c;
+            }
+            if (typeface.GetGlyph(codepoint) != 0) count++;
+        }
+        return count;
     }
 }

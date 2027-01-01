@@ -344,7 +344,7 @@
                                                  TextWrapping="Wrap"
                                                  SelectionBrush="#900078D7"
                                                  Background="Transparent"
-                                                 FontFamily="Consolas, Courier New, Microsoft YaHei UI, monospace"
+                                                 FontFamily="Consolas, Courier New, Microsoft YaHei UI, PingFang SC, monospace"
                                                  FontSize="18"
                                                  FontWeight="Medium"
                                                  Padding="0" />
@@ -510,7 +510,7 @@
                 </controls:ContinuousBorder.Styles>
                 <controls:ContinuousBorder Classes="selectionFloatBarPlate" CornerRadius="{DynamicResource SctRadiusToolbarInner}">
                     <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
-                        <Button Classes="toolIcon" Focusable="False" Click="OnStTtCopyClick" ToolTip.Tip="复制选中文字 (Ctrl+C)">
+                        <Button x:Name="BtnStTtCopy" Classes="toolIcon" Focusable="False" Click="OnStTtCopyClick" ToolTip.Tip="复制选中文字 (Ctrl+C)">
                             <Path Classes="icon" Data="{x:Static local:OcrIconGeometry.CopyOutline}" />
                         </Button>
                         <Button Classes="toolIcon" Focusable="False" Tag="hl" Click="OnStTtMarkClick" ToolTip.Tip="荧光">

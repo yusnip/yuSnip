@@ -1154,11 +1154,11 @@ public partial class StickerWindow
             (int)Math.Ceiling(dotBottomPx - dotTopPx) + 4);
 
         var anchorPt = new PixelPoint((int)Math.Round(dotCenterXPx), (int)Math.Round(dotTopPx));
-        var screen = Screens.ScreenFromPoint(anchorPt) ?? Screens.Primary;
+        var screen = MacAware.ScreenFromPhysicalPoint(this, anchorPt) ?? Screens.Primary;
         PixelRect wa;
         if (screen != null)
         {
-            wa = screen.WorkingArea;
+            wa = MacAware.WorkingAreaPx(screen);
         }
         else
         {
@@ -1207,7 +1207,7 @@ public partial class StickerWindow
             (int)Math.Floor(byPx),
             (int)Math.Ceiling(bwPx),
             (int)Math.Ceiling(bhPx)));
-        win.Position = new PixelPoint(
+        win.Position = MacAware.ToWindowPosition(
             (int)Math.Round(bxPx - StickerTranslateBubbleWindow.HostPadLeftDip * s),
             (int)Math.Round(byPx - StickerTranslateBubbleWindow.HostPadTopDip * s));
 

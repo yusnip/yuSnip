@@ -11,7 +11,7 @@
         WindowStartupLocation="Manual"
         Background="Transparent"
         TransparencyLevelHint="Transparent"
-        FontFamily="Segoe UI, Microsoft YaHei UI"
+        FontFamily="Segoe UI, Microsoft YaHei UI, PingFang SC"
         FontSize="12">
     <!-- 构造时统一启用这份编译期 Styles，只作用于调色盘自身。 -->
     <Window.Resources>

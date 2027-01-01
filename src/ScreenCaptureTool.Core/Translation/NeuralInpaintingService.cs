@@ -448,7 +448,11 @@ public sealed class NeuralInpaintingService : IDisposable
 
             using (var teleaOut = new Mat())
             {
+#if MACOS
+                Cv2.Inpaint(workSrc, remMask, teleaOut, 3.0, InpaintTypes.Telea);
+#else
                 Cv2.Inpaint(workSrc, remMask, teleaOut, 3.0, InpaintMethod.Telea);
+#endif
                 // 仅将未通过 Stage A 的区域覆盖进 workResult，已直出的纯色/渐变区保持零模糊锐利
                 teleaOut.CopyTo(workResult, remMask);
             }

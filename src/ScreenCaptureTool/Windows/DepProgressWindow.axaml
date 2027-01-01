@@ -14,7 +14,7 @@
         ExtendClientAreaToDecorationsHint="True"
         ExtendClientAreaChromeHints="NoChrome"
         Background="{DynamicResource SctBackgroundBrush}"
-        FontFamily="Microsoft YaHei UI"
+        FontFamily="Microsoft YaHei UI, PingFang SC"
         FontSize="13">
 
     <!-- 设计稿 05 节 · 已定乙（紧凑重构）：三处功能入口共用的一枚居中进度卡。

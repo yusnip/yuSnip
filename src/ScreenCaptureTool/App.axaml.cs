@@ -39,7 +39,7 @@ public partial class App : Application
     private volatile bool _captureRunning;
     private GlobalMouseActionService? _mouseActions;
     /// <summary>托盘菜单「截图」「贴图」两项的快捷键展示手势（由已注册动作热键换算而来，null=未绑定/无法映射）。</summary>
-    private KeyGesture? _captureHotKeyGesture = new KeyGesture(Key.A, KeyModifiers.Control | KeyModifiers.Alt);
+    private KeyGesture? _captureHotKeyGesture = new KeyGesture(Key.A, MacAware.FromWin32Modifiers(1 | 2));
     private KeyGesture? _stickerHotKeyGesture = new KeyGesture(Key.F3);
     /// <summary>当前正在运行的截图会话（RunCaptureAsync 期间非空）。供 F3 注入用。</summary>
     private volatile CaptureSession? _activeSession;
@@ -49,12 +49,20 @@ public partial class App : Application
     private int _preparedCapturePrewarmVersion;
     private Task<Avalonia.Media.Imaging.WriteableBitmap?>? _capturePipelineWarmup;
     private System.Threading.CancellationTokenSource? _capturePipelineWarmupCancellation;
+#if MACOS
+    private DispatcherTimer? _macPermissionWatchTimer;
+    private bool _macAccessibilityGranted, _macScreenPermissionGranted;
+#endif
 
     /// <summary>应用是否处于退出/重启流程中（防止退出阶段单个贴图关闭清空活跃会话）。</summary>
     public static bool IsShuttingDown { get; set; } = false;
 
     public override void Initialize()
     {
+#if MACOS
+        // macOS 应用菜单（菜单栏左上第一项）标题取自 Application.Name，缺省会显示 "Avalonia Application"
+        Name = "yuSnip";
+#endif
         if (AppLogger.DetailedLoggingEnabled) AppLogger.Debug("App.Initialize: 开始加载 Avalonia XAML");
         // XAML 加载实测 116ms（App.axaml + Colors/Controls 字典 + Fluent 主题），是启动第二大块。
         // 单独打点，后续裁剪合并字典时能直接看到收益。
@@ -509,6 +517,34 @@ public partial class App : Application
         }
 
         base.OnFrameworkInitializationCompleted();
+#if MACOS
+        InitializeMacTray();
+        // 首次运行主动申请系统授权：屏幕录制（截图/录屏）与辅助功能（全局热键/自动检测/输入注入）。
+        // 不申请的话 CGPreflightScreenCaptureAccess 会一直返回 false，用户只看到“截图失败”却收不到系统弹窗。
+        Dispatcher.UIThread.Post(() =>
+        {
+            try
+            {
+                if (ScreenCaptureTool.Platform.MacNative.ysm_screen_capture_permission() == 0)
+                {
+                    AppLogger.Info("App(macOS): 首次申请屏幕录制权限");
+                    ScreenCaptureTool.Platform.MacNative.ysm_request_screen_capture_permission();
+                }
+                if (ScreenCaptureTool.Platform.MacNative.ysm_accessibility_permission() == 0)
+                {
+                    AppLogger.Info("App(macOS): 首次申请辅助功能权限");
+                    ScreenCaptureTool.Platform.MacNative.ysm_request_accessibility_permission();
+                }
+                else
+                {
+                    _macAccessibilityGranted = true;
+                }
+                _macScreenPermissionGranted = ScreenCaptureTool.Platform.MacNative.ysm_screen_capture_permission() != 0;
+                StartMacPermissionWatch();
+            }
+            catch (Exception ex) { AppLogger.Warn("App(macOS): 申请系统权限失败: " + ex.Message); }
+        }, DispatcherPriority.ApplicationIdle);
+#endif
         try
         {
             AutoCloudSync = new CloudAutoSyncService(
@@ -783,6 +819,11 @@ public partial class App : Application
     /// </summary>
     private async Task RunAutoUpdateLoopAsync()
     {
+        if (OperatingSystem.IsMacOS())
+        {
+            AppLogger.Info("AutoUpdate: macOS 版暂不支持应用内自动更新，已跳过");
+            return;
+        }
         const int CheckIntervalHours = 4;
         var notifiedVersions = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         DateTime lastCheckUtc = DateTime.MinValue;
@@ -836,6 +877,8 @@ public partial class App : Application
                 }
 
                 mode = AppSettings.NormalizeUpdateMode(AppSettings.Current.UpdateMode);
+                // macOS 版没有应用内替换安装包的实现（更新包是 Windows 安装器）：静默更新只能退化为提醒
+                if (OperatingSystem.IsMacOS() && mode == "Silent") mode = "Notify";
                 if (mode == "Notify")
                 {
                     if (notifiedVersions.Add(info.Version))
@@ -1305,7 +1348,7 @@ public partial class App : Application
 
     /// <summary>
     /// Win32 全局热键（MOD_* 位 + VK）→ 菜单快捷键列手势。
-    /// MOD_ALT/CONTROL/SHIFT/WIN 的位值与 <see cref="KeyModifiers"/> 的 Alt/Control/Shift/Meta 逐位一致，可直接强转。
+    /// Windows 上位值与 KeyModifiers 逐位一致；macOS 上 MOD_CONTROL 是 ⌘、MOD_WIN 是 ⌃，需按平台换算。
     /// 主键无法映射（未绑定或表外按键）时返回 null，让快捷键列留空，避免显示 "VK_20" 这类内部码。
     /// </summary>
     private static KeyGesture? BuildTrayGesture(uint modifiers, uint virtualKey)
@@ -1313,7 +1356,7 @@ public partial class App : Application
         if (ActionKeyboardBinding.IsExtended(modifiers)) return null;
         Key key = VirtualKeyToKey(virtualKey);
         if (key == Key.None) return null;
-        return new KeyGesture(key, (KeyModifiers)(int)modifiers);
+        return new KeyGesture(key, MacAware.FromWin32Modifiers(modifiers));
     }
 
     /// <summary>VK → Avalonia <see cref="Key"/>，与热键录制端 ActionEditorWindow.KeyToVirtualKey 保持同一套按键范围。</summary>
@@ -1364,8 +1407,21 @@ public partial class App : Application
     /// c) 都没有 → 提示"无可贴图内容"。
     /// </summary>
     /// <summary>快照触发瞬间的光标物理坐标（优先消息产生时刻，避免延迟后读取新位置）。</summary>
+    private static uint GetClipboardSequenceNumberForApp()
+    {
+#if MACOS
+        return Platform.MacNative.ysm_clipboard_sequence();
+#else
+        return NativeMethods.GetClipboardSequenceNumber();
+#endif
+    }
+
     private static System.Drawing.Point? CaptureLaunchCursor()
     {
+#if MACOS
+        var cursor = Platform.MacNative.ysm_get_cursor_position();
+        return new System.Drawing.Point(cursor.X, cursor.Y);
+#else
         if (NativeMethods.TryGetFreshMessagePos(out var msgPt, 250)
             && Platform.MonitorHelper.GetMonitorInfoAtPoint(msgPt.X, msgPt.Y).HasValue)
         {
@@ -1376,6 +1432,7 @@ public partial class App : Application
             return new System.Drawing.Point(curPt.X, curPt.Y);
         }
         return null;
+#endif
     }
 
     private static (System.Drawing.Rectangle Monitor, System.Drawing.Rectangle Work, double Scaling) ResolveTargetScreenForCursor(System.Drawing.Point? cursor)
@@ -1981,6 +2038,11 @@ public partial class App : Application
 
     private void OnMenuCheckUpdateClick(object? sender, EventArgs e)
     {
+        if (OperatingSystem.IsMacOS())
+        {
+            AppLogger.Info("App.OnMenuCheckUpdateClick: macOS 版暂不支持应用内更新");
+            return;
+        }
         AppLogger.Info("App.OnMenuCheckUpdateClick: 托盘请求检查更新");
         if (_updateWindow != null)
         {
@@ -2214,6 +2276,9 @@ public partial class App : Application
     private async Task ShutdownAfterTrayClose()
     {
         IsShuttingDown = true;
+#if MACOS
+        try { Services.RecordFlow.AbortForShutdown(); } catch { }
+#endif
         _settingsWindowPrewarmTimer?.Stop();
         _idleMemoryCleanupTimer?.Stop();
         try { _settingsWindow?.ForceRealClose(); } catch { }
@@ -2244,6 +2309,9 @@ public partial class App : Application
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
             IsShuttingDown = true;
+#if MACOS
+            try { Services.RecordFlow.AbortForShutdown(); } catch { }
+#endif
             _settingsWindowPrewarmTimer?.Stop();
             try { _settingsWindow?.ForceRealClose(); } catch { }
             Services.StickerArchiveStore.SaveActiveSession();
@@ -2359,6 +2427,14 @@ public partial class App : Application
         catch (Exception ex)
         {
             AppLogger.Error("App.RunCaptureAsync 异常", ex);
+#if MACOS
+            if (ex.Message.Contains("Screen Recording permission denied", StringComparison.OrdinalIgnoreCase))
+            {
+                try { ScreenCaptureTool.Platform.MacNative.ysm_request_screen_capture_permission(); } catch { }
+                StickerToastWindow.ShowAtTop("需要屏幕录制权限：请在「系统设置 → 隐私与安全性 → 屏幕录制」中允许 yuSnip 后重试");
+                return false;
+            }
+#endif
             StickerToastWindow.ShowAtTop("截图未完成：" + ex.Message);
             return false;
         }
@@ -2459,8 +2535,12 @@ public partial class App : Application
     {
         try
         {
+#if MACOS
+            ScreenCaptureTool.Platform.MacNative.ysm_beep();
+#else
             // MessageBeep 播放系统默认提示音，无需引用 System.Windows.Extensions。
             MessageBeep(0x00000040); // MB_ICONASTERISK
+#endif
         }
         catch (Exception ex)
         {
@@ -2570,9 +2650,47 @@ public partial class App : Application
         });
     }
 
+#if MACOS
+    /// <summary>用户可能在我们申请弹窗之后才去系统设置里打开权限：每 2 秒轮询一次，授权到位后
+    /// 自动重新注册全局热键（首次注册因缺少辅助功能权限失败），无需重启应用。</summary>
+    private void StartMacPermissionWatch()
+    {
+        _macPermissionWatchTimer?.Stop();
+        _macPermissionWatchTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
+        _macPermissionWatchTimer.Tick += (_, _) =>
+        {
+            try
+            {
+                bool ax = ScreenCaptureTool.Platform.MacNative.ysm_accessibility_permission() != 0;
+                if (ax && !_macAccessibilityGranted)
+                {
+                    AppLogger.Info("App(macOS): 检测到辅助功能权限已授予，重新注册全局热键");
+                    RegisterActionHotkeys();
+                    try { StickerToastWindow.ShowAtTop("已获得辅助功能权限，全局热键已生效"); } catch { }
+                }
+                _macAccessibilityGranted = ax;
+                bool screen = ScreenCaptureTool.Platform.MacNative.ysm_screen_capture_permission() != 0;
+                if (screen && !_macScreenPermissionGranted)
+                {
+                    AppLogger.Info("App(macOS): 检测到屏幕录制权限已授予");
+                    try { StickerToastWindow.ShowAtTop("已获得屏幕录制权限，截图功能已可用"); } catch { }
+                }
+                _macScreenPermissionGranted = screen;
+            }
+            catch { }
+        };
+        _macPermissionWatchTimer.Start();
+    }
+#endif
+
     private void OnDesktopExit(object? sender, ControlledApplicationLifetimeExitEventArgs e)
     {
         IsShuttingDown = true;
+#if MACOS
+        try { _macPermissionWatchTimer?.Stop(); } catch { }
+        try { MacCommandIpc.Stop(); } catch { }
+        try { Services.RecordFlow.AbortForShutdown(); } catch { }
+#endif
         _settingsWindowPrewarmTimer?.Stop();
         _idleMemoryCleanupTimer?.Stop();
         try { _settingsWindow?.ForceRealClose(); } catch { }
@@ -2656,30 +2774,37 @@ public partial class App : Application
 
     private void StartIpcServer()
     {
+#if MACOS
+        MacCommandIpc.Start(DispatchIpcCommand);
+#else
+        if (!OperatingSystem.IsWindows()) return;
         try
         {
-            _commandIpc = new CommandIpc(message =>
-            {
-                var queued = System.Diagnostics.Stopwatch.StartNew();
-                // 与全局快捷键相同的 Input 优先级，避免排在普通 UI 工作之后。
-                Dispatcher.UIThread.Post(() =>
-                {
-                    if (IsShuttingDown) return;
-                    if (string.Equals(message.Trim(), "__yusnip_shutdown__", StringComparison.Ordinal))
-                    {
-                        AppLogger.Info("IPC: 收到安装程序退出请求，正在保存会话并优雅退出");
-                        _ = ShutdownAfterTrayClose();
-                        return;
-                    }
-                    AppLogger.Info($"IPC: 派发命令，UI 排队={queued.ElapsedMilliseconds}ms");
-                    if (message.StartsWith(Program.ActionMessagePrefix, StringComparison.Ordinal))
-                        RunAction(message.Substring(Program.ActionMessagePrefix.Length));
-                    else
-                        RunScript(message);
-                }, DispatcherPriority.Input);
-            });
+            _commandIpc = new CommandIpc(DispatchIpcCommand);
         }
         catch (Exception ex) { AppLogger.Error("IPC: 启动命令监听失败", ex); }
+#endif
+    }
+
+    private void DispatchIpcCommand(string message)
+    {
+        var queued = System.Diagnostics.Stopwatch.StartNew();
+        // 与全局快捷键相同的 Input 优先级，避免排在普通 UI 工作之后。
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (IsShuttingDown) return;
+            if (string.Equals(message.Trim(), "__yusnip_shutdown__", StringComparison.Ordinal))
+            {
+                AppLogger.Info("IPC: 收到安装程序退出请求，正在保存会话并优雅退出");
+                _ = ShutdownAfterTrayClose();
+                return;
+            }
+            AppLogger.Info($"IPC: 派发命令，UI 排队={queued.ElapsedMilliseconds}ms");
+            if (message.StartsWith(Program.ActionMessagePrefix, StringComparison.Ordinal))
+                RunAction(message.Substring(Program.ActionMessagePrefix.Length));
+            else
+                RunScript(message);
+        }, DispatcherPriority.Input);
     }
 
     private class AppScriptEnv : IActionWorkflowEnv, IDisposable
@@ -2734,13 +2859,13 @@ public partial class App : Application
         {
             Queue(async () =>
             {
-                uint before = NativeMethods.GetClipboardSequenceNumber();
+                uint before = GetClipboardSequenceNumberForApp();
                 bool completed = await ((App)Application.Current!).RunCaptureAsync(action, _mouseGesture,
                     allowRecordingControl: _allowCaptureRecordingControl,
                     allowAsyncExport: !_clipboardOnly);
                 if (_clipboardOnly && completed && string.Equals(action, "Copy", StringComparison.OrdinalIgnoreCase))
                 {
-                    uint after = NativeMethods.GetClipboardSequenceNumber();
+                    uint after = GetClipboardSequenceNumberForApp();
                     if (after == before) throw new InvalidOperationException("本次截图没有复制，后续步骤已停止。");
                     _expectedClipboard = after;
                 }
@@ -2818,7 +2943,7 @@ public partial class App : Application
                         using (cropped)
                         {
                             if (!await ClipboardService.SetImageAsync(cropped)) return false;
-                            _expectedClipboard = NativeMethods.GetClipboardSequenceNumber();
+                            _expectedClipboard = GetClipboardSequenceNumberForApp();
                             StickerToastWindow.ShowAtTop("已复制到剪贴板");
                         }
                     }
@@ -2837,7 +2962,7 @@ public partial class App : Application
             Queue(async () =>
             {
                 // 多步骤只消费剪贴板，避免选中文字抓取覆盖本次截图；单步保留快速贴图的原有设置。
-                if (_expectedClipboard.HasValue && _expectedClipboard != NativeMethods.GetClipboardSequenceNumber())
+                if (_expectedClipboard.HasValue && _expectedClipboard != GetClipboardSequenceNumberForApp())
                     throw new InvalidOperationException("剪贴板内容已变化，已停止以免贴错内容。");
                 var app = (App)Application.Current!;
                 if (!_clipboardOnly && app._activeSession?.HasActiveSelectionWindow == true)

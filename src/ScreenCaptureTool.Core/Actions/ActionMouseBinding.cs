@@ -61,6 +61,7 @@ public readonly record struct ActionMouseKey(uint VirtualKey, uint ScanCode, boo
         if (known != null) return known;
         if (VirtualKey is >= 0x70 and <= 0x87) return "F" + (VirtualKey - 0x6F);
         if (VirtualKey is >= 0x30 and <= 0x5A) return ((char)VirtualKey).ToString();
+        if (!OperatingSystem.IsWindows()) return "VK " + VirtualKey.ToString("X2");
         var text = new StringBuilder(64);
         if (ScanCode != 0 && GetKeyNameTextW((int)(ScanCode << 16 | (Extended ? 1u << 24 : 0)), text, text.Capacity) > 0)
             return text.ToString();

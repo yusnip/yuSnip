@@ -1793,6 +1793,21 @@ public static class LocalImageTranslation
     /// <summary>按目标语言挑字体族；只校验是否已安装，缺字形的逐字回退本批未做，不宣称已支持全部语种。</summary>
     private static string ResolveFontFamily(string targetLanguage)
     {
+#if MACOS
+        // GDI+ on macOS matches missing Windows family names to a Latin-only fallback
+        // (e.g. Microsoft YaHei UI -> Verdana), which paints Chinese as tofu boxes.
+        string[] candidates = targetLanguage switch
+        {
+            "ja" => new[] { "Hiragino Sans", "Hiragino Sans GB", "Hiragino Maru Gothic ProN" },
+            "ko" => new[] { "Apple SD Gothic Neo", "AppleGothic" },
+            "ru" or "uk" or "bg" or "sr" => new[] { "Helvetica Neue", "Arial", "PingFang SC" },
+            "ar" or "he" or "fa" or "ur" => new[] { "Geeza Pro", "Helvetica Neue", "Arial", "PingFang SC" },
+            "th" => new[] { "Thonburi", "Ayuthaya", "Helvetica Neue", "PingFang SC" },
+            "zh" => new[] { "PingFang SC", "Hiragino Sans GB", "Heiti SC", "Songti SC" },
+            "cht" => new[] { "PingFang TC", "PingFang HK", "Heiti TC", "Songti TC", "PingFang SC" },
+            _ => new[] { "Helvetica Neue", "PingFang SC", "Arial" }
+        };
+#else
         string[] candidates = targetLanguage switch
         {
             "ja" => new[] { "Yu Gothic UI", "Yu Gothic", "Meiryo", "MS Gothic" },
@@ -1803,11 +1818,16 @@ public static class LocalImageTranslation
             "zh" or "cht" => new[] { "Microsoft YaHei UI", "Microsoft YaHei", "SimSun" },
             _ => new[] { "Microsoft YaHei UI", "Segoe UI", "Arial" }
         };
+#endif
         using var installed = new InstalledFontCollection();
         var available = installed.Families.ToDictionary(f => f.Name, _ => true, StringComparer.OrdinalIgnoreCase);
         foreach (var candidate in candidates)
             if (available.ContainsKey(candidate)) return candidate;
+#if MACOS
+        return candidates[0];
+#else
         return "Microsoft YaHei UI";
+#endif
     }
 
     private static int[] ReadPixels(Bitmap image)

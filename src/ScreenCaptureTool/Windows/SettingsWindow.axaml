@@ -17,7 +17,7 @@
         ExtendClientAreaToDecorationsHint="True"
         ExtendClientAreaChromeHints="NoChrome"
         Background="{DynamicResource SctTitleBarBrush}"
-        FontFamily="Microsoft YaHei UI"
+        FontFamily="Microsoft YaHei UI, PingFang SC"
         FontSize="14">
 
     <!-- Workspace 颜色由 Themes/Colors.axaml 提供，控件主题由 Themes/Workspace.axaml 映射，
@@ -1082,7 +1082,7 @@
                             <Grid ColumnDefinitions="16,8,*,8,Auto" Margin="10,0">
                                 <Path Classes="workspaceIcon" Width="14" Height="14" Data="{x:Static win:WorkspaceIconGeometry.Search}" />
                                 <TextBox x:Name="TxtSearchBox" Grid.Column="2" Classes="searchInput" Background="Transparent" BorderThickness="0" Padding="0" FontSize="12" Watermark="搜索设置…" AutomationProperties.Name="搜索设置" VerticalContentAlignment="Center" TextChanged="OnSearchBoxTextChanged" KeyDown="OnSearchBoxKeyDown" GotFocus="OnSearchBoxGotFocus" />
-                                <TextBlock Grid.Column="4" Text="Ctrl K" FontSize="10" VerticalAlignment="Center" Foreground="{DynamicResource SctTextMutedBrush}" IsHitTestVisible="False" />
+                                <TextBlock x:Name="TxtSearchHotKeyHint" Grid.Column="4" Text="Ctrl K" FontSize="10" VerticalAlignment="Center" Foreground="{DynamicResource SctTextMutedBrush}" IsHitTestVisible="False" />
                             </Grid>
                         </controls:ContinuousBorder>
                         <Popup x:Name="SearchResultPopup" WindowManagerAddShadowHint="False" Placement="BottomEdgeAlignedRight" VerticalOffset="8" PlacementTarget="{Binding #BorderSearchField}" IsLightDismissEnabled="True" IsOpen="False" Closed="OnSearchPopupClosed">
@@ -1246,7 +1246,7 @@
                                         <Grid Classes="fieldRow" ColumnDefinitions="*,Auto">
                                             <StackPanel Classes="fieldInfo" Grid.Column="0" VerticalAlignment="Center">
                                                 <TextBlock Text="开机启动" Classes="fieldLabel" />
-                                                <TextBlock Text="开机自动启动 yuSnip；管理员模式开启时自动改走计划任务提权启动。" Classes="fieldHint" />
+                                                <TextBlock x:Name="TxtRunOnStartupHint" Text="开机自动启动 yuSnip；管理员模式开启时自动改走计划任务提权启动。" Classes="fieldHint" />
                                             </StackPanel>
                                             <controls:ContinuousBorder Grid.Column="1" Classes="segmentedGroup">
                                                 <StackPanel Orientation="Horizontal">
@@ -1257,7 +1257,7 @@
                                         </Grid>
                                         <controls:ContinuousBorder Classes="softDivider" />
 
-                                        <Grid Classes="fieldRow" ColumnDefinitions="*,Auto">
+                                        <Grid x:Name="RowAdminMode" Classes="fieldRow" ColumnDefinitions="*,Auto">
                                             <StackPanel Classes="fieldInfo" Grid.Column="0" VerticalAlignment="Center">
                                                 <TextBlock Text="管理员模式" Classes="fieldLabel" />
                                                 <TextBlock x:Name="TxtElevationHint" Classes="fieldHint" Text="始终以管理员权限运行，快捷键不再被任务管理器等高权限窗口挡住；开机自启改走计划任务，免每次 UAC。" />
@@ -1269,7 +1269,7 @@
                                                 </StackPanel>
                                             </controls:ContinuousBorder>
                                         </Grid>
-                                        <controls:ContinuousBorder Classes="softDivider" />
+                                        <controls:ContinuousBorder x:Name="DividerAdminMode" Classes="softDivider" />
 
                                         <Grid Classes="fieldRow" ColumnDefinitions="*,Auto">
                                             <TextBlock Grid.Column="0" Text="保存成功后显示通知" Classes="fieldLabel" />
@@ -1755,7 +1755,7 @@
                                             <Grid Classes="fieldRow" ColumnDefinitions="*,Auto">
                                                 <StackPanel Classes="fieldInfo" Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
                                                     <TextBlock Text="贴图文字识别" Classes="fieldLabel" />
-                                                    <TextBlock Text="按需识别仅在按住 Alt、右键选字或荧光笔时识别；后台预热打开后空闲静默准备；直接可选打开即允许拖选复制。" Classes="fieldHint" TextWrapping="Wrap" />
+                                                    <TextBlock x:Name="TxtStickerOcrHint" Text="按需识别仅在按住 Alt、右键选字或荧光笔时识别；后台预热打开后空闲静默准备；直接可选打开即允许拖选复制。" Classes="fieldHint" TextWrapping="Wrap" />
                                                 </StackPanel>
                                                 <controls:ContinuousBorder Grid.Column="1" Classes="segmentedGroup" VerticalAlignment="Center">
                                                     <StackPanel Orientation="Horizontal">
@@ -2113,7 +2113,7 @@
                                             <StackPanel x:Name="StickerShortcutGroupPanel" Spacing="6" />
                                         </StackPanel>
                                     </controls:ContinuousBorder>
-                                    <TextBlock Text="以下手势固定、不参与自定义：方向键移动选中标注、+ / - 改序号、Ctrl+滚轮不透明度、滚轮缩放、Shift+双击进缩略图、Alt+拖选文字、Ctrl+拖拽导出。" Classes="hintRow" />
+                                    <TextBlock x:Name="TxtStickerFixedGestures" Text="以下手势固定、不参与自定义：方向键移动选中标注、+ / - 改序号、Ctrl+滚轮不透明度、滚轮缩放、Shift+双击进缩略图、Alt+拖选文字、Ctrl+拖拽导出。" Classes="hintRow" />
                                     <TextBlock x:Name="TxtStickerHotKeyTip" Text="" Classes="fieldHint" Margin="4,0,0,0" Foreground="{DynamicResource SctAccentBrush}" />
                                 </StackPanel>
 
@@ -3141,7 +3141,8 @@
                                         <controls:ContinuousBorder Classes="softDivider" />
 
                                         <!-- 本地翻译 · 轻量包（Mozilla Bergamot + 无痕背景修复，中英双向） -->
-                                        <Grid Classes="fieldRow" ColumnDefinitions="*,Auto">
+                                        <controls:ContinuousBorder x:Name="DivDepMtLite" Classes="softDivider" />
+                                        <Grid x:Name="RowDepMtLite" Classes="fieldRow" ColumnDefinitions="*,Auto">
                                             <StackPanel Classes="fieldInfo" Grid.Column="0" VerticalAlignment="Center">
                                                 <StackPanel Orientation="Horizontal" Spacing="8">
                                                     <TextBlock Text="本地翻译 · 轻量包" Classes="fieldLabel" />
@@ -3166,10 +3167,10 @@
                                             </Grid>
                                         </StackPanel>
                                         <TextBlock x:Name="TxtDepMtLiteErr" Text="" Classes="fieldHint" IsVisible="False" />
-                                        <controls:ContinuousBorder Classes="softDivider" />
+                                        <controls:ContinuousBorder x:Name="DivDepMtPro" Classes="softDivider" />
 
                                         <!-- 本地翻译 · 高精包（混元 Hy-MT3 + 背景修复，102 语种） -->
-                                        <Grid Classes="fieldRow" ColumnDefinitions="*,Auto">
+                                        <Grid x:Name="RowDepMtPro" Classes="fieldRow" ColumnDefinitions="*,Auto">
                                             <StackPanel Classes="fieldInfo" Grid.Column="0" VerticalAlignment="Center">
                                                 <StackPanel Orientation="Horizontal" Spacing="8">
                                                     <TextBlock Text="本地翻译 · 高精包" Classes="fieldLabel" />
@@ -3740,7 +3741,7 @@
                                             </StackPanel>
                                             <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                                                 <Button x:Name="BtnAboutToggleChangelog" Content="更新日志" MinWidth="80" Click="OnAboutToggleChangelogClick" />
-                                                <Button Content="检查更新" MinWidth="96" Classes="primary" Click="OnCheckUpdateClick" />
+                                                <Button x:Name="BtnAboutCheckUpdate" Content="检查更新" MinWidth="96" Classes="primary" Click="OnCheckUpdateClick" />
                                             </StackPanel>
                                         </Grid>
                                         <controls:ContinuousBorder x:Name="PnlAboutChangelog" IsVisible="False" Background="{DynamicResource SctTitleBarBrush}"
@@ -3750,7 +3751,7 @@
                                             </ScrollViewer>
                                         </controls:ContinuousBorder>
                                         <controls:ContinuousBorder Classes="softDivider" />
-                                        <Grid Classes="fieldRow" ColumnDefinitions="*,Auto">
+                                        <Grid x:Name="RowUpdateMode" Classes="fieldRow" ColumnDefinitions="*,Auto">
                                             <StackPanel Classes="fieldInfo" Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
                                                 <TextBlock Text="自动更新" Classes="fieldLabel" />
                                                 <TextBlock Text="弹窗提醒会在发现新版时提示；后台更新将在空闲时自动下载并无感重启升级。" Classes="fieldHint" TextWrapping="Wrap" />

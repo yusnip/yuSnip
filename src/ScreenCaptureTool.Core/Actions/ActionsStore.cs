@@ -118,19 +118,30 @@ namespace ScreenCaptureTool.Core.Actions
         private const uint MOD_ALT = 0x0001;
         private const uint MOD_CONTROL = 0x0002;
         private const uint MOD_SHIFT = 0x0004;
+        private const uint MOD_WIN = 0x0008;
+
+#if MACOS
+        // macOS 默认：Control + Command + A / O（HotKeyManager 将 MOD_CONTROL 映射为 ⌘、MOD_WIN 映射为 ⌃）。
+        private const uint DefaultCaptureMods = MOD_CONTROL | MOD_WIN;
+        private const uint DefaultOcrMods = MOD_CONTROL | MOD_WIN;
+#else
+        private const uint DefaultCaptureMods = MOD_CONTROL | MOD_ALT;
+        private const uint DefaultOcrMods = MOD_CONTROL | MOD_ALT;
+#endif
 
         /// <summary>
         /// 内置动作的出厂默认热键（参考 Snipaste / QQ 截图等主流工具习惯）：
         /// 截图 Ctrl+Alt+A（QQ/微信习惯）、快速贴图 F3 与 显隐贴图 Shift+F3（Snipaste 习惯）、
         /// 截图并OCR Ctrl+Alt+O 与 截图翻译 Ctrl+Alt+F（QQ 屏幕识图/翻译习惯）、
         /// 录屏 F9（稿 4 热键矩阵，D26 首版固定键；裸功能键，与 F3 同类）。
+        /// macOS 上截图/OCR 默认为 Control+Command+A / Control+Command+O。
         /// 其余内置动作出厂不绑定，由用户在「设置 → 快捷键与动作」自行录制。
         /// </summary>
         private static readonly Dictionary<string, (uint Mods, uint Vk)> BuiltinDefaultHotKeys = new()
         {
-            ["builtin.capture"] = (MOD_CONTROL | MOD_ALT, 0x41),       // Ctrl+Alt+A
+            ["builtin.capture"] = (DefaultCaptureMods, 0x41),       // Win: Ctrl+Alt+A / macOS: Ctrl+Command+A
             ["builtin.pin"] = (0, 0x72),                                // F3
-            ["builtin.captureOcr"] = (MOD_CONTROL | MOD_ALT, 0x4F),     // Ctrl+Alt+O
+            ["builtin.captureOcr"] = (DefaultOcrMods, 0x4F),            // Win: Ctrl+Alt+O / macOS: Ctrl+Command+O
             ["builtin.translateImage"] = (MOD_CONTROL | MOD_ALT, 0x46), // Ctrl+Alt+F
             ["builtin.record"] = (0, 0x78),                             // F9
             ["builtin.toggleStickers"] = (MOD_SHIFT, 0x72),             // Shift+F3
@@ -347,8 +358,44 @@ namespace ScreenCaptureTool.Core.Actions
                 }
                 catch (Exception ex) { AppLogger.Warn("ActionsStore: 重复标识备份失败，原文件保持: " + ex.GetType().Name); }
             }
+#if MACOS
+            if (MigrateOldMacDefaultHotKeys(result))
+            {
+                AppLogger.Info("ActionsStore: 已将未自定义的 macOS 截图/OCR 默认热键迁移为 Ctrl+Command");
+                Save(result, path);
+            }
+#endif
             return result;
         }
+
+#if MACOS
+        /// <summary>
+        /// 仅迁移仍保留旧默认值的 macOS 内置动作（截图 ⌘⌥A / OCR ⌘⌥O）；
+        /// 用户改过的任何其他组合保持不动。迁移过一次后值已不同，不会重复写入。
+        /// </summary>
+        private static bool MigrateOldMacDefaultHotKeys(List<ActionDefinition> actions)
+        {
+            bool changed = false;
+            foreach (var action in actions)
+            {
+                if (action.Id == "builtin.capture"
+                    && action.HotKeyModifiers == (MOD_CONTROL | MOD_ALT)
+                    && action.HotKeyVirtualKey == 0x41)
+                {
+                    action.HotKeyModifiers = DefaultCaptureMods;
+                    changed = true;
+                }
+                else if (action.Id == "builtin.captureOcr"
+                    && action.HotKeyModifiers == (MOD_CONTROL | MOD_ALT)
+                    && action.HotKeyVirtualKey == 0x4F)
+                {
+                    action.HotKeyModifiers = DefaultOcrMods;
+                    changed = true;
+                }
+            }
+            return changed;
+        }
+#endif
 
         /// <summary>同一预设的额外绑定作为独立副本保留，不删除动作或热键。</summary>
         public static void EnsureUniqueIdentity(ActionDefinition action, IReadOnlyList<ActionDefinition> others, ActionDefinition? replacing = null)

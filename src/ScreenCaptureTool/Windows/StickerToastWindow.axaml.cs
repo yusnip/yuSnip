@@ -17,6 +17,7 @@ public partial class StickerToastWindow : Window
 {
     private DispatcherTimer? _timer;
     private bool _autoClose = true;
+    private double _durationSeconds = 1.5;
 
     public StickerToastWindow()
     {
@@ -107,11 +108,11 @@ public partial class StickerToastWindow : Window
     /// 若提供 <paramref name="anchor"/>（如贴图窗口），提示定位到该窗口区域中央；
     /// 否则定位到主屏中央。
     /// </summary>
-    public static void Show(string message, Window? anchor)
+    public static void Show(string message, Window? anchor, double seconds = 1.5)
     {
         try
         {
-            var toast = new StickerToastWindow();
+            var toast = new StickerToastWindow { _durationSeconds = seconds > 0 ? seconds : 1.5 };
             toast.SetMessage(message);
             if (anchor != null && anchor.IsVisible)
             {
@@ -134,7 +135,7 @@ public partial class StickerToastWindow : Window
     {
         TxtMessage.Text = message;
         var body = (Control)Content!;
-        double s = DesktopScaling > 0 ? DesktopScaling : 1;
+        double s = MacAware.EffectiveScaling(this) > 0 ? MacAware.EffectiveScaling(this) : 1;
         var area = MonitorHelper.GetPrimaryMonitor();
         // 限制到屏幕以内，长消息自动换行；复用实时度量，短→长更新同拍重算整棵内容树。
         body.MaxWidth = Math.Max(40, area.Width / s - 32);
@@ -147,7 +148,7 @@ public partial class StickerToastWindow : Window
     private void OnOpened(object? sender, EventArgs e)
     {
         if (!_autoClose) return;
-        _timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1.5) };
+        _timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(_durationSeconds) };
         _timer.Tick += (_, _) => Close();
         _timer.Start();
     }
@@ -166,7 +167,7 @@ public partial class StickerToastWindow : Window
     {
         try
         {
-            double scaling = DesktopScaling > 0 ? DesktopScaling : 1.0;
+            double scaling = MacAware.EffectiveScaling(this) > 0 ? MacAware.EffectiveScaling(this) : 1.0;
             // anchor.Bounds 是 DIP 尺寸；anchor.Position 是屏幕物理像素坐标。
             double anchorWDip = anchor.Bounds.Width;
             double anchorHDip = anchor.Bounds.Height;
@@ -177,9 +178,9 @@ public partial class StickerToastWindow : Window
             double offY = (anchorHDip - Height) / 2.0;
 
             // 转回屏幕物理像素：anchor.Position + 偏移×scaling
-            int x = anchor.Position.X + (int)Math.Round(offX * scaling);
-            int y = anchor.Position.Y + (int)Math.Round(offY * scaling);
-            Position = new PixelPoint(x, y);
+            int x = MacAware.ToPhysicalPosition(anchor.Position).X + (int)Math.Round(offX * scaling);
+            int y = MacAware.ToPhysicalPosition(anchor.Position).Y + (int)Math.Round(offY * scaling);
+            Position = MacAware.ToWindowPosition(x, y);
         }
         catch
         {
@@ -193,11 +194,11 @@ public partial class StickerToastWindow : Window
         try
         {
             System.Drawing.Rectangle area = MonitorHelper.GetPrimaryMonitor();
-            double scaling = DesktopScaling > 0 ? DesktopScaling : 1.0;
+            double scaling = MacAware.EffectiveScaling(this) > 0 ? MacAware.EffectiveScaling(this) : 1.0;
             double widthDip = Width;
             int x = area.X + (int)Math.Round((area.Width - widthDip * scaling) / 2.0);
             int y = area.Y + (int)Math.Round(area.Height * 0.42);
-            Position = new PixelPoint(Math.Max(0, x), Math.Max(0, y));
+            Position = MacAware.ToWindowPosition(Math.Max(0, x), Math.Max(0, y));
         }
         catch
         {
@@ -211,11 +212,11 @@ public partial class StickerToastWindow : Window
         try
         {
             System.Drawing.Rectangle area = MonitorHelper.GetPrimaryMonitor();
-            double scaling = DesktopScaling > 0 ? DesktopScaling : 1.0;
+            double scaling = MacAware.EffectiveScaling(this) > 0 ? MacAware.EffectiveScaling(this) : 1.0;
             double widthDip = Width;
             int x = area.X + (int)Math.Round((area.Width - widthDip * scaling) / 2.0);
             int y = area.Y + (int)Math.Round(area.Height * 0.15);
-            Position = new PixelPoint(Math.Max(0, x), Math.Max(0, y));
+            Position = MacAware.ToWindowPosition(Math.Max(0, x), Math.Max(0, y));
         }
         catch
         {

@@ -36,7 +36,13 @@ public sealed class LegacyLongScrollSession
     private static readonly bool EnableGlobalMouseHook = true;
     private static readonly bool EnableAutoScroll = true;
     private const int SafeCaptureIntervalMs = 16;
+#if MACOS
+    // The native SCStream ring (64MB) is the jitter buffer and keeps every frame in order; the
+    // stitch scheduler skips ahead under backlog, so this managed queue only needs a short tail.
+    private const long CaptureQueueBudgetBytes = 48L * 1024 * 1024;
+#else
     private const long CaptureQueueBudgetBytes = 64L * 1024 * 1024;
+#endif
     private const int CaptureLookaheadFrames = 2;
 
     private readonly LongScrollOptions _options;
@@ -124,6 +130,19 @@ public sealed class LegacyLongScrollSession
     private IntPtr _hBitmap = IntPtr.Zero;
     private IntPtr _hOldBitmap = IntPtr.Zero;
     private IntPtr _pBits = IntPtr.Zero;
+#if MACOS
+    private byte[]? _macCaptureBuffer;
+    private GCHandle _macCaptureHandle;
+    private byte[]? _macCaptureErrBuf;
+    private bool _macStreamActive;
+    private ulong _macStreamFrameId;
+
+    private long _macStreamIdlePolls;
+    private long _macStreamFramesRead;
+    private (ulong Written, ulong Read, ulong Dropped, ulong Latest, ulong SizeMismatch) _macStreamStats;
+#endif
+    /// <summary>拼接线程取帧调度器（见 <see cref="FrameScheduler"/>）：两端共用，按滚动速度跳过中间帧、失败可回退。</summary>
+    private FrameScheduler? _frameScheduler;
 
     private bool _isRunning;
     private int _finishStarted;
@@ -212,6 +231,7 @@ public sealed class LegacyLongScrollSession
     private int _autoScrollInjectionLogCount;
     private int _autoScrollResponseLogCount;
     private int _autoScrollCursorOutsideLogCount;
+    private int _autoScrollPermissionWarned;
     // A horizontal canvas can legitimately start with a long, nearly featureless
     // stretch (Photoshop gradients are the common case).  Ten wheel injections is
     // enough to prove a normal vertical page did not respond, but is far too short
@@ -263,7 +283,11 @@ public sealed class LegacyLongScrollSession
         _completionTcs = new TaskCompletionSource<LongScrollResult>(TaskCreationOptions.RunContinuationsAsynchronously);
         // 字节预算限制队列容量，正常采集另由两帧前瞻控制节拍，不能把容量当作追赶历史的目标。
         long frameBytes = Math.Max(1L, (long)_region.Width * _region.Height * 4);
+#if MACOS
+        int queueCapacity = (int)Math.Clamp(CaptureQueueBudgetBytes / frameBytes, 4L, 32L);
+#else
         int queueCapacity = (int)Math.Clamp(CaptureQueueBudgetBytes / frameBytes, 8L, 64L);
+#endif
         _captureQueue = new BlockingCollection<CapturedFrame>(queueCapacity);
         AppLogger.Info("LongScroll.CaptureQueue: capacity=" + queueCapacity + ", lookahead=" + CaptureLookaheadFrames + ", frameBytes=" + frameBytes);
         _bitmapPool = new ConcurrentBag<Bitmap>();
@@ -429,6 +453,21 @@ public sealed class LegacyLongScrollSession
         {
             if (_captureQueue == null) return;
             using var bmp = new Bitmap(_region.Width, _region.Height, PixelFormat.Format32bppRgb);
+#if MACOS
+            _macCaptureErrBuf ??= new byte[256];
+            {
+                BitmapData seedData = bmp.LockBits(new Rectangle(0, 0, bmp.Width, bmp.Height), ImageLockMode.WriteOnly, PixelFormat.Format32bppRgb);
+                bool ok;
+                try { ok = MacNative.CaptureRegionInto(seedData.Scan0, seedData.Stride, _region, false, _macCaptureErrBuf); }
+                finally { bmp.UnlockBits(seedData); }
+                if (!ok)
+                {
+                    var msg = System.Text.Encoding.UTF8.GetString(_macCaptureErrBuf).TrimEnd('\0');
+                    AppLogger.Warn("LongScroll.SeedInitialFrame(macOS) 初始区域采集失败：" + msg);
+                    return;
+                }
+            }
+#else
             using (Graphics g = Graphics.FromImage(bmp))
             {
                 g.CopyFromScreen(_region.Left, _region.Top, 0, 0, _region.Size);
@@ -442,6 +481,7 @@ public sealed class LegacyLongScrollSession
                 try { _hdrCapture.TryCopyTo(data.Scan0, data.Stride); }
                 finally { bmp.UnlockBits(data); }
             }
+#endif
 
             _captureQueue.TryAdd(new CapturedFrame((Bitmap)bmp.Clone(), Stopwatch.GetTimestamp()));
         }
@@ -1104,7 +1144,22 @@ public sealed class LegacyLongScrollSession
         {
             if (Volatile.Read(ref _saveDialogOpen) != 0) return;
             Interlocked.Exchange(ref _lastAutoScrollInjectionTick, Stopwatch.GetTimestamp());
+#if MACOS
+            int postResult = MacNative.ysm_post_scroll_wheel(_options.Axis == ScrollAxis.Horizontal ? 1 : 0, delta);
+            if (postResult < 0)
+            {
+                // 没有「辅助功能」权限时系统会静默丢弃注入事件，用户只会看到自动滚动"没反应"。
+                if (Interlocked.Exchange(ref _autoScrollPermissionWarned, 1) == 0)
+                {
+                    AppLogger.Warn("LongScroll.AutoScrollInject: CGEventPost 不可用（缺少辅助功能权限），自动滚动已停止");
+                    StopAutoScrollInternal();
+                    UpdateStatusHint("自动滚动需要「辅助功能」权限：系统设置 › 隐私与安全性 › 辅助功能 中允许 yuSnip", true);
+                }
+                return;
+            }
+#else
             NativeMethods.mouse_event(wheelFlag, 0, 0, delta, IntPtr.Zero);
+#endif
             int serial = Interlocked.Increment(ref _autoScrollInjectionSerial);
             int logCount = Interlocked.Increment(ref _autoScrollInjectionLogCount);
             if (logCount <= 5 || logCount % 25 == 0)
@@ -1141,7 +1196,139 @@ public sealed class LegacyLongScrollSession
     }
 
     // 不丢已捕获的连续帧；下游繁忙时在下一次 BitBlt 前等待，避免预览消费半秒前的积压。
-    private bool ShouldWaitForCapture() => (_captureQueue?.Count ?? 0) >= CaptureLookaheadFrames;
+    private bool ShouldWaitForCapture()
+    {
+        int count = _captureQueue?.Count ?? 0;
+#if MACOS
+        // The native ring keeps every stream frame in order while this loop is paused, so waiting
+        // here does not lose intermediate scroll positions (it would with a latest-only buffer).
+        if (_captureQueue != null) return count >= Math.Max(CaptureLookaheadFrames, _captureQueue.BoundedCapacity - 2);
+#endif
+        return count >= CaptureLookaheadFrames;
+    }
+
+    /// <summary>
+    /// 拼接线程取帧调度（macOS SCStream 连续供帧后才有意义：之前"只留最新帧"的采集方式在拼接线程
+    /// 变慢时直接把中间滚动位置丢掉，相邻处理帧位移冲到 200~500px，超过重叠上限就断档/重影）。
+    /// <list type="bullet">
+    /// <item>跟得上（积压 ≤ 2 帧）：严格逐帧处理，行为与原来完全一致。</item>
+    /// <item>落后：按"上一次已确认位移 ÷ 帧间隔"估计滚动速度，跳到预测累计位移不超过目标值
+    /// （视口 30%）的最新一帧——重叠区依然充足，而预览延迟不再累积。</item>
+    /// <item>被跳过的中间帧先留着：跳帧后若匹配失败（画面突变、速度估计偏差），<see cref="MarkFailed"/>
+    /// 让下一帧退回最旧的中间帧重新匹配，任何一段内容都不会丢。</item>
+    /// </list>
+    /// 位图归属：交给拼接线程的那一帧由拼接线程自行处置——被接受时留作参考帧（prevBmp），
+    /// 被丢弃/判为静止时由它自己 <c>ReturnToPool</c>。调度器只释放"被跳过的中间帧"，绝不动当前帧，
+    /// 否则参考帧会被采集线程从池里取走加锁写入，拼接线程再锁它就是 libgdiplus 的 WrongState。
+    /// </summary>
+    private sealed class FrameScheduler : IDisposable
+    {
+        private const int MaxSkipPerTake = 8;
+        private const int BacklogBeforeSkipping = 2;
+        private readonly BlockingCollection<CapturedFrame> _queue;
+        private readonly CancellationToken _token;
+        private readonly Action<Bitmap> _release;
+        private readonly List<CapturedFrame> _pending = new();
+        private int _currentIndex = -1;
+        // 跳帧后匹配失败 → 暂停跳帧，直到某一帧被接受为新的参考帧。
+        private bool _skipSuspended;
+
+        public long ServedFrames { get; private set; }
+        public long SkippedFrames { get; private set; }
+        public long RetriedFrames { get; private set; }
+
+        public FrameScheduler(BlockingCollection<CapturedFrame> queue, CancellationToken token, Action<Bitmap> release)
+        {
+            _queue = queue; _token = token; _release = release;
+        }
+
+        /// <summary>
+        /// 当前帧匹配失败（拼接线程已自行把它还回池里）。若它是跳帧得到的，保留被跳过的中间帧，
+        /// 下一帧退回最旧的一张重新匹配，并暂停跳帧直到再次有帧被接受。
+        /// </summary>
+        public void MarkFailed()
+        {
+            if (_currentIndex < 0) return;
+            if (_currentIndex > 0)
+            {
+                RetriedFrames++;
+                _skipSuspended = true;
+            }
+            // 当前帧由拼接线程释放，这里只从队列摘掉；中间帧 [0, _currentIndex) 留着回退用。
+            _pending.RemoveAt(_currentIndex);
+            _currentIndex = -1;
+        }
+
+        /// <summary>当前帧已被接受为新的参考帧：允许恢复跳帧。</summary>
+        public void MarkAccepted() => _skipSuspended = false;
+
+        public CapturedFrame? Take(double velocityPxPerMs, long referenceTimestamp, double targetDeltaPx)
+        {
+            // 上一帧既没 MarkFailed 也没 MarkAccepted：视为已消费（静止/门控丢弃等，或被接受为参考帧）。
+            // 被跳过的中间帧此时才真正放掉；当前帧由拼接线程处置，这里只摘掉。
+            if (_currentIndex >= 0)
+            {
+                SkippedFrames += _currentIndex;
+                DropRange(0, _currentIndex - 1);
+                _pending.RemoveAt(0); // 中间帧移除后当前帧前移到 0：只摘掉，不释放
+                _currentIndex = -1;
+            }
+
+            while (_queue.TryTake(out CapturedFrame? queued))
+            {
+                if (queued != null) _pending.Add(queued);
+            }
+
+            if (_pending.Count == 0)
+            {
+                CapturedFrame? blocked;
+                try { blocked = _queue.Take(_token); }
+                catch (OperationCanceledException) { return null; }
+                catch (InvalidOperationException) { return null; } // CompleteAdding 且已取空
+                if (blocked == null) return null;
+                _pending.Add(blocked);
+            }
+
+            int index = 0;
+            if (!_skipSuspended
+                && _pending.Count > BacklogBeforeSkipping
+                && velocityPxPerMs > 0.0
+                && targetDeltaPx > 0.0)
+            {
+                double toMs = 1000.0 / Stopwatch.Frequency;
+                int last = Math.Min(_pending.Count - 1, MaxSkipPerTake);
+                for (int i = 0; i <= last; i++)
+                {
+                    double predicted = velocityPxPerMs * (_pending[i].Timestamp - referenceTimestamp) * toMs;
+                    if (predicted > targetDeltaPx) break;
+                    index = i;
+                }
+            }
+            _currentIndex = index;
+            ServedFrames++;
+            return _pending[index];
+        }
+
+        /// <summary>释放并移除 [from, to] 闭区间内的帧；to &lt; from 时什么都不做。</summary>
+        private void DropRange(int from, int to)
+        {
+            if (to < from) return;
+            for (int i = from; i <= to; i++)
+            {
+                try { _release(_pending[i].Bitmap); } catch { }
+            }
+            _pending.RemoveRange(from, to - from + 1);
+        }
+
+        public void Dispose()
+        {
+            if (_pending.Count > 0) DropRange(0, _pending.Count - 1);
+            _currentIndex = -1;
+        }
+
+        public static string Describe(FrameScheduler? scheduler)
+            => scheduler == null ? "" : $" schedulerServed={scheduler.ServedFrames} schedulerSkipped={scheduler.SkippedFrames} schedulerRetries={scheduler.RetriedFrames}";
+    }
 
     // 值类型作用域不分配堆对象，所有continue/异常路径统一释放在途状态。
     private readonly struct FrameProcessingScope : IDisposable
@@ -1192,7 +1379,11 @@ public sealed class LegacyLongScrollSession
         try
         {
             if (_controlWindow == null) return;
+#if MACOS
+            double scale = _controlWindow.RenderScaling > 0 ? _controlWindow.RenderScaling : 1.0;
+#else
             double scale = _controlWindow.DesktopScaling > 0 ? _controlWindow.DesktopScaling : 1.0;
+#endif
             int ww = (int)Math.Round(Math.Max(1, _controlWindow.Bounds.Width) * scale);
             int wh = (int)Math.Round(Math.Max(1, _controlWindow.Bounds.Height) * scale);
             if (ww <= 1) ww = (int)Math.Round(Math.Max(1, _controlWindow.Width) * scale);
@@ -1323,7 +1514,14 @@ public sealed class LegacyLongScrollSession
             catch { }
             if (sameRect || pointerHovering) return;
 
+#if MACOS
+            {
+                var (lx, ly) = MacNative.PixelsToPoints(left, top);
+                _controlWindow.Position = new PixelPoint((int)Math.Round(lx), (int)Math.Round(ly));
+            }
+#else
             _controlWindow.Position = new PixelPoint(left, top);
+#endif
             IntPtr hwndCtrl = GetWindowHwnd(_controlWindow);
             if (hwndCtrl != IntPtr.Zero)
             {
@@ -1341,6 +1539,26 @@ public sealed class LegacyLongScrollSession
 
     private void InitDIB()
     {
+#if MACOS
+        if (_pBits != IntPtr.Zero) return;
+        int bytes = checked(_region.Width * _region.Height * 4);
+        if (_macCaptureBuffer == null || _macCaptureBuffer.Length != bytes)
+        {
+            if (_macCaptureHandle.IsAllocated) _macCaptureHandle.Free();
+            _macCaptureBuffer = new byte[bytes];
+            _macCaptureHandle = GCHandle.Alloc(_macCaptureBuffer, GCHandleType.Pinned);
+        }
+        _macCaptureErrBuf ??= new byte[256];
+        _pBits = _macCaptureHandle.AddrOfPinnedObject();
+        _macStreamFrameId = 0;
+        _macStreamActive = MacNative.StartRegionStream(_region, 30, _macCaptureErrBuf);
+        if (_macStreamActive)
+            AppLogger.Info("LongScroll(macOS): SCStream region capture started fps=30 region=" + _region);
+        else
+            AppLogger.Warn("LongScroll(macOS): SCStream start failed, falling back to per-frame capture: "
+                + System.Text.Encoding.UTF8.GetString(_macCaptureErrBuf).TrimEnd('\0'));
+        return;
+#else
         if (_hMemDC != IntPtr.Zero) return;
 
         NativeMethods.BITMAPINFO bmi = new();
@@ -1357,6 +1575,7 @@ public sealed class LegacyLongScrollSession
         _hOldBitmap = NativeMethods.SelectObject(_hMemDC, _hBitmap);
         NativeMethods.ReleaseDC(IntPtr.Zero, hdc);
         _hdrCapture ??= HdrScreenCapture.TryCreate(_region);
+#endif
     }
 
     private void CleanupDIB()
@@ -1365,6 +1584,18 @@ public sealed class LegacyLongScrollSession
         _hdrCapture = null;
         _lastCapturePixels = null;
         Volatile.Write(ref _capturePixelsValid, false);
+#if MACOS
+        if (_macStreamActive)
+        {
+            // 停流前先记下环形缓冲计数（停流后原生对象释放，统计读不到了）。
+            _macStreamStats = MacNative.GetRegionStreamStats();
+            try { MacNative.StopRegionStream(); } catch { } _macStreamActive = false;
+        }
+        if (_macCaptureHandle.IsAllocated) _macCaptureHandle.Free();
+        _macCaptureBuffer = null;
+        _pBits = IntPtr.Zero;
+        return;
+#else
         if (_hMemDC != IntPtr.Zero)
         {
             try { NativeMethods.SelectObject(_hMemDC, _hOldBitmap); } catch { }
@@ -1379,6 +1610,7 @@ public sealed class LegacyLongScrollSession
             _hBitmap = IntPtr.Zero;
             _pBits = IntPtr.Zero;
         }
+#endif
     }
 
     private void CaptureLoop()
@@ -1433,6 +1665,42 @@ public sealed class LegacyLongScrollSession
                 }
             }
 
+#if MACOS
+            bool copied;
+            bool noNewFrame = false;
+            _macCaptureErrBuf ??= new byte[256];
+            if (_macStreamActive)
+            {
+                // Blocking read in capture order from the native ring: every SCStream frame is
+                // queued exactly once, so a busy stitch worker never costs us a scroll position.
+                // ScreenCaptureKit only emits when the display changes, so "Idle" is the normal
+                // static-screen state (no fallback screenshot spam as the old 600ms stall check did).
+                var result = MacNative.ReadNextRegionFrame(_pBits, checked(_region.Width * 4), 33, out ulong frameId);
+                if (result == MacNative.RegionFrameResult.Stopped)
+                {
+                    AppLogger.Warn("LongScroll(macOS): SCStream stopped unexpectedly; falling back to per-frame capture");
+                    _macStreamActive = false;
+                    try { MacNative.StopRegionStream(); } catch { }
+                    continue;
+                }
+                copied = result == MacNative.RegionFrameResult.Frame;
+                if (copied)
+                {
+                    _macStreamFrameId = frameId;
+                    _macStreamFramesRead++;
+                }
+                else
+                {
+                    noNewFrame = true;
+                    _macStreamIdlePolls++;
+                }
+            }
+            else
+            {
+                copied = MacNative.CaptureRegionInto(_pBits, checked(_region.Width * 4), _region, false, _macCaptureErrBuf);
+                if (!copied) { Thread.Sleep(SafeCaptureIntervalMs); continue; }
+            }
+#else
             IntPtr hdcSrc = NativeMethods.GetDC(IntPtr.Zero);
             bool copied = NativeMethods.BitBlt(_hMemDC, 0, 0, _region.Width, _region.Height, hdcSrc, _region.X, _region.Y, NativeMethods.SRCCOPY);
             NativeMethods.ReleaseDC(IntPtr.Zero, hdcSrc);
@@ -1441,8 +1709,14 @@ public sealed class LegacyLongScrollSession
             if (!copied || !NativeMethods.GdiFlush()) { Thread.Sleep(SafeCaptureIntervalMs); continue; }
             if (_hdrCapture != null)
                 _hdrCapture.TryCopyTo(_pBits, checked(_region.Width * 4));
+#endif
 
-            if (IsScreenBitsUnchanged())
+#if MACOS
+            bool macUnchanged = noNewFrame || IsScreenBitsUnchanged();
+#else
+            bool macUnchanged = IsScreenBitsUnchanged();
+#endif
+            if (macUnchanged)
             {
                 // Escalating backoff while the screen is static: 4->8->16->33->66ms.
                 // Keeps latency low right after scrolling stops but drops idle CPU.
@@ -1560,6 +1834,7 @@ public sealed class LegacyLongScrollSession
         string lastLoggedDirectionSource = string.Empty;
         Bitmap? prevBmp = null;
         long prevTimestamp = 0;
+        long prevPrevTimestamp = 0;
 
         int dynamicFixedFramesChecked = 0;
         const int DynamicFixedCheckFrames = 5;
@@ -1576,8 +1851,17 @@ public sealed class LegacyLongScrollSession
         try
         {
             if (_captureQueue == null || _cts == null || _bitmapPool == null) return;
-            foreach (CapturedFrame queuedFrame in _captureQueue.GetConsumingEnumerable(_cts.Token))
+            using var scheduler = new FrameScheduler(_captureQueue, _cts.Token, ReturnToPool);
+            _frameScheduler = scheduler;
+            while (true)
             {
+                // 速度 = 上一次已确认位移 ÷ 参考帧与其前一帧的采集间隔（px/ms）；未知时逐帧处理。
+                double velocityPxPerMs = lastAcceptedDirection != 0 && lastAcceptedDelta > 0 && prevTimestamp > prevPrevTimestamp
+                    ? lastAcceptedDelta * Stopwatch.Frequency / 1000.0 / (prevTimestamp - prevPrevTimestamp)
+                    : 0.0;
+                double targetDeltaPx = prevBmp != null ? Math.Max(24.0, GetAlongLength(prevBmp) * 0.30) : 0.0;
+                CapturedFrame? queuedFrame = scheduler.Take(velocityPxPerMs, prevTimestamp, targetDeltaPx);
+                if (queuedFrame == null) break;
                 using var processing = new FrameProcessingScope(this, queuedFrame.Timestamp);
                 Bitmap curBmp = queuedFrame.Bitmap;
                 long curTimestamp = queuedFrame.Timestamp;
@@ -1649,7 +1933,7 @@ public sealed class LegacyLongScrollSession
                         _lastCanvasAction = _options.EnableFixedLayerMode ? "画布初始化（固定层模式）" : "画布初始化";
                     }
 
-                    prevBmp = curBmp; prevTimestamp = curTimestamp;
+                    prevPrevTimestamp = prevTimestamp; prevBmp = curBmp; prevTimestamp = curTimestamp;
                     UpdatePreview(force: true);
                     UpdateStatus();
                     continue;
@@ -1660,7 +1944,7 @@ public sealed class LegacyLongScrollSession
                     _manualOffsetJustApplied = false;
                     failStreak = 0;
                     ReturnToPool(prevBmp);
-                    prevBmp = curBmp; prevTimestamp = curTimestamp;
+                    prevPrevTimestamp = prevTimestamp; prevBmp = curBmp; prevTimestamp = curTimestamp;
                     continue;
                 }
 
@@ -1946,6 +2230,25 @@ public sealed class LegacyLongScrollSession
                         }
                     }
 
+                    // ==== L2.5：二维特征兜底 ====
+                    // Trackpads produce smooth pixel-level scroll deltas and periodic text/list rows
+                    // often make 1D projection ambiguous (WideAmbiguous). ORB feature voting is
+                    // unaffected by repeated row spacing and is much faster than a full directional
+                    // 2D scan, so try it before the expensive fallbacks.
+                    ScrollEstimate? earlyFeature = null;
+                    if (verdict != "accept" && !sparseFeature.HasValue)
+                    {
+                        earlyFeature = EstimateFeatures(prevMatchBmp, curMatchBmp,
+                            directionHint != 0 ? expectedDirection : null, curTimestamp,
+                            fixedTopForFrame > 0 ? fixedTopForFrame : preStaticTop,
+                            fixedBottomForFrame > 0 ? fixedBottomForFrame : preStaticBottom);
+                        if (earlyFeature.Value.IsReliable)
+                        {
+                            estimate = earlyFeature.Value;
+                            verdict = "accept";
+                        }
+                    }
+
                     // ==== L3：周期纹理兜底（速度记忆 + 接缝复核 / 冷启动方向兜底） ====
                     if (verdict != "accept")
                     {
@@ -2027,7 +2330,7 @@ public sealed class LegacyLongScrollSession
                         || Math.Abs(estimate.ViewportDeltaAlong) >= Math.Max(64, (int)Math.Round(viewport * 0.60))
                         || estimate.Reason is "Wide2D" or "HintSeam" or "DirectionHintSeam")
                     {
-                        var feature = sparseFeature ?? EstimateFeatures(prevMatchBmp, curMatchBmp,
+                        var feature = sparseFeature ?? earlyFeature ?? EstimateFeatures(prevMatchBmp, curMatchBmp,
                             hasDirectionEvidence ? expectedDirection : null, curTimestamp,
                             fixedTopForFrame > 0 ? fixedTopForFrame : preStaticTop,
                             fixedBottomForFrame > 0 ? fixedBottomForFrame : preStaticBottom);
@@ -2128,7 +2431,8 @@ public sealed class LegacyLongScrollSession
                     if (prevWorkBmp != _prevWorkBuffer && prevWorkBmp != prevBmp) try { prevWorkBmp.Dispose(); } catch { }
                     if (curWorkBmp != _curWorkBuffer && curWorkBmp != curBmp) try { curWorkBmp.Dispose(); } catch { }
                     ReturnToPool(prevBmp);
-                    prevBmp = curBmp; prevTimestamp = curTimestamp;
+                    prevPrevTimestamp = prevTimestamp; prevBmp = curBmp; prevTimestamp = curTimestamp;
+                    scheduler.MarkAccepted();
                     UpdatePreview(force: true);
                     UpdateStatus();
                     continue;
@@ -2257,7 +2561,8 @@ public sealed class LegacyLongScrollSession
                         if (prevWorkBmp != _prevWorkBuffer && prevWorkBmp != prevBmp) try { prevWorkBmp.Dispose(); } catch { }
                         if (curWorkBmp != _curWorkBuffer && curWorkBmp != curBmp) try { curWorkBmp.Dispose(); } catch { }
                         ReturnToPool(prevBmp);
-                        prevBmp = curBmp; prevTimestamp = curTimestamp;
+                        prevPrevTimestamp = prevTimestamp; prevBmp = curBmp; prevTimestamp = curTimestamp;
+                        scheduler.MarkAccepted();
                         if (stitched) _capturedFrameCount++;
                         continue;
                     }
@@ -2275,6 +2580,7 @@ public sealed class LegacyLongScrollSession
                         + ", reason=" + estimate.Reason + ", detail=" + estimate.Diagnostics);
                     // 短暂重试只记日志，控制条保持默认提示，避免对齐/正常状态来回闪烁。
                     LogStitchDecision("retry", delta, frameDirUp, staticTop, staticBottom, false, false);
+                    scheduler.MarkFailed();
                     if (prevWorkBmp != _prevWorkBuffer && prevWorkBmp != prevBmp) try { prevWorkBmp.Dispose(); } catch { }
                     if (curWorkBmp != _curWorkBuffer && curWorkBmp != curBmp) try { curWorkBmp.Dispose(); } catch { }
                     ReturnToPool(curBmp);
@@ -2284,6 +2590,7 @@ public sealed class LegacyLongScrollSession
                 // REJECT：丢弃当前帧，基线保持，等下一帧。
                 SetAlignmentPending();
                 LogStitchDecision("rejected", delta, frameDirUp, staticTop, staticBottom, false, false);
+                scheduler.MarkFailed();
                 Interlocked.Increment(ref _consecutiveIdleFrames);
                 if (prevWorkBmp != _prevWorkBuffer && prevWorkBmp != prevBmp) try { prevWorkBmp.Dispose(); } catch { }
                 if (curWorkBmp != _curWorkBuffer && curWorkBmp != curBmp) try { curWorkBmp.Dispose(); } catch { }
@@ -2294,6 +2601,25 @@ public sealed class LegacyLongScrollSession
         catch (Exception ex)
         {
             AppLogger.Error("LegacyLongScrollSession.StitchWorker 异常", ex);
+#if MACOS
+            // libgdiplus 会把 LockBits 失败的位图留在 GBD_LOCKED 态（WrongState），把现场记下来便于定位。
+            try
+            {
+                static string Probe(Bitmap? b)
+                {
+                    if (b == null) return "null";
+                    try
+                    {
+                        var d = b.LockBits(new Rectangle(0, 0, 1, 1), ImageLockMode.ReadOnly, ImageStitcher.LockReadFormat);
+                        b.UnlockBits(d);
+                        return $"ok({b.Width}x{b.Height},{b.PixelFormat})";
+                    }
+                    catch (Exception e2) { return $"FAIL({b.Width}x{b.Height},{b.PixelFormat}):{e2.GetType().Name}"; }
+                }
+                AppLogger.Warn("LongScroll(macOS) StitchWorker 现场锁定探测: prev=" + Probe(prevBmp) + " ex=" + ex.GetType().Name + " hr=0x" + ex.HResult.ToString("X8"));
+            }
+            catch { }
+#endif
         }
         finally
         {
@@ -2454,9 +2780,7 @@ public sealed class LegacyLongScrollSession
         BitmapData? data = null;
         try
         {
-            PixelFormat lockFormat = bmp.PixelFormat == PixelFormat.Format32bppRgb
-                ? PixelFormat.Format32bppRgb
-                : PixelFormat.Format32bppArgb;
+            PixelFormat lockFormat = ImageStitcher.LockReadFormat;
             data = bmp.LockBits(rect, ImageLockMode.ReadOnly, lockFormat);
             int stride = data.Stride;
             IntPtr basePtr = data.Scan0;
@@ -2611,8 +2935,8 @@ public sealed class LegacyLongScrollSession
         BitmapData? currData = null;
         try
         {
-            prevData = prev.LockBits(new Rectangle(0, 0, width, height), ImageLockMode.ReadOnly, PixelFormat.Format32bppRgb);
-            currData = curr.LockBits(new Rectangle(0, 0, width, height), ImageLockMode.ReadOnly, PixelFormat.Format32bppRgb);
+            prevData = prev.LockBits(new Rectangle(0, 0, width, height), ImageLockMode.ReadOnly, ImageStitcher.LockReadFormat);
+            currData = curr.LockBits(new Rectangle(0, 0, width, height), ImageLockMode.ReadOnly, ImageStitcher.LockReadFormat);
             int step = Math.Max(4, width / 48);
             int samples = (width + step - 1) / step;
             int allowed = Math.Max(1, samples / 50);
@@ -2759,6 +3083,15 @@ public sealed class LegacyLongScrollSession
 
     private byte[]? _lastCapturePixels;
     private bool _capturePixelsValid;
+
+#if MACOS
+    private string DescribeMacStreamCounters()
+    {
+        var stats = _macStreamStats;
+        return $" streamWritten={stats.Written} streamRead={stats.Read} streamDropped={stats.Dropped}"
+            + $" streamSizeMismatch={stats.SizeMismatch} idlePolls={_macStreamIdlePolls} managedDropped={_captureFramesDropped}";
+    }
+#endif
 
     private bool IsScreenBitsUnchanged()
     {
@@ -3008,9 +3341,8 @@ public sealed class LegacyLongScrollSession
         BitmapData? data = null;
         try
         {
-            PixelFormat lockFormat = bmp.PixelFormat == PixelFormat.Format32bppRgb
-                ? PixelFormat.Format32bppRgb
-                : PixelFormat.Format32bppArgb;
+            // 条带位图恒为 32bpp 不透明帧；用平台只读格式避免 libgdiplus 整帧转换拷贝。
+            PixelFormat lockFormat = ImageStitcher.LockReadFormat;
             data = bmp.LockBits(rect, ImageLockMode.ReadOnly, lockFormat);
             var fp = new byte[Grid * Grid];
             int cellW = rect.Width / Grid, cellH = rect.Height / Grid;
@@ -3749,7 +4081,12 @@ public sealed class LegacyLongScrollSession
                 + $"featureCalls={_featureCalls} featureMeanMs={_featureTicks * toMs / Math.Max(1, _featureCalls):F2} "
                 + $"captureBackpressureMs={_captureBackpressureTicks * toMs:F2} "
                 + $"animationIdleFrames={_stationaryAnimationFrames} "
-                + $"previewPushMeanMs={_previewPushTicks * toMs / Math.Max(1, _previewPushes):F2}");
+                + $"previewPushMeanMs={_previewPushTicks * toMs / Math.Max(1, _previewPushes):F2}"
+                + FrameScheduler.Describe(_frameScheduler)
+#if MACOS
+                + DescribeMacStreamCounters()
+#endif
+                );
 
             if (canceled)
             {
@@ -3913,7 +4250,7 @@ public sealed class LegacyLongScrollSession
 
         try
         {
-            PixelFormat format = a.PixelFormat == PixelFormat.Format32bppRgb ? PixelFormat.Format32bppRgb : PixelFormat.Format32bppArgb;
+            PixelFormat format = BitmapLockFormats.ForRead(a.PixelFormat);
             BitmapData da = a.LockBits(new Rectangle(0, 0, a.Width, a.Height), ImageLockMode.ReadOnly, format);
             try
             {
@@ -3937,9 +4274,9 @@ public sealed class LegacyLongScrollSession
         if (prev.Width != cur.Width || prev.Height != cur.Height || prev.Width < 8 || prev.Height < 8) return true;
         try
         {
-            BitmapData pd = prev.LockBits(new Rectangle(0, 0, prev.Width, prev.Height), ImageLockMode.ReadOnly, PixelFormat.Format32bppRgb);
+            BitmapData pd = prev.LockBits(new Rectangle(0, 0, prev.Width, prev.Height), ImageLockMode.ReadOnly, ImageStitcher.LockReadFormat);
             BitmapData cd;
-            try { cd = cur.LockBits(new Rectangle(0, 0, cur.Width, cur.Height), ImageLockMode.ReadOnly, PixelFormat.Format32bppRgb); }
+            try { cd = cur.LockBits(new Rectangle(0, 0, cur.Width, cur.Height), ImageLockMode.ReadOnly, ImageStitcher.LockReadFormat); }
             catch { prev.UnlockBits(pd); return true; }
             try
             {
@@ -4028,6 +4365,17 @@ public sealed class LegacyLongScrollSession
         }
         try
         {
+#if MACOS
+            if (MacNative.StartScrollMonitor(OnMacScrollEvent) != 0)
+            {
+                _mouseHook = new IntPtr(1);
+                AppLogger.Info("LongScroll.MouseHook(macOS): scroll monitor installed, axis=" + _options.Axis);
+            }
+            else
+            {
+                AppLogger.Warn("LongScroll.MouseHook(macOS): scroll monitor unavailable; direction hints disabled");
+            }
+#else
             _mouseProc = HookMouseProc;
             _mouseHook = NativeMethods.SetWindowsHookEx(NativeMethods.WH_MOUSE_LL, _mouseProc, NativeMethods.GetModuleHandle(null), 0);
             if (_mouseHook == IntPtr.Zero)
@@ -4043,6 +4391,7 @@ public sealed class LegacyLongScrollSession
                     + ", axis=" + _options.Axis
                     + ", horizontalSources=HWHEEL|ShiftWheel|ScrollbarDrag");
             }
+#endif
         }
         catch (Exception ex)
         {
@@ -4056,6 +4405,11 @@ public sealed class LegacyLongScrollSession
     {
         if (_mouseHook != IntPtr.Zero)
         {
+#if MACOS
+            try { MacNative.StopScrollMonitor(); } catch { }
+            AppLogger.Info("LongScroll.MouseHook(macOS): scroll monitor stopped");
+            _mouseHook = IntPtr.Zero;
+#else
             IntPtr handle = _mouseHook;
             try
             {
@@ -4068,6 +4422,7 @@ public sealed class LegacyLongScrollSession
                 AppLogger.Warn("LongScroll.MouseHook: uninstall exception: " + ex.Message);
             }
             _mouseHook = IntPtr.Zero;
+#endif
         }
 
         Interlocked.Exchange(ref _horizontalScrollbarDragActive, 0);
@@ -4075,6 +4430,45 @@ public sealed class LegacyLongScrollSession
         Interlocked.Exchange(ref _lastHorizontalScrollbarDragDirectionTick, 0);
         _mouseProc = null;
     }
+
+#if MACOS
+    private void OnMacScrollEvent(int dx, int dy, bool shiftDown)
+    {
+        try
+        {
+            if (!_isRunning) return;
+            bool isHorizontalWheel = Math.Abs(dx) > Math.Abs(dy);
+            if (_options.Axis == ScrollAxis.Horizontal && shiftDown && dx == 0 && dy != 0)
+            {
+                // Shift + vertical wheel/trackpad = horizontal scroll on macOS.
+                dx = dy; dy = 0; isHorizontalWheel = true;
+            }
+            int delta = isHorizontalWheel ? dx : dy;
+            if (delta == 0) return;
+            int sourceCode = isHorizontalWheel ? 1 : shiftDown ? 2 : 3;
+            int dir = 0;
+            if (_options.Axis == ScrollAxis.Horizontal)
+            {
+                if (isHorizontalWheel) dir = delta > 0 ? 1 : -1;
+                else dir = delta < 0 ? 1 : -1;
+            }
+            else
+            {
+                // Diagonal trackpad gestures should still constrain the dominant vertical axis.
+                dir = delta > 0 ? -1 : 1;
+            }
+            if (dir != 0)
+            {
+                Interlocked.Exchange(ref _lastWheelDir, dir);
+                Interlocked.Exchange(ref _lastWheelDirectionSource, sourceCode);
+                Interlocked.Exchange(ref _lastWheelDirectionTick, Stopwatch.GetTimestamp());
+                Interlocked.Exchange(ref _consecutiveIdleFrames, 0);
+                if (!_captureWakeDisposed) { try { _captureWakeSignal.Set(); } catch { } }
+            }
+        }
+        catch { }
+    }
+#endif
 
     private int GetRecentWheelDirection()
     {

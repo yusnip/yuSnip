@@ -8,13 +8,28 @@ namespace ScreenCaptureTool.Core.Recording
     /// <summary>解析用户指定的 FFmpeg，或在未指定时使用应用管理的依赖包。</summary>
     public static class FfmpegLocator
     {
-        private const string ExeName = "ffmpeg.exe";
+        #if MACOS
+        public const string ExeName = "ffmpeg";
+#else
+        public const string ExeName = "ffmpeg.exe";
+#endif
         private static readonly object CacheLock = new();
         private static readonly Dictionary<string, VersionProbe> Versions = new(StringComparer.OrdinalIgnoreCase);
 
         private sealed record VersionProbe(DateTime ModifiedUtc, long Length, string Version);
 
         public static string? DepsExe => Deps.DependencyManager.FilePath(Deps.DepIds.Ffmpeg, ExeName);
+
+#if MACOS
+        private static readonly string[] MacSystemCandidates =
+        {
+            "/opt/homebrew/bin/ffmpeg",
+            "/usr/local/bin/ffmpeg",
+            "/usr/bin/ffmpeg",
+            Path.Combine(AppContext.BaseDirectory, "ffmpeg"),
+            Path.Combine(AppContext.BaseDirectory, "..", "Resources", "ffmpeg"),
+        };
+#endif
 
         public static string DownloadedDir => Deps.DependencyCatalog.LegacyFfmpegDir;
         public static string DownloadedExe => Path.Combine(DownloadedDir, ExeName);
@@ -30,10 +45,22 @@ namespace ScreenCaptureTool.Core.Recording
             {
                 string fullPath = Path.GetFullPath(path);
                 if (File.Exists(fullPath))
+                {
+#if MACOS
+                    string name = Path.GetFileName(fullPath);
+                    return string.Equals(name, "ffmpeg", StringComparison.OrdinalIgnoreCase) ||
+                           string.Equals(name, "ffmpeg.exe", StringComparison.OrdinalIgnoreCase) ? fullPath : null;
+#else
                     return string.Equals(Path.GetFileName(fullPath), ExeName, StringComparison.OrdinalIgnoreCase) ? fullPath : null;
+#endif
+                }
 
                 string direct = Path.Combine(fullPath, ExeName);
                 if (File.Exists(direct)) return direct;
+#if MACOS
+                string directExe = Path.Combine(fullPath, "ffmpeg.exe");
+                if (File.Exists(directExe)) return directExe;
+#endif
                 string bin = Path.Combine(fullPath, "bin", ExeName);
                 return File.Exists(bin) ? bin : null;
             }
@@ -45,13 +72,32 @@ namespace ScreenCaptureTool.Core.Recording
         /// <summary>显式指定目录时只使用其可执行文件。未设置时走应用管理的组件。</summary>
         public static string? TryFind(string? manualPath = null)
         {
-            string? exe = string.IsNullOrWhiteSpace(manualPath) ? DepsExe : ResolveManualExecutable(manualPath);
+            if (!string.IsNullOrWhiteSpace(manualPath))
+            {
+                string? manual = ResolveManualExecutable(manualPath);
+                return manual != null && IsReady(manual) ? manual : null;
+            }
+#if MACOS
+            var candidates = new List<string>();
+            if (DepsExe is { Length: > 0 } deps) candidates.Add(deps);
+            candidates.AddRange(MacSystemCandidates);
+            foreach (string candidate in candidates)
+                if (File.Exists(candidate) && IsReady(candidate)) return candidate;
+            return null;
+#else
+            string? exe = DepsExe;
             return exe != null && IsReady(exe) ? exe : null;
+#endif
         }
 
         public static string UnavailableMessage(string? manualPath) => string.IsNullOrWhiteSpace(manualPath)
+#if MACOS
+            ? "找不到可用的 FFmpeg。可在「设置 → 依赖运行」点击下载，或在「FFmpeg 来源」选择本机 FFmpeg。"
+            : "自定义 FFmpeg 不可用。请到「设置 → 依赖运行」重新选择 FFmpeg 目录或恢复默认。";
+#else
             ? "找不到可用的 FFmpeg。请到「设置 → 依赖运行」下载组件或选择目录。"
             : "自定义 FFmpeg 不可用。请到「设置 → 依赖运行」重新选择目录或恢复默认。";
+#endif
 
         public static void Invalidate()
         {
@@ -66,7 +112,14 @@ namespace ScreenCaptureTool.Core.Recording
             {
                 try
                 {
-                    if (TryFind(manualPath) is { } exe) FfmpegProcess.DdaOutputs(exe);
+                    if (TryFind(manualPath) is { } exe)
+                    {
+#if MACOS
+                        VersionOf(exe);
+#else
+                        FfmpegProcess.DdaOutputs(exe);
+#endif
+                    }
                 }
                 catch { }
             });

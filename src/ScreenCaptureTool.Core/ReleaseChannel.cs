@@ -24,8 +24,18 @@ public static class ReleaseChannel
 
     public const string VersionManifest = ManifestBase + "version.json";
 
-    internal static string DependencyDownload(string id, string fileName, string url) =>
-        IsGitHub ? GitHubArtifact(url, allowFfmpeg: id == "ffmpeg") : WebsiteDownloads + Uri.EscapeDataString(fileName);
+    internal static string DependencyDownload(string id, string fileName, string url)
+    {
+#if MACOS
+        // macOS 内置 FFmpeg 静态包来自 ffmpeg-static（b6.1.1），两个渠道都直接取其 GitHub Release 资产。
+        if (string.Equals(id, "ffmpeg", StringComparison.OrdinalIgnoreCase)
+            && Uri.TryCreate(url, UriKind.Absolute, out var macUri)
+            && IsHttps(macUri) && macUri.Host == "github.com"
+            && macUri.AbsolutePath.StartsWith("/eugeneware/ffmpeg-static/releases/download/", StringComparison.OrdinalIgnoreCase))
+            return macUri.AbsoluteUri;
+#endif
+        return IsGitHub ? GitHubArtifact(url, allowFfmpeg: id == "ffmpeg") : WebsiteDownloads + Uri.EscapeDataString(fileName);
+    }
 
     internal static string UpdateDownload(string url) => IsGitHub ? GitHubArtifact(url, allowFfmpeg: false) : url;
 
@@ -35,7 +45,8 @@ public static class ReleaseChannel
     private static bool IsGitHubRelease(Uri uri, bool allowFfmpeg) =>
         IsHttps(uri) && uri.Host == "github.com"
         && (uri.AbsolutePath.StartsWith("/yusnip/yuSnip/releases/", StringComparison.OrdinalIgnoreCase)
-            || (allowFfmpeg && uri.AbsolutePath.StartsWith("/GyanD/codexffmpeg/releases/download/", StringComparison.OrdinalIgnoreCase)));
+            || (allowFfmpeg && (uri.AbsolutePath.StartsWith("/GyanD/codexffmpeg/releases/download/", StringComparison.OrdinalIgnoreCase)
+                || uri.AbsolutePath.StartsWith("/eugeneware/ffmpeg-static/releases/download/", StringComparison.OrdinalIgnoreCase))));
 
     private static string GitHubArtifact(string url, bool allowFfmpeg)
     {

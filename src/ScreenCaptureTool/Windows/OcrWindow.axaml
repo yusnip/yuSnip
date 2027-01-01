@@ -15,7 +15,7 @@
         ExtendClientAreaToDecorationsHint="True"
         ExtendClientAreaChromeHints="NoChrome"
         Background="{DynamicResource SctTitleBarBrush}"
-        FontFamily="Microsoft YaHei UI"
+        FontFamily="Microsoft YaHei UI, PingFang SC"
         FontSize="13.5">
 
     <Window.Styles>
@@ -806,10 +806,10 @@
                                  KeyDown="OnMergedBoxKeyDown">
                             <TextBox.ContextMenu>
                                 <ContextMenu>
-                                    <MenuItem Header="全选" InputGesture="Ctrl+A" Click="OnSelectAllTextClick" />
+                                    <MenuItem x:Name="MnuCtxSelectAll" Header="全选" InputGesture="Ctrl+A" Click="OnSelectAllTextClick" />
                                     <Separator />
-                                    <MenuItem Header="复制" InputGesture="Ctrl+C" Click="OnTtCopyClick" />
-                                    <MenuItem Header="粘贴" InputGesture="Ctrl+V" Click="OnTtPasteClick" />
+                                    <MenuItem x:Name="MnuCtxCopy" Header="复制" InputGesture="Ctrl+C" Click="OnTtCopyClick" />
+                                    <MenuItem x:Name="MnuCtxPaste" Header="粘贴" InputGesture="Ctrl+V" Click="OnTtPasteClick" />
                                     <Separator />
                                     <MenuItem x:Name="MnuCtxClear" Header="清除" />
                                     <MenuItem x:Name="MnuCtxProof" Header="校对" />
@@ -879,9 +879,9 @@
                                          IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap">
                                     <TextBox.ContextMenu>
                                         <ContextMenu>
-                                            <MenuItem Header="全选" InputGesture="Ctrl+A" Click="OnRfSelectAllClick" />
+                                            <MenuItem x:Name="MnuRfSelectAll" Header="全选" InputGesture="Ctrl+A" Click="OnRfSelectAllClick" />
                                             <Separator />
-                                            <MenuItem Header="复制" InputGesture="Ctrl+C" Click="OnRfCopyClick" />
+                                            <MenuItem x:Name="MnuRfCopy" Header="复制" InputGesture="Ctrl+C" Click="OnRfCopyClick" />
                                         </ContextMenu>
                                     </TextBox.ContextMenu>
                                 </TextBox>
@@ -900,13 +900,13 @@
                 </ctrl:ContinuousBorder.Styles>
                         <ctrl:ContinuousBorder Classes="selectionFloatBarPlate" CornerRadius="{DynamicResource SctRadiusToolbarInner}">
                             <StackPanel Orientation="Horizontal">
-                                <Button Classes="toolIcon" Focusable="False" Click="OnTtCutClick" ToolTip.Tip="剪切 (Ctrl+X)">
+                                <Button x:Name="BtnTtCut" Classes="toolIcon" Focusable="False" Click="OnTtCutClick" ToolTip.Tip="剪切 (Ctrl+X)">
                                     <Path Classes="icon" Data="{x:Static local:OcrIconGeometry.CutIcon}" />
                                 </Button>
-                                <Button Classes="toolIcon" Focusable="False" Click="OnTtCopyClick" ToolTip.Tip="复制 (Ctrl+C)">
+                                <Button x:Name="BtnTtCopy" Classes="toolIcon" Focusable="False" Click="OnTtCopyClick" ToolTip.Tip="复制 (Ctrl+C)">
                                     <Path Classes="icon" Data="{x:Static local:OcrIconGeometry.CopyOutline}" />
                                 </Button>
-                                <Button Classes="toolIcon" Focusable="False" Click="OnTtPasteClick" ToolTip.Tip="粘贴 (Ctrl+V)">
+                                <Button x:Name="BtnTtPaste" Classes="toolIcon" Focusable="False" Click="OnTtPasteClick" ToolTip.Tip="粘贴 (Ctrl+V)">
                                     <Path Classes="icon" Data="{x:Static local:OcrIconGeometry.PasteIcon}" />
                                 </Button>
                                 <Border Width="1" Height="16" Margin="4,0" VerticalAlignment="Center"

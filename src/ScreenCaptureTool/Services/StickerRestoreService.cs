@@ -116,10 +116,13 @@ public static class StickerRestoreService
             foreach (var a in session)
             {
                 if (string.IsNullOrEmpty(a.HistoryId)) continue;
-                string? png = CaptureHistoryStore.ResolveExistingImagePath(a.HistoryId);
+                string? png = a.SessionOnly
+                    ? StickerArchiveStore.ResolveActiveSessionImagePath(a.HistoryId)
+                    : CaptureHistoryStore.ResolveExistingImagePath(a.HistoryId);
                 if (png == null)
                 {
-                    AppLogger.Info("StickerRestore.RestoreActiveSession: 历史底图已不存在，跳过 " + a.HistoryId);
+                    AppLogger.Info("StickerRestore.RestoreActiveSession: 底图已不存在，跳过 " + a.HistoryId
+                                   + (a.SessionOnly ? "（会话底图）" : "（历史底图）"));
                     continue;
                 }
 
@@ -130,6 +133,11 @@ public static class StickerRestoreService
             }
 
             AppLogger.Info($"StickerRestore: 成功恢复会话贴图 {restored}/{session.Count} 张");
+            if (restored > 0)
+            {
+                // 恢复后立即重新登记活跃会话（防抖），避免启动后马上退出/崩溃丢掉这轮恢复结果
+                StickerArchiveStore.RequestSessionSync();
+            }
             return restored;
         }
         catch (Exception ex)
@@ -146,7 +154,7 @@ public static class StickerRestoreService
         System.Drawing.Bitmap? cleanBmp = null;
         try
         {
-            string? cleanPath = CaptureHistoryStore.ResolveCleanImagePath(a.HistoryId);
+            string? cleanPath = a.SessionOnly ? null : CaptureHistoryStore.ResolveCleanImagePath(a.HistoryId);
             if (cleanPath != null)
             {
                 cleanBmp = CaptureHistoryStore.LoadBitmapDetached(cleanPath);
@@ -162,8 +170,10 @@ public static class StickerRestoreService
             bmp = null;
             cleanBmp = null;
 
-            // 外键沿用旧 Id：既不重复入历史，也让这张贴图再次关闭时把存档写回同一个文件
-            sticker.SetHistoryId(a.HistoryId);
+            // 外键沿用旧 Id：既不重复入历史，也让这张贴图再次关闭时把存档写回同一个文件。
+            // SessionOnly 底图不在历史里：只保留活跃会话键，下次退出仍走会话底图，不伪造历史外键。
+            if (a.SessionOnly) sticker.ActiveSessionKey = a.HistoryId;
+            else sticker.SetHistoryId(a.HistoryId);
 
             // 底图外缘的圆角/描边/自带阴影带按存档登记，不必像「历史贴到屏幕」那样从像素回读
             if (a.Card.ContentRadiusPx > 0 || a.Card.StrokeWidthPx > 0 || a.Card.BakedShadow)
@@ -177,7 +187,7 @@ public static class StickerRestoreService
 
             // 先按存档的窗口外框原点预置一次再 Show：否则新窗口先在默认位置出现，
             // 等 Loaded 回灌才挪过来，观感就是"贴图从别处飞过来"。
-            sticker.Position = new Avalonia.PixelPoint(a.State.X, a.State.Y);
+            sticker.Position = MacAware.ToWindowPosition(a.State.X, a.State.Y);
             sticker.Show();
             sticker.Activate();
             StickerFocusManager.SetFocus(sticker);

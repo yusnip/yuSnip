@@ -2236,14 +2236,43 @@ public sealed class AnnotationLayer : Control
         int downW = Math.Max(1, (source.Width + block - 1) / block);
         int downH = Math.Max(1, (source.Height + block - 1) / block);
         using var down = new DrawingBitmap(downW, downH, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
-        using (System.Drawing.Graphics g = System.Drawing.Graphics.FromImage(down))
+        // Fast nearest-neighbour block sampling; avoids a full-screen libgdiplus DrawImage.
+        var srcFormat = source.PixelFormat is System.Drawing.Imaging.PixelFormat.Format32bppArgb
+            or System.Drawing.Imaging.PixelFormat.Format32bppRgb
+            or System.Drawing.Imaging.PixelFormat.Format32bppPArgb
+            ? source.PixelFormat : System.Drawing.Imaging.PixelFormat.Format32bppArgb;
+        var srcData = source.LockBits(new System.Drawing.Rectangle(0, 0, source.Width, source.Height),
+            System.Drawing.Imaging.ImageLockMode.ReadOnly, srcFormat);
+        var dstData = down.LockBits(new System.Drawing.Rectangle(0, 0, downW, downH),
+            System.Drawing.Imaging.ImageLockMode.WriteOnly, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+        try
         {
-            g.CompositingMode = System.Drawing.Drawing2D.CompositingMode.SourceCopy;
-            g.CompositingQuality = System.Drawing.Drawing2D.CompositingQuality.HighSpeed;
-            g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.NearestNeighbor;
-            g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.Half;
-            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.None;
-            g.DrawImage(source, new System.Drawing.Rectangle(0, 0, downW, downH));
+            unsafe
+            {
+                byte* sp = (byte*)srcData.Scan0;
+                byte* dp = (byte*)dstData.Scan0;
+                int sStride = srcData.Stride, dStride = dstData.Stride;
+                for (int y = 0; y < downH; y++)
+                {
+                    int sy = Math.Min(source.Height - 1, y * block + block / 2);
+                    byte* srow = sp + sy * sStride;
+                    byte* drow = dp + y * dStride;
+                    for (int x = 0; x < downW; x++)
+                    {
+                        int sx = Math.Min(source.Width - 1, x * block + block / 2);
+                        byte* s = srow + sx * 4;
+                        byte* d = drow + x * 4;
+                        d[0] = s[0]; d[1] = s[1]; d[2] = s[2];
+                        d[3] = source.PixelFormat == System.Drawing.Imaging.PixelFormat.Format32bppArgb
+                            || source.PixelFormat == System.Drawing.Imaging.PixelFormat.Format32bppPArgb ? s[3] : (byte)255;
+                    }
+                }
+            }
+        }
+        finally
+        {
+            down.UnlockBits(dstData);
+            source.UnlockBits(srcData);
         }
 
         Bitmap? bitmap = ToAvaloniaBitmap(down);

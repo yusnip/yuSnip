@@ -14,7 +14,7 @@
         Topmost="True"
         Background="Transparent"
         TransparencyLevelHint="Transparent"
-        FontFamily="Microsoft YaHei UI">
+        FontFamily="Microsoft YaHei UI, PingFang SC">
 
     <!-- Background=Transparent 只为让选区内的点击能被本窗收到（Avalonia 不命中无背景的控件）：
          Win32 那层决定"哪里可能进得来"，这里决定"进来后有没有人接"。

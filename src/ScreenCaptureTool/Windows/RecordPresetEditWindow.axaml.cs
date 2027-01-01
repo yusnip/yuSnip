@@ -160,7 +160,7 @@ public partial class RecordPresetEditWindow : Window
             e.Handled = true;
             OnCancelClick(sender, e);
         }
-        else if (e.Key == Key.Enter && (e.KeyModifiers & KeyModifiers.Control) != 0)
+        else if (e.Key == Key.Enter && MacAware.IsPrimaryModifier(e.KeyModifiers))
         {
             e.Handled = true;
             OnSaveClick(sender, e);

@@ -198,6 +198,14 @@ public partial class TranslationResultWindow : Window
     {
         InitializeComponent();
         ApplyIcons();
+#if MACOS
+        ToolTip.SetTip(BtnSwap, "交换语言（⌃S）");
+        ToolTip.SetTip(BtnCopy, "复制全部译文（⌘⇧C）");
+        ToolTip.SetTip(RadViewEdit, "自由修改原文，自动同步翻译（⌘Enter 立即翻译）");
+        ToolTip.SetTip(BtnZoomOut, "缩小 (⌘-)");
+        ToolTip.SetTip(BtnZoomIn, "放大 (⌘+)");
+        TxtHint.Text = "⌘Enter 翻译";
+#endif
 
         Closed += OnWindowClosed;
         Opened += OnWindowOpened;
@@ -862,13 +870,11 @@ public partial class TranslationResultWindow : Window
         {
             Avalonia.Platform.Screen? screen = null;
             if (ScreenCaptureTool.Platform.NativeMethods.GetCursorPos(out var pt))
-                screen = Screens.ScreenFromPoint(new PixelPoint(pt.X, pt.Y));
+                screen = MacAware.ScreenFromPhysicalPoint(this, new PixelPoint(pt.X, pt.Y));
             screen ??= Screens.Primary ?? Screens.All.FirstOrDefault();
             if (screen != null)
             {
-                double scale = screen.Scaling > 0 ? screen.Scaling : 1.0;
-                double waW = screen.WorkingArea.Width / scale;
-                double waH = screen.WorkingArea.Height / scale;
+                var (waW, waH) = MacAware.WorkingAreaDip(screen);
                 if (waW > 0 && waH > 0)
                     return (waW, waH);
             }
@@ -2540,7 +2546,9 @@ public partial class TranslationResultWindow : Window
         bool isOneToOne = !_imgAutoFit && Math.Abs(_imgScale - 1.0) < 0.015;
         IconZoomOneToOne.IsVisible = !isOneToOne;
         IconZoomFit.IsVisible = isOneToOne;
-        ToolTip.SetTip(BtnZoomFitToggle, isOneToOne ? "适应窗口 (Ctrl+0)" : "原始大小 (100%)");
+        ToolTip.SetTip(BtnZoomFitToggle, isOneToOne
+            ? "适应窗口 (" + Services.BuiltinShortcutsStore.Format(MacAware.PrimaryModifier, Key.D0) + ")"
+            : "原始大小 (100%)");
     }
 
     private void OnZoomAnimTick(object? sender, EventArgs e)
@@ -2615,8 +2623,8 @@ public partial class TranslationResultWindow : Window
         if (!_hasImage) return;
         if (Math.Abs(e.Delta.Y) < 1e-6) return;
 
-        // 超长竖图：直接滚轮浏览，Ctrl+滚轮缩放；常规图：直接滚轮缩放
-        if (_isTallImage && !e.KeyModifiers.HasFlag(KeyModifiers.Control))
+        // 超长竖图：直接滚轮浏览，主修饰键+滚轮缩放；常规图：直接滚轮缩放
+        if (_isTallImage && !MacAware.IsPrimaryModifier(e.KeyModifiers))
         {
             _zoomAnimTimer?.Stop();
             _imgPanY += e.Delta.Y * 72.0;
@@ -2865,7 +2873,8 @@ public partial class TranslationResultWindow : Window
         if (BtnCopy != null)
         {
             BtnCopy.Content = "复制译文";
-            ToolTip.SetTip(BtnCopy, "复制全部译文（Ctrl+Shift+C）");
+            ToolTip.SetTip(BtnCopy, "复制全部译文（"
+                + Services.BuiltinShortcutsStore.Format(KeyModifiers.Shift | MacAware.PrimaryModifier, Key.C) + "）");
         }
         if (BtnCopySource != null)
         {
@@ -3746,11 +3755,11 @@ public partial class TranslationResultWindow : Window
     private void UpdateStatusHint()
     {
         if (!_hasImage)
-            TxtHint.Text = "Ctrl+Enter 翻译";
+            TxtHint.Text = MacAware.PrimaryShortcutPrefix + "Enter 翻译";
         else if (_viewMode == TextViewMode.Edit)
-            TxtHint.Text = "修改原文自动翻译 · Ctrl+Enter 立即翻译";
+            TxtHint.Text = "修改原文自动翻译 · " + MacAware.PrimaryShortcutPrefix + "Enter 立即翻译";
         else if (_isTallImage)
-            TxtHint.Text = "滚轮浏览 · Ctrl+滚轮缩放 · 双击适应";
+            TxtHint.Text = "滚轮浏览 · " + MacAware.PrimaryKeyLabel + "+滚轮缩放 · 双击适应";
         else
             TxtHint.Text = "滚轮缩放 · 拖拽平移 · 悬停文本自动定位";
     }
@@ -3869,16 +3878,17 @@ public partial class TranslationResultWindow : Window
 
     private void OnPreviewKeyDown(object? sender, KeyEventArgs e)
     {
+        bool cmd = MacAware.IsPrimaryModifier(e.KeyModifiers);
         bool ctrl = e.KeyModifiers.HasFlag(KeyModifiers.Control);
         bool shift = e.KeyModifiers.HasFlag(KeyModifiers.Shift);
 
-        if (ctrl && e.Key == Key.Enter) { e.Handled = true; _ = DoTranslateAsync(); return; }
+        if (cmd && e.Key == Key.Enter) { e.Handled = true; _ = DoTranslateAsync(); return; }
         if (ctrl && !shift && e.Key == Key.S) { e.Handled = true; OnSwapClick(null, new RoutedEventArgs()); return; }
-        if (ctrl && shift && e.Key == Key.C) { e.Handled = true; OnCopyClick(null, new RoutedEventArgs()); return; }
-        if (ctrl && !shift && e.Key == Key.R) { e.Handled = true; _ = DoTranslateAsync(); return; }
-        if (_hasImage && ctrl && (e.Key is Key.OemPlus or Key.Add)) { e.Handled = true; OnZoomInClick(null, new RoutedEventArgs()); return; }
-        if (_hasImage && ctrl && (e.Key is Key.OemMinus or Key.Subtract)) { e.Handled = true; OnZoomOutClick(null, new RoutedEventArgs()); return; }
-        if (_hasImage && ctrl && (e.Key is Key.D0 or Key.NumPad0)) { e.Handled = true; AnimateToFit(); return; }
+        if (cmd && shift && e.Key == Key.C) { e.Handled = true; OnCopyClick(null, new RoutedEventArgs()); return; }
+        if (cmd && !shift && e.Key == Key.R) { e.Handled = true; _ = DoTranslateAsync(); return; }
+        if (_hasImage && cmd && (e.Key is Key.OemPlus or Key.Add)) { e.Handled = true; OnZoomInClick(null, new RoutedEventArgs()); return; }
+        if (_hasImage && cmd && (e.Key is Key.OemMinus or Key.Subtract)) { e.Handled = true; OnZoomOutClick(null, new RoutedEventArgs()); return; }
+        if (_hasImage && cmd && (e.Key is Key.D0 or Key.NumPad0)) { e.Handled = true; AnimateToFit(); return; }
         if (e.Key == Key.Escape)
         {
             if (CmbSourceLang.IsDropDownOpen || CmbTargetLang.IsDropDownOpen) return;

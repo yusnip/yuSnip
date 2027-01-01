@@ -237,7 +237,7 @@ namespace ScreenCaptureTool.Core.History
 
                 ReadOnlySpan<char> sub = Term.AsSpan(from, end - from);
 
-                if (haystack.IndexOf(sub, StringComparison.OrdinalIgnoreCase) < 0)
+                if (haystack.AsSpan().IndexOf(sub, StringComparison.OrdinalIgnoreCase) < 0)
 
                 {
 

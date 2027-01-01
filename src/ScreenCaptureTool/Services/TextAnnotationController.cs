@@ -389,7 +389,7 @@ public sealed partial class TextAnnotationController
 
     internal void OnTextEditingKeyDown(object? sender, KeyEventArgs e)
     {
-        if (e.Key == Key.LeftCtrl || e.Key == Key.RightCtrl)
+        if (MacAware.IsPrimaryModifierKey(e.Key))
         {
             _textCtrlKeyDown = true;
             return;
@@ -398,7 +398,7 @@ public sealed partial class TextAnnotationController
         bool isEnter = e.Key == Key.Enter || e.Key == Key.Return;
         if (!isEnter) return;
 
-        bool ctrlPressed = e.KeyModifiers.HasFlag(KeyModifiers.Control) || _textCtrlKeyDown;
+        bool ctrlPressed = MacAware.IsPrimaryModifier(e.KeyModifiers) || _textCtrlKeyDown;
         if (!HasActiveTextEditing)
         {
             AppLogger.Info("CaptureWindow.TextKeyDown: Enter ignored, no active text editing, ctrl=" + ctrlPressed + ", keyModifiers=" + e.KeyModifiers + ", handled=" + e.Handled);
@@ -414,7 +414,7 @@ public sealed partial class TextAnnotationController
 
     internal void OnTextEditingKeyUp(object? sender, KeyEventArgs e)
     {
-        if (e.Key == Key.LeftCtrl || e.Key == Key.RightCtrl)
+        if (MacAware.IsPrimaryModifierKey(e.Key))
             _textCtrlKeyDown = false;
     }
 
@@ -481,8 +481,8 @@ public sealed partial class TextAnnotationController
                 return;
             }
 
-            // 如果按下 Ctrl，不拦截事件，让 CaptureSession 处理工具切换
-            if (args.KeyModifiers.HasFlag(KeyModifiers.Control))
+            // 如果按下平台主修饰键（macOS ⌘ / Windows Ctrl），不拦截事件，让 CaptureSession 处理工具切换
+            if (MacAware.IsPrimaryModifier(args.KeyModifiers))
             {
                 return;
             }
@@ -605,7 +605,7 @@ public sealed partial class TextAnnotationController
         // Ctrl+Enter 完成编辑。用 Tunnel 优先级拦截，避免 TextBox 的 AcceptsReturn 先把 Enter 当换行吃掉。
         tb.AddHandler(InputElement.KeyDownEvent, (s, args) =>
         {
-            if ((args.Key == Key.Enter || args.Key == Key.Return) && args.KeyModifiers.HasFlag(KeyModifiers.Control))
+            if ((args.Key == Key.Enter || args.Key == Key.Return) && MacAware.IsPrimaryModifier(args.KeyModifiers))
             {
                 AppLogger.Info("CaptureWindow.TextCtrlEnter: TextBox 提交文本编辑，selectedText=" + (_selectedText != null) + ", textLayers=" + _textLayers.Count);
                 EndActiveTextEditing("TextBoxKeyDown");
@@ -884,7 +884,13 @@ public sealed partial class TextAnnotationController
             double offsetX = info.TextBox.Padding.Left + info.TextBox.BorderThickness.Left;
             double offsetY = info.TextBox.Padding.Top + info.TextBox.BorderThickness.Top;
 
+#if MACOS
+            var avaFontName = info.FontFamily ?? "Microsoft YaHei UI";
+            if (avaFontName.Equals("Microsoft YaHei UI", StringComparison.OrdinalIgnoreCase)) avaFontName += ", PingFang SC";
+            var fontFamily = FontFamily.Parse(avaFontName);
+#else
             var fontFamily = FontFamily.Parse(info.FontFamily ?? "Microsoft YaHei UI");
+#endif
             var fontWeight = info.IsBold ? FontWeight.Bold : FontWeight.Normal;
             var fontStyle = info.IsItalic ? FontStyle.Italic : FontStyle.Normal;
             var typeface = new Typeface(fontFamily, fontStyle, fontWeight);

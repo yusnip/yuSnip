@@ -136,6 +136,6 @@ public partial class StickerAnnotationPaletteWindow : Window
             targetY = Math.Clamp(targetY, minY, Math.Max(minY, maxY));
         }
 
-        Position = new PixelPoint(targetX, targetY);
+        Position = MacAware.ToWindowPosition(targetX, targetY);
     }
 }

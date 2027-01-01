@@ -135,6 +135,11 @@ public partial class VideoStickerWindow : Window
     public VideoStickerWindow()
     {
         InitializeComponent();
+#if MACOS
+        ToolTip.SetTip(BtnCopy, "复制视频文件到剪贴板 (⌘⇧C)");
+        ToolTip.SetTip(BtnQuickSave, "快速保存 (⌘S)");
+        ToolTip.SetTip(BtnSaveAs, "另存为 (⌘⇧S)");
+#endif
         AddHandler(KeyDownEvent, OnCopyShortcut, RoutingStrategies.Tunnel);
         ApplyCustomToolbar();
 
@@ -264,14 +269,14 @@ public partial class VideoStickerWindow : Window
         {
             // 大选区：整窗居中在选区所在屏的工作区里（卡＋条作为一个整体居中，不是只居中画面）
             int winW = (int)Math.Round(Width * scale), winH = (int)Math.Round(Height * scale);
-            Position = new PixelPoint(work.X + (work.Width - winW) / 2, work.Y + (work.Height - winH) / 2);
+            Position = MacAware.ToWindowPosition(work.X + (work.Width - winW) / 2, work.Y + (work.Height - winH) / 2);
         }
         else
         {
             // 初始位置=选区原位：窄画面会被工具条撑宽的窗体居中，必须扣掉画面真实偏移，
             // 不能只扣阴影边距；Position 为物理像素，布局偏移为 DIP。
             var offset = GetPlateOffset();
-            Position = new PixelPoint(
+            Position = MacAware.ToWindowPosition(
                 regionPhys.X - (int)Math.Round(offset.X * scale),
                 regionPhys.Y - (int)Math.Round(offset.Y * scale));
         }
@@ -362,9 +367,9 @@ public partial class VideoStickerWindow : Window
         int bottom = (int)Math.Round((Height - ShadowBottom) * scale);
         // 与 SetupPreview 算缩放用的是同一块工作区（选区所在那块屏）；没算过时退回并集
         var work = _placeWork.Width > 0 ? _placeWork : MonitorHelper.GetWorkAreaUnion();
-        Position = new PixelPoint(
-            Math.Clamp(Position.X, work.X - left, Math.Max(work.X - left, work.Right - right)),
-            Math.Clamp(Position.Y, work.Y - top, Math.Max(work.Y - top, work.Bottom - bottom)));
+        Position = MacAware.ToWindowPosition(
+            Math.Clamp(MacAware.ToPhysicalPosition(Position).X, work.X - left, Math.Max(work.X - left, work.Right - right)),
+            Math.Clamp(MacAware.ToPhysicalPosition(Position).Y, work.Y - top, Math.Max(work.Y - top, work.Bottom - bottom)));
     }
 
     /// <summary>
@@ -382,9 +387,9 @@ public partial class VideoStickerWindow : Window
         Width = need + ShadowSide * 2;
         var newOffset = GetPlateOffset();
         // 转码／返回正常态改变宿主宽度时，补偿居中偏移，让画面留在原来的屏幕位置。
-        Position = new PixelPoint(
-            Position.X + (int)Math.Round(oldOffset.X * _dpiScale) - (int)Math.Round(newOffset.X * _dpiScale),
-            Position.Y);
+        Position = MacAware.ToWindowPosition(
+            MacAware.ToPhysicalPosition(Position).X + (int)Math.Round(oldOffset.X * _dpiScale) - (int)Math.Round(newOffset.X * _dpiScale),
+            MacAware.ToPhysicalPosition(Position).Y);
         ClampIntoWorkArea();
     }
 
@@ -576,7 +581,12 @@ public partial class VideoStickerWindow : Window
         double trackW = SeekTrack.Bounds.Width;
         if (trackW <= 0) return;
         SeekFill.Width = ratio * trackW;
-        SeekThumb.Margin = new Thickness(ratio * trackW - SeekThumb.Bounds.Width / 2, 0, 0, 0);
+        // 用 RenderTransform 平移滑块而不是改 Margin：Margin 会计入 Panel 的 DesiredSize，
+        // 滑到末端（ratio≈1）时会把进度轨撑宽 7 DIP，整条工具栏向左弹一下（用户实报"播到最后布局跳动"）。
+        double thumbW = SeekThumb.Width > 0 ? SeekThumb.Width : 14;
+        double thumbX = thumbW / 2 + ratio * Math.Max(0, trackW - thumbW);
+        if (SeekThumb.RenderTransform is TranslateTransform tt) tt.X = thumbX;
+        else SeekThumb.RenderTransform = new TranslateTransform(thumbX, 0);
     }
 
     /// <summary>分秒一律零填充：读数恒为 5 字符，与构造里预留的 MinWidth 同宽，进位时条子不抖。</summary>
@@ -1078,7 +1088,7 @@ public partial class VideoStickerWindow : Window
 
     private void OnCopyShortcut(object? sender, KeyEventArgs e)
     {
-        const KeyModifiers modifiers = KeyModifiers.Control | KeyModifiers.Shift;
+        var modifiers = MacAware.PrimaryModifier | KeyModifiers.Shift;
         if (e.Key != Key.C || (e.KeyModifiers & modifiers) != modifiers) return;
 
         // 在焦点控件处理按键前接住窗口快捷键，与工具栏按钮共用复制入口。
@@ -1088,7 +1098,7 @@ public partial class VideoStickerWindow : Window
 
     protected override void OnKeyDown(KeyEventArgs e)
     {
-        bool ctrl = e.KeyModifiers.HasFlag(KeyModifiers.Control);
+        bool ctrl = MacAware.IsPrimaryModifier(e.KeyModifiers);
         bool shift = e.KeyModifiers.HasFlag(KeyModifiers.Shift);
 
         switch (e.Key)

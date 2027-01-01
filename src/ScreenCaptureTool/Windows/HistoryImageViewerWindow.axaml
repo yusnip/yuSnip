@@ -94,7 +94,7 @@
 
                     <ContextMenu>
 
-                        <MenuItem Header="复制到剪贴板" InputGesture="Ctrl+C" Click="OnCtxCopyClick">
+                        <MenuItem x:Name="CtxCopyItem" Header="复制到剪贴板" InputGesture="Ctrl+C" Click="OnCtxCopyClick">
 
                             <MenuItem.Icon><Path Classes="menuIcon" Data="{x:Static local:OcrIconGeometry.Copy}" /></MenuItem.Icon>
 
@@ -106,7 +106,7 @@
 
                         </MenuItem>
 
-                        <MenuItem Header="另存为..." InputGesture="Ctrl+S" Click="OnCtxSaveAsClick">
+                        <MenuItem x:Name="CtxSaveAsItem" Header="另存为..." InputGesture="Ctrl+S" Click="OnCtxSaveAsClick">
 
                             <MenuItem.Icon><Path Classes="menuIcon" Data="{x:Static local:OcrIconGeometry.Save}" /></MenuItem.Icon>
 

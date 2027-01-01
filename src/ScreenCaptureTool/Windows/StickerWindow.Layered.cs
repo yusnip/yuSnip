@@ -358,7 +358,7 @@ public partial class StickerWindow
             var ownerRect = new PixelRect(rc.Left, rc.Top, rc.Width, rc.Height);
             var screens = Screens.All;
             int shadowEdges = screens.Count == 0 ? 15 : 0;
-            foreach (var screen in screens) shadowEdges |= GetPinShadowEdges(ownerRect, screen.Bounds);
+            foreach (var screen in screens) shadowEdges |= GetPinShadowEdges(ownerRect, MacAware.ScreenBoundsPx(screen));
             double margin = ShadowMargin * s;
             // 补帧变换也可能把 RootGrid 的边推过窗口边，至少保留实际窗口内的一圈阴影间距。
             if (cutL) f.ClipL = (shadowEdges & 1) == 0 ? rc.Left : Math.Max(f.ClipL, rc.Left + margin);

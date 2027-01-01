@@ -4,13 +4,13 @@
         xmlns:utils="using:ScreenCaptureTool.Utils">
     <Style Selector="Window">
         <Setter Property="Background" Value="{DynamicResource SctBackgroundBrush}" />
-        <Setter Property="FontFamily" Value="Microsoft YaHei UI" />
+        <Setter Property="FontFamily" Value="Microsoft YaHei UI, PingFang SC" />
         <Setter Property="FontSize" Value="14" />
     </Style>
 
     <Style Selector="TextBlock">
         <Setter Property="Foreground" Value="{DynamicResource SctTextPrimaryBrush}" />
-        <Setter Property="FontFamily" Value="Microsoft YaHei UI" />
+        <Setter Property="FontFamily" Value="Microsoft YaHei UI, PingFang SC" />
     </Style>
 
     <Style Selector="TextBlock.secondary">
@@ -191,7 +191,7 @@
     </Style>
 
     <Style Selector="Button">
-        <Setter Property="FontFamily" Value="Microsoft YaHei UI" />
+        <Setter Property="FontFamily" Value="Microsoft YaHei UI, PingFang SC" />
         <Setter Property="FontSize" Value="13.5" />
         <Setter Property="FontWeight" Value="Normal" />
         <Setter Property="Foreground" Value="{DynamicResource SctTextPrimaryBrush}" />
@@ -249,7 +249,7 @@
 
     <!-- 选择型按钮（ToggleButton.selectBtn）：32px 高度、共享连续 R12；中性选中表面、细描边与清晰文字层级 -->
     <Style Selector="ToggleButton.selectBtn">
-        <Setter Property="FontFamily" Value="Microsoft YaHei UI" />
+        <Setter Property="FontFamily" Value="Microsoft YaHei UI, PingFang SC" />
         <Setter Property="FontSize" Value="13.5" />
         <Setter Property="FontWeight" Value="Normal" />
         <Setter Property="Foreground" Value="{DynamicResource SctChoiceMutedBrush}" />
@@ -1173,7 +1173,7 @@
     </Style>
 
     <Style Selector="TextBox">
-        <Setter Property="FontFamily" Value="Microsoft YaHei UI" />
+        <Setter Property="FontFamily" Value="Microsoft YaHei UI, PingFang SC" />
         <Setter Property="Background" Value="{DynamicResource SctInputBgBrush}" />
         <Setter Property="BorderBrush" Value="{DynamicResource SctBorderBrush}" />
         <Setter Property="BorderThickness" Value="1" />
@@ -1242,7 +1242,7 @@
     </Style>
 
     <Style Selector="ComboBox">
-        <Setter Property="FontFamily" Value="Microsoft YaHei UI" />
+        <Setter Property="FontFamily" Value="Microsoft YaHei UI, PingFang SC" />
         <Setter Property="Background" Value="{DynamicResource SctComboBoxBgBrush}" />
         <Setter Property="BorderBrush" Value="{DynamicResource SctSoftBorderBrush}" />
         <Setter Property="BorderThickness" Value="1" />
@@ -1524,7 +1524,7 @@
          ⚠ 只锁 MinHeight 不锁 Height：设计稿的 30px 是下限语义，单行条目由下限撑成 30px，
          而名称+效果提示的双行条目（OCR「清除/校对」子菜单）写死 Height 会让内容溢出压到相邻行 -->
     <Style Selector="MenuItem">
-        <Setter Property="FontFamily" Value="Microsoft YaHei UI" />
+        <Setter Property="FontFamily" Value="Microsoft YaHei UI, PingFang SC" />
         <Setter Property="FontSize" Value="13" />
         <Setter Property="Foreground" Value="{DynamicResource SctTextPrimaryBrush}" />
         <Setter Property="MinHeight" Value="30" />

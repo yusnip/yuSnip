@@ -37,7 +37,7 @@ public partial class StickerWindow : Window, ScreenCaptureTool.Services.IAnnotat
     private ScreenCaptureTool.Services.StickerAnnotationSession? _annotationSession;
     private StickerAnnotationPaletteWindow? _annotationPalette;
     private bool _isAnnotating;
-    private static readonly Cursor HiddenAnnotationCursor = new(StandardCursorType.None);
+    private static Cursor HiddenAnnotationCursor => HiddenCursor.Instance;
     private static readonly Cursor RectangleEraserCursor = new(StandardCursorType.Cross);
     private Avalonia.Point? _annotationPointerDip;
     private bool _brushWheelFootprintPreview;
@@ -1233,7 +1233,7 @@ public partial class StickerWindow : Window, ScreenCaptureTool.Services.IAnnotat
     private bool _initialSizeApplied;
     /// <summary>
     /// 调用方在 <c>Show()</c> **之前**交进来的 DPI 缩放（截图侧就是 <c>CapturedFrame.DpiScale</c>，截图那一刻已实测）。
-    /// 窗口句柄创建前 <c>DesktopScaling</c> 读到 0，构造函数里那次 <c>ApplyScale()</c> 只能按 1.0 占位——
+    /// 窗口句柄创建前 <c>MacAware.EffectiveScaling(this)</c> 读到 0，构造函数里那次 <c>ApplyScale()</c> 只能按 1.0 占位——
     /// 150% 屏上一张 1671×1096 的选区会先按 2554×1692 请求窗口，<c>Opened</c> 里再夹回，
     /// 这一来一回就是 issue #12 看到的"贴图冒出来又弹一下"。0 表示调用方没给，行为与旧版一致。
     /// </summary>
@@ -1332,6 +1332,13 @@ private bool _needsMarkdownHeightCapture;
     private bool _isCtrlDragPending;
     private bool _isPerformingDragDrop;
     private Avalonia.Point _ctrlDragStartPos;
+    /// <summary>代码贴图的等宽字体族：macOS 没有 Consolas，退到 Menlo（与 TextStickerRenderer 的 GDI 侧映射一致）。</summary>
+    private const string CodeFontFamilyName =
+#if MACOS
+        "Consolas, Menlo, monospace";
+#else
+        "Consolas";
+#endif
     private const double CtrlDragThreshold = 4.0;
 
     private string? _textContent;
@@ -1494,6 +1501,9 @@ private bool _needsMarkdownHeightCapture;
     /// 位图贴图由创建方录入后 <see cref="SetHistoryId"/> 回填；文本 / Markdown 贴图平时只有活体
     /// 控件没有位图，要等排版完成拍快照，故由 <see cref="ScheduleHistoryRecord"/> 自行补录。</summary>
     public string? HistoryId { get; private set; }
+
+    /// <summary>历史收集关闭时，本贴图在「活跃贴图会话」里的稳定键（底图存 active-stickers/{key}.png）。</summary>
+    internal string? ActiveSessionKey { get; set; }
 
     /// <summary>创建方已把这张图录进历史时回填外键，贴图自身不再重复录入。</summary>
     public void SetHistoryId(string? id)
@@ -1773,6 +1783,10 @@ _sourcePixelHeight = _bitmap.Height;
 
         InitializeComponent();
 
+#if MACOS
+        ToolTip.SetTip(BtnStTtCopy, "复制选中文字 (⌘C)");
+#endif
+
         if (StickerContextMenu != null)
         {
             StickerContextMenu.Opening += (_, _) => UpdateContextMenuState();
@@ -1796,7 +1810,7 @@ _sourcePixelHeight = _bitmap.Height;
             StickerColorSwatch.Background = new Avalonia.Media.SolidColorBrush(color);
 
             StickerTextBlock.Text = ScreenCaptureTool.Services.ColorHelper.FormatColorInfo(color, format);
-            StickerTextBlock.FontFamily = new Avalonia.Media.FontFamily("Consolas");
+            StickerTextBlock.FontFamily = new Avalonia.Media.FontFamily(CodeFontFamilyName);
             // 底色走主题，前景按底色亮度取：浅色档仍是纯黑白底（与改动前逐像素一致），
             // 暗色档翻成白字深底，否则深底黑字读不出来。
             var colorCardBg = App.ResolveThemeColor("SctStickerBgColor") ?? Avalonia.Media.Colors.White;
@@ -1838,7 +1852,7 @@ _sourcePixelHeight = _bitmap.Height;
 
             // Set font family and context menu
             bool isCode = TextStickerRenderer.IsCodeOrFormatted(_textContent);
-            StickerTextBlock.FontFamily = new Avalonia.Media.FontFamily(isCode ? "Consolas" : "Microsoft YaHei UI");
+            StickerTextBlock.FontFamily = new Avalonia.Media.FontFamily(isCode ? CodeFontFamilyName : "Microsoft YaHei UI, PingFang SC");
             StickerTextBlock.ContextMenu = RootBorder.ContextMenu;
 
             // Tunneling handlers for text block pointer interactions removed
@@ -1911,7 +1925,7 @@ _sourcePixelHeight = _bitmap.Height;
         // 文本层按下的冒泡补做（截图侧同一相位，见 OnAnnotationTextPointerPressedBubble 注释）
         AddHandler(PointerPressedEvent, OnAnnotationTextPointerPressedBubble, RoutingStrategies.Bubble);
 
-        // 窗口句柄创建前 DesktopScaling 不可靠：调用方给了 preShowScaling 就用它（首帧几何直接正确，
+        // 窗口句柄创建前 MacAware.EffectiveScaling(this) 不可靠：调用方给了 preShowScaling 就用它（首帧几何直接正确，
         // Opened 里不再补一次 resize），两者都缺时才按 1.0 占位、等 Opened 精确还原。
         ApplyScale();
 
@@ -2165,7 +2179,7 @@ _sourcePixelHeight = _bitmap.Height;
     /// 设置贴图 Image 左上角在屏幕的目标位置（物理像素）。
     /// 调用方传入"希望图片出现在哪"，本方法自动把窗口左上角左移/上移阴影边距，
     /// 使 Image 精确落在目标位置（窗口本身比 Image 大一圈容纳阴影）。
-    /// 在 Opened 后调用最准确（此时 DesktopScaling 可靠）。
+    /// 在 Opened 后调用最准确（此时 MacAware.EffectiveScaling(this) 可靠）。
     /// </summary>
     public void SetStickerScreenPosition(Avalonia.PixelPoint imageTopLeft)
     {
@@ -2200,7 +2214,7 @@ _sourcePixelHeight = _bitmap.Height;
             _initialPosGuardSelfMove = true;
             try
             {
-                Position = target;
+                Position = MacAware.ToWindowPosition(target);
             }
             finally
             {
@@ -2668,9 +2682,9 @@ _sourcePixelHeight = _bitmap.Height;
         }
         else
         {
-            wl = Position.X; wt = Position.Y;
-            wr = Position.X + (int)(Width * s);
-            wb = Position.Y + (int)(Height * s);
+            wl = MacAware.ToPhysicalPosition(Position).X; wt = MacAware.ToPhysicalPosition(Position).Y;
+            wr = MacAware.ToPhysicalPosition(Position).X + (int)(Width * s);
+            wb = MacAware.ToPhysicalPosition(Position).Y + (int)(Height * s);
         }
         double cL = wl + mPx, cT = wt + mPx;
         double cR = wr - mPx, cB = wb - mPx;
@@ -2954,7 +2968,7 @@ _sourcePixelHeight = _bitmap.Height;
         _openedStickerOcrMode = stickerOcrMode;
         SetTextSelectable(stickerOcrMode == AppSettings.StickerOcrModeDirectSelect);
 
-        // 打开后窗口句柄已创建，DesktopScaling 可靠；按截图原始物理像素尺寸还原贴图，
+        // 打开后窗口句柄已创建，MacAware.EffectiveScaling(this) 可靠；按截图原始物理像素尺寸还原贴图，
         // 使其与屏幕上原截图区域完全重合（贴在原位置、保持同样大小）。
         if (!_initialSizeApplied)
         {
@@ -2965,8 +2979,8 @@ _sourcePixelHeight = _bitmap.Height;
             // 内容几何与阴影边距全算对，这里再跑一遍只是请求一次同值 resize 并重设 SizeToContent——
             // 这一来一回就是 issue #12 的"贴图冒出来又弹一下"。预置值缺失或与实测 DPI 不符
             // （窗口落到另一块缩放率不同的外接屏）时照旧补一次。
-            bool dpiPreSet = _preShowScaling > 0 && DesktopScaling > 0
-                && Math.Abs(DesktopScaling - _preShowScaling) <= 0.0001;
+            bool dpiPreSet = _preShowScaling > 0 && MacAware.EffectiveScaling(this) > 0
+                && Math.Abs(MacAware.EffectiveScaling(this) - _preShowScaling) <= 0.0001;
             if (!dpiPreSet || cappedScale != _scale)
             {
                 _scale = cappedScale;
@@ -2988,7 +3002,7 @@ _sourcePixelHeight = _bitmap.Height;
         }
         else
         {
-            intendedOrigin = Position;
+            intendedOrigin = MacAware.ToPhysicalPosition(Position);
         }
 
         _initialPosGuardSelfMove = true;
@@ -3039,7 +3053,7 @@ _sourcePixelHeight = _bitmap.Height;
 
         double openMs = System.Diagnostics.Stopwatch.GetElapsedTime(openT0).TotalMilliseconds;
         AppLogger.Info($"[贴图诊断] 开窗完成 kind={StickerKindTag} img={_sourcePixelWidth}x{_sourcePixelHeight} "
-            + $"dpi={DesktopScaling:F2} screens={Screens?.All?.Count ?? 0} open={openMs:F1}ms initPin={pinMs:F1}ms "
+            + $"dpi={MacAware.EffectiveScaling(this):F2} screens={Screens?.All?.Count ?? 0} open={openMs:F1}ms initPin={pinMs:F1}ms "
             + $"layered={PinLayeredActive}(unsupported={_pinUnsupported}) ocrMode={stickerOcrMode} "
             + $"cpu={Environment.ProcessorCount} ocrNow={PaddleOcrService.ActiveOcrSummary}");
 
@@ -3226,7 +3240,7 @@ _sourcePixelHeight = _bitmap.Height;
         UpdateHitRegion();
     }
 
-    /// <summary>当前 DPI 缩放的容错版本。<see cref="DesktopScaling"/> 在窗口句柄未创建时不可信
+    /// <summary>当前 DPI 缩放的容错版本。<see cref="MacAware.EffectiveScaling(this)"/> 在窗口句柄未创建时不可信
     /// （可能是 0，也可能是"当前那块屏"而不是贴图将要出现的那块屏），故 Show 之前一律用调用方
     /// 预置的 <see cref="_preShowScaling"/>，让首帧几何一次到位；Opened 之后照旧以框架值为准。</summary>
     private double SafeScaling
@@ -3234,11 +3248,11 @@ _sourcePixelHeight = _bitmap.Height;
         get
         {
             if (!_handleReady && _preShowScaling > 0) return _preShowScaling;
-            return DesktopScaling > 0 ? DesktopScaling : 1.0;
+            return MacAware.EffectiveScaling(this) > 0 ? MacAware.EffectiveScaling(this) : 1.0;
         }
     }
 
-    /// <summary>窗口句柄是否已创建（<c>Opened</c> 之后为 true）——即 <see cref="DesktopScaling"/> 是否开始可信。</summary>
+    /// <summary>窗口句柄是否已创建（<c>Opened</c> 之后为 true）——即 <see cref="MacAware.EffectiveScaling(this)"/> 是否开始可信。</summary>
     private bool _handleReady;
 
     /// <summary>RootGrid 的外边距（各方向像素），为阴影预留渲染空间。</summary>
@@ -3780,13 +3794,13 @@ _sourcePixelHeight = _bitmap.Height;
                 // Sync properties to Avalonia immediately
                 Width = clientW + ShadowMargin * 2;
                 Height = clientH + ShadowMargin * 2;
-                Position = new PixelPoint(xPx, yPx);
+                Position = MacAware.ToWindowPosition(xPx, yPx);
             }
             else
             {
                 Width = clientW + ShadowMargin * 2;
                 Height = clientH + ShadowMargin * 2;
-                Position = new PixelPoint(xPx, yPx);
+                Position = MacAware.ToWindowPosition(xPx, yPx);
             }
         }
         finally
@@ -3826,7 +3840,7 @@ _sourcePixelHeight = _bitmap.Height;
                 Width = clientW + ShadowMargin * 2;
                 Height = clientH + ShadowMargin * 2;
             }
-            if (xPx != origin.X || yPx != origin.Y) Position = new PixelPoint(xPx, yPx);
+            if (xPx != origin.X || yPx != origin.Y) Position = MacAware.ToWindowPosition(xPx, yPx);
         }
         finally
         {
@@ -3894,7 +3908,7 @@ _sourcePixelHeight = _bitmap.Height;
 
         // 缩略图模式下优先处理角部拖拽（调整取景框尺寸，按住 Ctrl 时豁免以允许拖出贴图文件）
         if (_isThumbnailMode && !_thumbApplyPending && !_isLocked &&
-            !e.KeyModifiers.HasFlag(Avalonia.Input.KeyModifiers.Control) &&
+            !MacAware.IsPrimaryModifier(e.KeyModifiers) &&
             e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
         {
             var corner = GetThumbCornerAt(e.GetPosition(this));
@@ -3969,7 +3983,7 @@ _sourcePixelHeight = _bitmap.Height;
             }
             var winPos = e.GetPosition(this);
             bool textToolCurrent = _activeAnnotationKey == "text";
-            bool ctrlHeld = e.KeyModifiers.HasFlag(Avalonia.Input.KeyModifiers.Control);
+            bool ctrlHeld = MacAware.IsPrimaryModifier(e.KeyModifiers);
             // ★ 相位修正：本窗口的按下走 Tunnel，会抢在文本层自己的旋转柄 / 删除柄 / TextBox 之前跑完，
             // 手柄点下去会变成"拖动文字"。截图侧的文本按下是在<b>冒泡</b>里做的（且 if (e.Handled) return），
             // 故手柄天然先吃掉那一下。这里凡"文本工具已激活且按下落在某个文本层内"一律不接管、也不置
@@ -4094,7 +4108,7 @@ _sourcePixelHeight = _bitmap.Height;
         RootBorder.ContextMenu?.Close();
 
         // Ctrl+左键：拖拽导出贴图为临时图片文件（必须在边缘拉伸、Alt 选词、OCR 取词与普通拖动前拦截）
-        if (e.KeyModifiers.HasFlag(Avalonia.Input.KeyModifiers.Control))
+        if (MacAware.IsPrimaryModifier(e.KeyModifiers))
         {
             EndStickerDrag("切换文件拖放");
             StickerFocusManager.SetFocus(this);
@@ -4218,11 +4232,11 @@ _sourcePixelHeight = _bitmap.Height;
                         // 对齐图片贴图持久模式：点击空白清除选区（含复制快照）
                         ClearTextStickerSelection();
                         _isDragging = true;
-                        _dragStartWindowPosition = Position;
+                        _dragStartWindowPosition = MacAware.ToPhysicalPosition(Position);
                         _lastAppliedDragPos = _dragStartWindowPosition;
                         var dragPt = e.GetPosition(this);
-                        double s = DesktopScaling;
-                        _dragStartScreenPoint = new PixelPoint((int)Math.Round(dragPt.X * s + Position.X), (int)Math.Round(dragPt.Y * s + Position.Y));
+                        double s = MacAware.EffectiveScaling(this);
+                        _dragStartScreenPoint = new PixelPoint((int)Math.Round(dragPt.X * s + MacAware.ToPhysicalPosition(Position).X), (int)Math.Round(dragPt.Y * s + MacAware.ToPhysicalPosition(Position).Y));
                         BeginDragSemantics(_dragStartScreenPoint);
                         CaptureStickerDrag(e.Pointer);
                     }
@@ -4277,7 +4291,7 @@ _sourcePixelHeight = _bitmap.Height;
             // Click: set focus and start drag
             StickerFocusManager.SetFocus(this);
             e.Handled = true;
-            _dragStartWindowPosition = Position;
+            _dragStartWindowPosition = MacAware.ToPhysicalPosition(Position);
             if (ScreenCaptureTool.Platform.NativeMethods.GetCursorPos(out var pt))
             {
                 _dragStartScreenPoint = new PixelPoint(pt.X, pt.Y);
@@ -4287,8 +4301,8 @@ _sourcePixelHeight = _bitmap.Height;
                 var startPos = e.GetPosition(this);
                 double s = SafeScaling;
                 _dragStartScreenPoint = new PixelPoint(
-                    (int)Math.Round(startPos.X * s + Position.X),
-                    (int)Math.Round(startPos.Y * s + Position.Y)
+                    (int)Math.Round(startPos.X * s + MacAware.ToPhysicalPosition(Position).X),
+                    (int)Math.Round(startPos.Y * s + MacAware.ToPhysicalPosition(Position).Y)
                 );
             }
 
@@ -4315,7 +4329,7 @@ _sourcePixelHeight = _bitmap.Height;
         var winPos = e.GetPosition(this);
         // 截图同一优先级：文本工具下按了 Ctrl，走同一条 z 序派发链（矢量本体 / 手柄 / 文本层顺次问一遍，
         // 文本层就是链上"序号之后、箭头之前"那一环）；两者都没命中也绝不借这次 Ctrl 新建文本。
-        if (e.KeyModifiers.HasFlag(Avalonia.Input.KeyModifiers.Control))
+        if (MacAware.IsPrimaryModifier(e.KeyModifiers))
         {
             if (TryBeginAnnotationShapeEdit(winPos, e, editExisting: true)) e.Handled = true;
             return;
@@ -4504,7 +4518,7 @@ _sourcePixelHeight = _bitmap.Height;
         // 拖动窗口位置，若此处提前 return 会把移动分支挡死（缩略图无法拖动）。
         if (_isThumbnailMode && !_thumbApplyPending && !_isDragging)
         {
-            if (e.KeyModifiers.HasFlag(Avalonia.Input.KeyModifiers.Control))
+            if (MacAware.IsPrimaryModifier(e.KeyModifiers))
             {
                 Cursor = new Cursor(StandardCursorType.Hand);
                 e.Handled = true;
@@ -4597,7 +4611,7 @@ _sourcePixelHeight = _bitmap.Height;
             return;
         }
         StandardCursorType cursorType = StandardCursorType.Arrow;
-        var edge = e.KeyModifiers.HasFlag(Avalonia.Input.KeyModifiers.Control)
+        var edge = MacAware.IsPrimaryModifier(e.KeyModifiers)
             ? null
             : GetWindowEdgeAt(pos, out cursorType);
 
@@ -4612,7 +4626,7 @@ _sourcePixelHeight = _bitmap.Height;
             var summon = StickerGestureModifier("sticker.pickhold", KeyModifiers.Shift);
             if (e.KeyModifiers.HasFlag(summon) || ColorPickerVisible) RefreshColorPicker();
             // 按住 Ctrl：光标切换为 Hand，提示可直接拖拽导出贴图文件
-            if (e.KeyModifiers.HasFlag(Avalonia.Input.KeyModifiers.Control) && !_isAnnotating)
+            if (MacAware.IsPrimaryModifier(e.KeyModifiers) && !_isAnnotating)
             {
                 Cursor = new Cursor(StandardCursorType.Hand);
                 return;
@@ -4742,7 +4756,7 @@ _sourcePixelHeight = _bitmap.Height;
             // 与物理尺寸逐像素一致的托管值：HandleResized 写回相同值，布局 Resize 为空操作
             Width = qW;
             Height = qH;
-            Position = new PixelPoint(xPx, yPx);
+            Position = MacAware.ToWindowPosition(xPx, yPx);
 
             // 诊断：目标 vs 实测 + 图片内容冻结偏差（应≈0；直接量化"进入位置偏移"）
             if (hwnd != IntPtr.Zero && ScreenCaptureTool.Platform.NativeMethods.GetWindowRect(hwnd, out var rcEnd))
@@ -5129,7 +5143,7 @@ _sourcePixelHeight = _bitmap.Height;
         else
         {
             _initialPosGuardSelfMove = true;
-            try { Position = new PixelPoint(dxPx, dyPx); }
+            try { Position = MacAware.ToWindowPosition(dxPx, dyPx); }
             finally { _initialPosGuardSelfMove = false; }
         }
 
@@ -5181,7 +5195,7 @@ _sourcePixelHeight = _bitmap.Height;
         {
             if (IsCanvasTextInteraction(e.Source)) return;
             FinishCanvasResize(e);
-            UpdateCanvasResizeHints(e.KeyModifiers.HasFlag(KeyModifiers.Control), e.GetPosition(this));
+            UpdateCanvasResizeHints(MacAware.IsPrimaryModifier(e.KeyModifiers), e.GetPosition(this));
             _isWordSelecting = false;
             _blankAnchorPending = false;
             ScheduleSelectionToolbarUpdate();
@@ -5640,7 +5654,7 @@ _sourcePixelHeight = _bitmap.Height;
     {
         var fineModifier = StickerGestureModifier("sticker.finezoom", KeyModifiers.Alt);
         bool fine = modifiers.HasFlag(fineModifier)
-            && (modifiers & ~(fineModifier | KeyModifiers.Control)) == 0;
+            && (modifiers & ~(fineModifier | KeyModifiers.Control | KeyModifiers.Meta)) == 0;
         return Math.Pow(fine ? 1.01 : 1.1, fine || continuous ? delta : Math.Sign(delta));
     }
 
@@ -5853,13 +5867,13 @@ _sourcePixelHeight = _bitmap.Height;
             // 尺寸吸附"往返稳定"物理像素（与 ResizeWindowTopLeft 同机制，杜绝布局回打）
             int cxPx = SnapStablePx(width + ShadowMargin * 2, s);
             int cyPx = SnapStablePx(height + ShadowMargin * 2, s);
-            int xPx = Position.X + (int)Math.Round(dx * s);
-            int yPx = Position.Y + (int)Math.Round(dy * s);
+            int xPx = MacAware.ToPhysicalPosition(Position).X + (int)Math.Round(dx * s);
+            int yPx = MacAware.ToPhysicalPosition(Position).Y + (int)Math.Round(dy * s);
             ClampVisibleContentPosition(ref xPx, ref yPx,
                 GetVisibleContentInWindow(cxPx, cyPx, s), s, GetStickerDisplayRects());
 
             IntPtr hwnd = TryGetPlatformHandle()?.Handle ?? IntPtr.Zero;
-            WheelDiag("文本resize(fallback): 窗口→" + cxPx + "x" + cyPx + " 位移(" + (xPx - Position.X) + "," + (yPx - Position.Y) + ")");
+            WheelDiag("文本resize(fallback): 窗口→" + cxPx + "x" + cyPx + " 位移(" + (xPx - MacAware.ToPhysicalPosition(Position).X) + "," + (yPx - MacAware.ToPhysicalPosition(Position).Y) + ")");
             if (hwnd != IntPtr.Zero)
             {
                 // cloak：resize 瞬间 DWM 不把旧帧拉伸贴合新窗口尺寸（经典连续 resize 伪影）
@@ -5870,7 +5884,7 @@ _sourcePixelHeight = _bitmap.Height;
                 ScreenCaptureTool.Platform.NativeMethods.SetWindowPos(hwnd, IntPtr.Zero, xPx, yPx, cxPx, cyPx, StickerStyling.ResizeSwpFlags);
                 // 落地校验（2026-09-16，与 ApplyFittedWindowRect/ApplyCommitRect 同一口径）：
                 // 被静默忽略时按真实矩形回写托管几何——否则 Width/Height/Position 记的是请求值，
-                // 与真实窗口分叉，下一格的位移基准（Position.X/Y）就叠在错误起点上继续放大。
+                // 与真实窗口分叉，下一格的位移基准（MacAware.ToPhysicalPosition(Position).X/Y）就叠在错误起点上继续放大。
                 if (ScreenCaptureTool.Platform.NativeMethods.GetWindowRect(hwnd, out var rcSet))
                 {
                     xPx = rcSet.Left; yPx = rcSet.Top; cxPx = rcSet.Width; cyPx = rcSet.Height;
@@ -5879,7 +5893,7 @@ _sourcePixelHeight = _bitmap.Height;
                 // 与物理尺寸逐像素一致的托管值：HandleResized 写回相同值，布局 Resize 为空操作
                 Width = cxPx / s;
                 Height = cyPx / s;
-                Position = new Avalonia.PixelPoint(xPx, yPx);
+                Position = MacAware.ToWindowPosition(xPx, yPx);
             }
             else
             {
@@ -6312,7 +6326,7 @@ _sourcePixelHeight = _bitmap.Height;
         }
         else
         {
-            wl = Position.X; wt = Position.Y;
+            wl = MacAware.ToPhysicalPosition(Position).X; wt = MacAware.ToPhysicalPosition(Position).Y;
             contW = Width * s - mPx * 2;
             contH = Height * s - mPx * 2;
         }
@@ -6988,7 +7002,7 @@ _sourcePixelHeight = _bitmap.Height;
         // 使用框架维护的屏幕读数，不在鼠标合帧中增加 Win32 屏幕枚举。
         foreach (var screen in Screens.All)
         {
-            var work = screen.WorkingArea;
+            var work = MacAware.WorkingAreaPx(screen);
             var part = viewport.Intersect(new Avalonia.Rect(work.X, work.Y, work.Width, work.Height));
             if (part.Width <= 0 || part.Height <= 0) continue;
             visible = found ? visible.Union(part) : part;
@@ -7337,7 +7351,7 @@ _sourcePixelHeight = _bitmap.Height;
     /// 状态对齐到同一真值（逐像素一致 ⇒ 布局 Resize 为空操作）。</summary>
     private void ApplyWindowRectManaged(int xPx, int yPx, int wPx, int hPx, double s)
     {
-        Position = new PixelPoint(xPx, yPx);
+        Position = MacAware.ToWindowPosition(xPx, yPx);
         Width = wPx / s;
         Height = hPx / s;
     }
@@ -7886,7 +7900,7 @@ _sourcePixelHeight = _bitmap.Height;
         }
         else
         {
-            wl = Position.X; wt = Position.Y;
+            wl = MacAware.ToPhysicalPosition(Position).X; wt = MacAware.ToPhysicalPosition(Position).Y;
             contW = Width * s - mPx * 2;
             contH = Height * s - mPx * 2;
         }
@@ -8084,7 +8098,7 @@ _sourcePixelHeight = _bitmap.Height;
         }
         else
         {
-            eL = Position.X + mPx; eT = Position.Y + mPx;
+            eL = MacAware.ToPhysicalPosition(Position).X + mPx; eT = MacAware.ToPhysicalPosition(Position).Y + mPx;
             eW = Bounds.Width * s - mPx * 2; eH = Bounds.Height * s - mPx * 2;
         }
         // 内容实际矩形：静止贴合态与窗口内容区重合；
@@ -8851,7 +8865,7 @@ _sourcePixelHeight = _bitmap.Height;
         if (e.Key is Key.LeftShift or Key.RightShift && _isAnnotating && _annotationController?.IsDrawing == true)
             _annotationController.SetShiftLock(false);
         if (IsColorPickerSummonKey(e.Key)) RefreshColorPicker();
-        if (e.Key == Key.LeftCtrl || e.Key == Key.RightCtrl)
+        if (MacAware.IsPrimaryModifierKey(e.Key))
         {
             if (_isCanvasMode) { EndCanvasPan(); UpdateCanvasResizeHints(false); }
             _isCtrlDragPending = false;
@@ -9157,7 +9171,7 @@ private void OnTranslateClick(object? sender, RoutedEventArgs e)
     /// </summary>
     private PixelRect GetScreenRect()
     {
-        double scale = DesktopScaling > 0 ? DesktopScaling : 1.0;
+        double scale = MacAware.EffectiveScaling(this) > 0 ? MacAware.EffectiveScaling(this) : 1.0;
         // 覆写态：窗口可能比内容大一圈，故取等效贴合矩形（内容+阴影），否则翻译锚点/浮窗定位会偏。
         if (_wheelVisualOverride)
         {
@@ -9171,7 +9185,7 @@ private void OnTranslateClick(object? sender, RoutedEventArgs e)
         }
         int w = (int)Math.Round(Bounds.Width * scale);
         int h = (int)Math.Round(Bounds.Height * scale);
-        return new PixelRect(Position.X, Position.Y, Math.Max(1, w), Math.Max(1, h));
+        return new PixelRect(MacAware.ToPhysicalPosition(Position).X, MacAware.ToPhysicalPosition(Position).Y, Math.Max(1, w), Math.Max(1, h));
     }
 
     // ── 翻译流水线闸门 ────────────────────────────────────────
@@ -10130,7 +10144,7 @@ private void OnTranslateClick(object? sender, RoutedEventArgs e)
                 else
                 {
                     // 已松开（Alt+单击）：保留缓存，收尾等待下次 Alt 拖选
-                    StickerToastWindow.ShowAtTop("已识别文本，按住 Alt 拖选");
+                    StickerToastWindow.ShowAtTop("已识别文本，按住 " + MacAware.AltKeyLabel + " 拖选");
                     EndAltQuickSelect();
                 }
             }
@@ -11121,7 +11135,12 @@ private void OnTranslateClick(object? sender, RoutedEventArgs e)
         if (_isClosed) return;
         long archT0 = System.Diagnostics.Stopwatch.GetTimestamp();
         if (HistoryId == null) EnsureHistoryRecorded();
-        if (string.IsNullOrEmpty(HistoryId)) return;
+        if (string.IsNullOrEmpty(HistoryId))
+        {
+            // 历史收集关闭：单张历史存档不写，但活跃会话仍要防抖落盘，供退出/重启自动恢复。
+            StickerArchiveStore.RequestSessionSync();
+            return;
+        }
         try
         {
             FlushAnnotationImagesToHistory();
@@ -11145,13 +11164,59 @@ private void OnTranslateClick(object? sender, RoutedEventArgs e)
     }
 
     /// <summary>汇总关窗现场。拿不到历史外键（贴图档位关着）就不产存档 —— 恢复的底图就是历史里那张 PNG。</summary>
-    public StickerArchive? BuildArchiveSnapshot()
+    public StickerArchive? BuildArchiveSnapshot() => BuildArchiveSnapshotCore(HistoryId, sessionOnly: false);
+
+    /// <summary>
+    /// 历史收集关闭时，为「活跃贴图会话」生成存档：底图另存到 ActiveSessionImageDirectory，
+    /// 不进历史索引；其余状态/标注与普通存档完全同构，退出后由 StickerRestoreService 自动恢复。
+    /// </summary>
+    internal StickerArchive? BuildSessionArchiveSnapshot(string sessionKey)
     {
-        if (string.IsNullOrEmpty(HistoryId)) return null;
+        if (_isClosed || string.IsNullOrEmpty(sessionKey)) return null;
+        if (!SaveActiveSessionBaseImage(sessionKey)) return null;
+        var a = BuildArchiveSnapshotCore(sessionKey, sessionOnly: true);
+        if (a != null) a.SessionOnly = true;
+        return a;
+    }
+
+    private bool SaveActiveSessionBaseImage(string sessionKey)
+    {
+        try
+        {
+            string path = StickerArchiveStore.ActiveSessionImagePath(sessionKey);
+            string? dir = System.IO.Path.GetDirectoryName(path);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            string tmp = path + ".tmp";
+            if (_isCanvasMode)
+            {
+                using var canvas = SnapshotCanvas();
+                if (canvas == null) return false;
+                canvas.Save(tmp, ImageFormat.Png);
+            }
+            else
+            {
+                using var bmp = CaptureCleanSourceBitmap();
+                bmp.Save(tmp, ImageFormat.Png);
+            }
+            File.Move(tmp, path, overwrite: true);
+            try { CaptureHistoryStore.TrySetHidden(StickerArchiveStore.ActiveSessionImageDirectory); } catch { }
+            return true;
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("StickerWindow: 保存活跃会话底图失败 " + ex.Message);
+            return false;
+        }
+    }
+
+    private StickerArchive? BuildArchiveSnapshotCore(string? id, bool sessionOnly)
+    {
+        if (string.IsNullOrEmpty(id)) return null;
 
         var a = new StickerArchive
         {
-            HistoryId = HistoryId!,
+            HistoryId = id!,
+            SessionOnly = sessionOnly,
             Kind = StickerKindTag,
             Text = _textContent,
             ClosedAt = DateTime.Now,
@@ -11241,8 +11306,8 @@ private void OnTranslateClick(object? sender, RoutedEventArgs e)
             {
                 // ⚠ Bounds 是 DIP，而 State.Width/Height 的口径是物理像素（主路径取 GetWindowRect）。
                 //    漏乘 DPI 会让恢复侧再除一次，贴图按 1/DPI 缩小一档。
-                a.State.X = Position.X + insetX;
-                a.State.Y = Position.Y + insetY;
+                a.State.X = MacAware.ToPhysicalPosition(Position).X + insetX;
+                a.State.Y = MacAware.ToPhysicalPosition(Position).Y + insetY;
                 a.State.Width = Math.Max(1, (int)Math.Round(Bounds.Width * fs) - insetX * 2);
                 a.State.Height = Math.Max(1, (int)Math.Round(Bounds.Height * fs) - insetY * 2);
             }
@@ -11265,11 +11330,14 @@ private void OnTranslateClick(object? sender, RoutedEventArgs e)
         {
             // 存档仍沿用单图格式：保存当前视口合成图，恢复得到普通贴图。
             // 活窗口的独立图层保留在画布中，不把旧原图／旧标注写成恢复基线。
-            using var canvas = SnapshotCanvas();
-            if (canvas != null)
+            if (!sessionOnly)
             {
-                CaptureHistoryStore.SaveCleanImage(HistoryId!, canvas);
-                CaptureHistoryStore.TryUpdateImage(HistoryId!, canvas, AppSettings.Current);
+                using var canvas = SnapshotCanvas();
+                if (canvas != null)
+                {
+                    CaptureHistoryStore.SaveCleanImage(id!, canvas);
+                    CaptureHistoryStore.TryUpdateImage(id!, canvas, AppSettings.Current);
+                }
             }
             a.State.Scale = 1;
             a.Text = null;
@@ -11546,6 +11614,20 @@ private void OnTranslateClick(object? sender, RoutedEventArgs e)
     {
         if (_mouseHook != IntPtr.Zero) return;
 
+#if MACOS
+        // Windows uses WH_MOUSE_LL to catch right-clicks on click-through stickers. macOS uses
+        // an active CGEventTap for the same purpose so a penetrated sticker can still be
+        // right-clicked to reopen its menu and turn penetration off.
+        if (ScreenCaptureTool.Platform.MacNative.StartRightClickMonitor(OnMacPenetrationRightClick) != 0)
+        {
+            _mouseHook = new IntPtr(1);
+            AppLogger.Info("StickerWindow: 全局右键监视已启动（macOS CGEventTap，仅穿透态贴图需要，穿透态数=" + _penetrationHwnds.Length + "）");
+        }
+        else
+        {
+            AppLogger.Error("StickerWindow: 无法启动 macOS 全局右键监视（需要辅助功能权限，穿透态贴图暂时无法用右键呼出菜单）");
+        }
+#else
         _mouseProc = MouseHookCallback;
         IntPtr hMod = ScreenCaptureTool.Platform.NativeMethods.GetModuleHandle(null);
         _mouseHook = ScreenCaptureTool.Platform.NativeMethods.SetWindowsHookEx(
@@ -11563,17 +11645,46 @@ private void OnTranslateClick(object? sender, RoutedEventArgs e)
         {
             AppLogger.Error("StickerWindow: Failed to install global mouse hook. Error code: " + Marshal.GetLastWin32Error());
         }
+#endif
     }
 
     /// <summary>登记簿已空即摘钩（幂等）。</summary>
     private static void UninstallMouseHookIfUnused()
     {
         if (_mouseHook == IntPtr.Zero) return;
+#if MACOS
+        ScreenCaptureTool.Platform.MacNative.StopRightClickMonitor();
+        _mouseHook = IntPtr.Zero;
+        _mouseProc = null;
+        AppLogger.Info("StickerWindow: 全局右键监视已停止（已无穿透态贴图）");
+#else
         ScreenCaptureTool.Platform.NativeMethods.UnhookWindowsHookEx(_mouseHook);
         _mouseHook = IntPtr.Zero;
         _mouseProc = null;
         AppLogger.Info("StickerWindow: 全局鼠标钩子已卸（已无穿透态贴图，本软件不再占用系统输入链）");
+#endif
     }
+
+#if MACOS
+    private static bool OnMacPenetrationRightClick(double logicalX, double logicalY)
+    {
+        IntPtr[] hwnds = _penetrationHwnds;
+        if (hwnds.Length == 0) return false;
+        var (px, py) = ScreenCaptureTool.Platform.MacNative.PointsToPixels(logicalX, logicalY);
+        int sx = (int)Math.Round(px);
+        int sy = (int)Math.Round(py);
+        for (int i = 0; i < hwnds.Length; i++)
+        {
+            IntPtr h = hwnds[i];
+            if (h == IntPtr.Zero) continue;
+            if (!ScreenCaptureTool.Platform.NativeMethods.GetWindowRect(h, out var r)) continue;
+            if (sx < r.Left || sx >= r.Right || sy < r.Top || sy >= r.Bottom) continue;
+            PostPenetrationContextMenu(h, sx, sy);
+            return true;
+        }
+        return false;
+    }
+#endif
 
     /// <summary>
     /// 全局低级鼠标钩子回调：只处理穿透态贴图上的右键（穿透窗自己收不到鼠标消息，只能在这里拦）。
@@ -11638,7 +11749,7 @@ private void OnTranslateClick(object? sender, RoutedEventArgs e)
                 var contextMenu = window.RootBorder.ContextMenu;
                 if (contextMenu == null) return;
 
-                var localPt = window.PointToClient(new Avalonia.PixelPoint(screenX, screenY));
+                var localPt = MacAware.PointToClientPx(window, new Avalonia.PixelPoint(screenX, screenY));
                 contextMenu.PlacementRect = new Avalonia.Rect(localPt, new Avalonia.Size(1, 1));
                 contextMenu.Placement = Avalonia.Controls.PlacementMode.Bottom;
                 contextMenu.Open(window.RootBorder);
@@ -11841,9 +11952,9 @@ private void OnTranslateClick(object? sender, RoutedEventArgs e)
                 double endW = width + ShadowMargin * 2;
                 double endH = height + ShadowMargin * 2;
                 var endPos = new PixelPoint(
-                    (int)Math.Round(Position.X + _viewportX * s),
-                    (int)Math.Round(Position.Y + _viewportY * s));
-                ThumbDiag($"退出请求：DPI={s} 窗口Pos=({Position.X},{Position.Y}) 视口=({_viewportX:F2},{_viewportY:F2}) " +
+                    (int)Math.Round(MacAware.ToPhysicalPosition(Position).X + _viewportX * s),
+                    (int)Math.Round(MacAware.ToPhysicalPosition(Position).Y + _viewportY * s));
+                ThumbDiag($"退出请求：DPI={s} 窗口Pos=({MacAware.ToPhysicalPosition(Position).X},{MacAware.ToPhysicalPosition(Position).Y}) 视口=({_viewportX:F2},{_viewportY:F2}) " +
                           $"endPos=({endPos.X},{endPos.Y}) 终态DIP={endW:F2}x{endH:F2}");
                 ApplyThumbnailStateImmediate(endPos, endW, endH, 0, 0);
 
@@ -11875,8 +11986,8 @@ private void OnTranslateClick(object? sender, RoutedEventArgs e)
                 if (ScreenCaptureTool.Platform.NativeMethods.GetCursorPos(out var cursorPt))
                 {
                     // 鼠标相对于当前（缩小前）窗口的本地坐标
-                    double localX = (cursorPt.X - Position.X) / s;
-                    double localY = (cursorPt.Y - Position.Y) / s;
+                    double localX = (cursorPt.X - MacAware.ToPhysicalPosition(Position).X) / s;
+                    double localY = (cursorPt.Y - MacAware.ToPhysicalPosition(Position).Y) / s;
                     mouseInside = localX >= 0 && localY >= 0 &&
                                   localX <= Bounds.Width && localY <= Bounds.Height;
 
@@ -11911,13 +12022,13 @@ private void OnTranslateClick(object? sender, RoutedEventArgs e)
                 double endH = clientH + ShadowMargin * 2;
                 // 位置取整到物理像素后，把取整误差折算进视口（亚像素变换），
                 // 保证图片内容逐像素精确冻结，不因取整产生可见偏移
-                double idealX = Position.X - endVpX * s;
-                double idealY = Position.Y - endVpY * s;
+                double idealX = MacAware.ToPhysicalPosition(Position).X - endVpX * s;
+                double idealY = MacAware.ToPhysicalPosition(Position).Y - endVpY * s;
                 var endPos = new PixelPoint((int)Math.Round(idealX), (int)Math.Round(idealY));
                 endVpX += (idealX - endPos.X) / s;
                 endVpY += (idealY - endPos.Y) / s;
 
-                ThumbDiag($"进入请求：DPI={s} 鼠标=({cursorPt.X},{cursorPt.Y}) 窗口Pos=({Position.X},{Position.Y}) " +
+                ThumbDiag($"进入请求：DPI={s} 鼠标=({cursorPt.X},{cursorPt.Y}) 窗口Pos=({MacAware.ToPhysicalPosition(Position).X},{MacAware.ToPhysicalPosition(Position).Y}) " +
                           $"Bounds={Bounds.Width:F2}x{Bounds.Height:F2} 图片DIP={width:F2}x{height:F2} mouseInside={mouseInside} " +
                           $"ratio=({ratioX:F3},{ratioY:F3}) client={clientW:F2}x{clientH:F2} endVp=({endVpX:F2},{endVpY:F2}) " +
                           $"ideal=({idealX:F2},{idealY:F2}) endPos=({endPos.X},{endPos.Y})");

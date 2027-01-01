@@ -13,7 +13,7 @@
         SystemDecorations="None"
         TransparencyLevelHint="Transparent"
         Background="Transparent"
-        FontFamily="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Microsoft YaHei UI', Roboto, sans-serif"
+        FontFamily="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Microsoft YaHei UI, PingFang SC', Roboto, sans-serif"
         FontSize="14">
 
 
@@ -24,7 +24,7 @@
         <StyleInclude Source="/Themes/WorkspaceToolTips.axaml" />
         <!-- 极简无框多行输入框 -->
         <Style Selector="TextBox.flatPromptInput">
-            <Setter Property="FontFamily" Value="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Microsoft YaHei UI', Roboto, sans-serif" />
+            <Setter Property="FontFamily" Value="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Microsoft YaHei UI, PingFang SC', Roboto, sans-serif" />
             <Setter Property="FontSize" Value="13.5" />
             <Setter Property="LineHeight" Value="20" />
             <Setter Property="Background" Value="Transparent" />

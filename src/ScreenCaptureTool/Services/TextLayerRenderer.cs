@@ -206,7 +206,11 @@ public static class TextLayerRenderer
 
                 var fontStyle = info.IsItalic ? System.Drawing.FontStyle.Italic : System.Drawing.FontStyle.Regular;
                 if (info.IsBold) fontStyle |= System.Drawing.FontStyle.Bold;
-                using var font = new Font(info.FontFamily ?? "Microsoft YaHei UI", (float)(info.FontSize * context.DipToBmpMin), fontStyle, GraphicsUnit.Pixel);
+                string gdiFontFamily = info.FontFamily ?? "Microsoft YaHei UI";
+#if MACOS
+                if (gdiFontFamily.StartsWith("Microsoft YaHei UI", StringComparison.OrdinalIgnoreCase)) gdiFontFamily = "PingFang SC";
+#endif
+                using var font = new Font(gdiFontFamily, (float)(info.FontSize * context.DipToBmpMin), fontStyle, GraphicsUnit.Pixel);
                 using var format = new StringFormat(StringFormat.GenericTypographic)
                 {
                     Alignment = StringAlignment.Near,

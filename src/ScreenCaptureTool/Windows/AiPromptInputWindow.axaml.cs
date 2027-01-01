@@ -238,17 +238,17 @@ namespace ScreenCaptureTool.Windows
                     cursorPt = new PixelPoint(pt.X, pt.Y);
                 }
 
-                var screen = (hasCursor ? Screens.ScreenFromPoint(cursorPt) : null)
+                var screen = (hasCursor ? MacAware.ScreenFromPhysicalPoint(this, cursorPt) : null)
                              ?? Screens.Primary
                              ?? Screens.All.FirstOrDefault();
 
                 PixelRect area;
                 if (screen != null)
                 {
-                    area = screen.WorkingArea;
+                    area = MacAware.WorkingAreaPx(screen);
                     if (area.Width <= 0 || area.Height <= 0)
                     {
-                        area = screen.Bounds;
+                        area = MacAware.ScreenBoundsPx(screen);
                     }
                 }
                 else
@@ -256,9 +256,8 @@ namespace ScreenCaptureTool.Windows
                     area = new PixelRect(0, 0, 1920, 1080);
                 }
 
-                double scale = (screen != null && screen.Scaling > 0)
-                    ? screen.Scaling
-                    : (DesktopScaling > 0 ? DesktopScaling : 1.0);
+                double scale = MacAware.ScreenScaling(screen,
+                    MacAware.EffectiveScaling(this) > 0 ? MacAware.EffectiveScaling(this) : 1.0);
 
                 int pixelWidth = (int)Math.Round((Bounds.Width > 0 ? Bounds.Width : Width) * scale);
                 int pixelHeight = (int)Math.Round((Bounds.Height > 0 ? Bounds.Height : 160) * scale);
@@ -302,7 +301,7 @@ namespace ScreenCaptureTool.Windows
                 x = Math.Clamp(x, minX, maxX);
                 y = Math.Clamp(y, minY, maxY);
 
-                Position = new PixelPoint(x, y);
+                Position = MacAware.ToWindowPosition(x, y);
             }
             catch (Exception ex)
             {

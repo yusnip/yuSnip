@@ -43,6 +43,12 @@ public partial class HistoryImageViewerWindow : Window
     public HistoryImageViewerWindow()
     {
         InitializeComponent();
+#if MACOS
+        ToolTip.SetTip(BtnCopyImage, "复制图片到剪贴板 (⌘C)");
+        ToolTip.SetTip(BtnSaveAs, "另存为… (⌘S)");
+        CtxCopyItem.InputGesture = new KeyGesture(Key.C, KeyModifiers.Meta);
+        CtxSaveAsItem.InputGesture = new KeyGesture(Key.S, KeyModifiers.Meta);
+#endif
         SetupInteractions();
     }
 
@@ -494,7 +500,7 @@ public partial class HistoryImageViewerWindow : Window
                 && archive.State.X + archive.State.Width > wa.Left
                 && archive.State.Y + archive.State.Height > wa.Top)
             {
-                sticker.Position = new Avalonia.PixelPoint(archive.State.X, archive.State.Y);
+                sticker.Position = MacAware.ToWindowPosition(archive.State.X, archive.State.Y);
                 positioned = true;
             }
 
@@ -634,13 +640,13 @@ public partial class HistoryImageViewerWindow : Window
             e.Handled = true;
             return;
         }
-        if (e.Key == Key.C && (e.KeyModifiers & KeyModifiers.Control) != 0)
+        if (e.Key == Key.C && MacAware.IsPrimaryModifier(e.KeyModifiers))
         {
             CopyCurrentImage();
             e.Handled = true;
             return;
         }
-        if (e.Key == Key.S && (e.KeyModifiers & KeyModifiers.Control) != 0)
+        if (e.Key == Key.S && MacAware.IsPrimaryModifier(e.KeyModifiers))
         {
             SaveCurrentImageAs();
             e.Handled = true;

@@ -46,11 +46,13 @@ public partial class CloudVersionsWindow : Window
         {
             // Opened 当帧的 SizeToContent 高度仍可能未收敛，中心取稳定的所属窗口／工作区。
             if (Owner is Window owner)
-                _placementCenterPx = new Point(owner.Position.X + owner.Bounds.Width * owner.RenderScaling / 2,
-                    owner.Position.Y + owner.Bounds.Height * owner.RenderScaling / 2);
+                _placementCenterPx = new Point(MacAware.ToPhysicalPosition(owner.Position).X + owner.Bounds.Width * owner.RenderScaling / 2,
+                    MacAware.ToPhysicalPosition(owner.Position).Y + owner.Bounds.Height * owner.RenderScaling / 2);
             else if (Screens.ScreenFromWindow(this) is { } screen)
-                _placementCenterPx = new Point(screen.WorkingArea.X + screen.WorkingArea.Width / 2.0,
-                    screen.WorkingArea.Y + screen.WorkingArea.Height / 2.0);
+            {
+                var wa = MacAware.WorkingAreaPx(screen);
+                _placementCenterPx = new Point(wa.X + wa.Width / 2.0, wa.Y + wa.Height / 2.0);
+            }
             FitListHeight();
             KeepPlacementCentered();
         };
@@ -71,11 +73,11 @@ public partial class CloudVersionsWindow : Window
         double x = center.X - width / 2, y = center.Y - height / 2;
         if (Screens.ScreenFromWindow(this) is { } screen)
         {
-            var area = screen.WorkingArea;
+            var area = MacAware.WorkingAreaPx(screen);
             x = Math.Clamp(x, area.X, Math.Max(area.X, area.Right - width));
             y = Math.Clamp(y, area.Y, Math.Max(area.Y, area.Bottom - height));
         }
-        var target = new PixelPoint((int)Math.Round(x), (int)Math.Round(y));
+        var target = MacAware.ToWindowPosition((int)Math.Round(x), (int)Math.Round(y));
         if (target == Position) return;
         _placing = true;
         try { Position = target; }
@@ -85,7 +87,7 @@ public partial class CloudVersionsWindow : Window
     private void FitListHeight()
     {
         var screen = Screens.ScreenFromWindow(this);
-        if (screen != null) FitListHeight(screen.WorkingArea.Height / screen.Scaling);
+        if (screen != null) FitListHeight(MacAware.WorkingAreaDip(screen).Height);
     }
     private void FitListHeight(double workingHeight)
     {

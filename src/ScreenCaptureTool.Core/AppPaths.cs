@@ -62,6 +62,15 @@ namespace ScreenCaptureTool.Core
                 {
                     if (File.Exists(Path.Combine(AppContext.BaseDirectory, "yuSnip.dll")))
                         return AppEdition.Development;
+                    // macOS 单文件 .app：可执行文件在 Contents/MacOS，上级 Contents/Info.plist 表明是标准应用包。
+                    if (OperatingSystem.IsMacOS())
+                    {
+                        DirectoryInfo? macosDir = new DirectoryInfo(AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+                        if (string.Equals(macosDir.Name, "MacOS", StringComparison.Ordinal)
+                            && macosDir.Parent is { Name: "Contents" } contents
+                            && File.Exists(Path.Combine(contents.FullName, "Info.plist")))
+                            return AppEdition.Installed;
+                    }
                 }
                 catch { }
                 return AppEdition.LegacySingleFile;

@@ -8,7 +8,7 @@
         ShowInTaskbar="False" WindowStartupLocation="CenterOwner"
         SystemDecorations="Full" ExtendClientAreaToDecorationsHint="True"
         ExtendClientAreaChromeHints="NoChrome"
-        Background="{DynamicResource SctBackgroundBrush}" FontFamily="Microsoft YaHei UI" FontSize="14">
+        Background="{DynamicResource SctBackgroundBrush}" FontFamily="Microsoft YaHei UI, PingFang SC" FontSize="14">
 
     <!-- 骨架＝标题栏 36 / 内容 Auto / 底栏 Auto。设计稿：docs/云版本管理-重排设计稿.html
          🔴 高度改成 SizeToContent（不再固定 680）：记录只有几条时窗口自己变短，

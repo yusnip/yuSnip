@@ -201,9 +201,18 @@ public partial class RecordControlBarWindow : Window
 
         // 值一样就一个字节都不写：Position 赋相同值也照样发一次 SetWindowPos，而"发出去"就有中间态
         // （DPI 取整、合成器重排）。这一条是"出现即刚好、此后不再自己挪"的判据落点。
-        PixelPoint next = new(x, y);
-        if (Position != next) Position = next;
+        SetPhysicalPosition(x, y);
         ApplyPlacementState(y == yClamped);   // A10：走到末选＝条身在 crop 内，会被录进成品
+    }
+
+    private void SetPhysicalPosition(int xPhys, int yPhys)
+    {
+#if MACOS
+        PixelPoint next = MacAware.ToWindowPosition(xPhys, yPhys);
+#else
+        PixelPoint next = new(xPhys, yPhys);
+#endif
+        if (Position != next) Position = next;
     }
 
     // ================= 收边自动隐藏（全屏／近全屏录制，2026-09-29） =================
@@ -282,10 +291,9 @@ public partial class RecordControlBarWindow : Window
         if (_finishing) return;
         double t = _dockAnimProgress;
         double e = t * t * (3 - 2 * t);   // smoothstep：起止都缓
-        var next = new PixelPoint(
+        SetPhysicalPosition(
             (int)Math.Round(_dockHiddenPos.X + (_dockShownPos.X - _dockHiddenPos.X) * e),
             (int)Math.Round(_dockHiddenPos.Y + (_dockShownPos.Y - _dockHiddenPos.Y) * e));
-        if (Position != next) Position = next;
     }
 
     /// <summary>选区不再是全屏档（理论上会话内选区不变，这里只为重录换选区时收干净）。</summary>

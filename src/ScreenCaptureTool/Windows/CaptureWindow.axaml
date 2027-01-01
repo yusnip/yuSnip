@@ -14,7 +14,7 @@
         ShowInTaskbar="False"
         Topmost="True"
         Background="Transparent"
-        FontFamily="Microsoft YaHei UI"
+        FontFamily="Microsoft YaHei UI, PingFang SC"
         FontSize="12"
         TransparencyLevelHint="Transparent">
     <Window.Styles>

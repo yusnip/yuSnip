@@ -136,6 +136,7 @@ public static class LeftClickSentinel
     /// <summary>启动哨兵（幂等）。放在延后启动工作里调用，不占启动关键路径。</summary>
     public static void Start()
     {
+        if (!OperatingSystem.IsWindows()) return;
         lock (Gate)
         {
             if (_started) return;

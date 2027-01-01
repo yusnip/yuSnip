@@ -71,6 +71,8 @@ public partial class ActionEditorWindow : Window
         IReadOnlyList<Services.BuiltinShortcutsStore.BuiltinShortcut>? otherShortcuts = null)
     {
         InitializeComponent();
+        // macOS 上 Alt 显示为 Option 图标 ⌥（Ctrl/Win 的映射含义见 HotKeyManager Carbon 映射）
+        ChkMouseAlt.Content = MacAware.AltKeyLabel;
 
         _isNew = actionToEdit == null;
         _otherActions = otherActions;
@@ -99,6 +101,10 @@ public partial class ActionEditorWindow : Window
         TxtWindowTitle.Text = _isNew ? "新增动作" : $"编辑动作 · {_originalAction.Name}";
         BtnSave.Content = _isNew ? "添加" : "保存";
 
+#if MACOS
+        // 「全局鼠标」触发依赖 Win32 低级鼠标钩子（WH_MOUSE_LL），macOS 没有对应实现：整行隐藏，已有绑定保持原样不丢。
+        MouseRowGrid.IsVisible = false;
+#endif
         PalettePanel.AttachHostWindow(this);
         PipelineView.AttachHostWindow(this);
         WireWorkbenchEvents();
@@ -399,21 +405,22 @@ public partial class ActionEditorWindow : Window
     private void ApplyWindowSizingForMode(bool presetMode, bool recenterOnCurrentCenter)
     {
         var screen = Screens.ScreenFromWindow(this) ?? Screens.Primary;
-        double scale = screen?.Scaling ?? RenderScaling;
+        double scale = MacAware.ScreenScaling(screen, RenderScaling);
         if (scale <= 0) scale = 1.0;
 
         double prevDipW = Bounds.Width > 0 ? Bounds.Width : Width;
         double prevDipH = Bounds.Height > 0 ? Bounds.Height : Height;
-        double centerX = Position.X + prevDipW * scale / 2.0;
-        double centerY = Position.Y + prevDipH * scale / 2.0;
+        double centerX = MacAware.ToPhysicalPosition(Position).X + prevDipW * scale / 2.0;
+        double centerY = MacAware.ToPhysicalPosition(Position).Y + prevDipH * scale / 2.0;
 
         double targetW = presetMode ? PresetWindowWidth : _savedCustomWidth;
         double targetH = presetMode ? PresetWindowHeight : _savedCustomHeight;
 
         if (screen != null)
         {
-            double maxW = Math.Max(540, screen.WorkingArea.Width / scale - 60);
-            double maxH = Math.Max(440, screen.WorkingArea.Height / scale - 60);
+            var (waW, waH) = MacAware.WorkingAreaDip(screen);
+            double maxW = Math.Max(540, waW - 60);
+            double maxH = Math.Max(440, waH - 60);
             targetW = Math.Min(targetW, maxW);
             targetH = Math.Min(targetH, maxH);
         }
@@ -432,13 +439,13 @@ public partial class ActionEditorWindow : Window
 
             if (screen != null)
             {
-                var work = screen.WorkingArea;
+                var work = MacAware.WorkingAreaPx(screen);
                 int maxX = Math.Max(work.X, work.Right - (int)Math.Round(newPhysW));
                 int maxY = Math.Max(work.Y, work.Bottom - (int)Math.Round(newPhysH));
                 newX = Math.Clamp(newX, work.X, maxX);
                 newY = Math.Clamp(newY, work.Y, maxY);
             }
-            Position = new PixelPoint(newX, newY);
+            Position = MacAware.ToWindowPosition(newX, newY);
         }
     }
 
@@ -940,7 +947,7 @@ public partial class ActionEditorWindow : Window
                 Text = parts[i],
                 FontSize = 11.5,
                 FontWeight = FontWeight.SemiBold,
-                FontFamily = new FontFamily("Cascadia Mono, Consolas, Microsoft YaHei UI"),
+                FontFamily = new FontFamily("Cascadia Mono, Consolas, Microsoft YaHei UI, PingFang SC"),
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center
             };
@@ -1437,7 +1444,9 @@ public partial class ActionEditorWindow : Window
             _ownsHotkeySuspension = true;
         }
         TxtHotKey.Text = "按下组合键…";
-        SetHotKeyTip("支持 Ctrl/Alt/Shift/Win 组合，或单按 F1–F12、PrtSc（Esc 取消）。");
+        SetHotKeyTip(OperatingSystem.IsMacOS()
+            ? "支持 ⌘/⌥/⇧/⌃ 组合，或单按 F1–F12（Esc 取消）。"
+            : "支持 Ctrl/Alt/Shift/Win 组合，或单按 F1–F12、PrtSc（Esc 取消）。");
         HotKeyDisplayBorder.Classes.Set("unbound", false);
         HotKeyDisplayBorder.Classes.Set("conflict", false);
         HotKeyDisplayBorder.Classes.Set("recording", true);
@@ -1460,8 +1469,10 @@ public partial class ActionEditorWindow : Window
                 () => Dispatcher.UIThread.Post(() =>
                 {
                     if (generation == _keyboardRecordingGeneration)
-                        SetHotKeyTip("请使用带辅助键的组合，或单按 F1–F12、PrtSc。");
-                }));
+                        SetHotKeyTip(OperatingSystem.IsMacOS()
+                            ? "请使用带辅助键的组合，或单按 F1–F12。"
+                            : "请使用带辅助键的组合，或单按 F1–F12、PrtSc。");
+                }), hostWindow: this);
         }
         catch (Exception ex) { StopRecording(false); SetHotKeyTip("无法开始录制：" + ex.Message); }
     }

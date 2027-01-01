@@ -1,0 +1,62 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <DefineConstants>$(DefineConstants);MACOS</DefineConstants>
+    <NoWarn>CA1416</NoWarn>
+    <RootNamespace>ScreenCaptureTool.Core</RootNamespace>
+    <AssemblyName>ScreenCaptureTool.Core</AssemblyName>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="..\ScreenCaptureTool.Core\**\*.cs"
+             Exclude="..\ScreenCaptureTool.Core\obj\**\*.cs;..\ScreenCaptureTool.Core\bin\**\*.cs;
+                      ..\ScreenCaptureTool.Core\Capture\ScreenCapturer.cs;
+                      ..\ScreenCaptureTool.Core\Capture\HdrScreenCapture.cs;
+                      ..\ScreenCaptureTool.Core\Capture\HighDpiCursorLoader.cs;
+                      ..\ScreenCaptureTool.Core\Capture\AutoDetect\ElementSnapshot.cs;
+                      ..\ScreenCaptureTool.Core\Capture\AutoDetect\ElementDetector.cs;
+                      ..\ScreenCaptureTool.Core\Capture\AutoDetect\AutoDetectController.cs;
+                      ..\ScreenCaptureTool.Core\Capture\AutoDetect\ChildWindowDetector.cs;
+                      ..\ScreenCaptureTool.Core\Capture\AutoDetect\WindowDetector.cs;
+                      ..\ScreenCaptureTool.Core\ClipboardService.cs;
+                      ..\ScreenCaptureTool.Core\HotKeyManager.cs;
+                      ..\ScreenCaptureTool.Core\ElevationHelper.cs;
+                      ..\ScreenCaptureTool.Core\StartupRegistry.cs;
+                      ..\ScreenCaptureTool.Core\ScheduledTaskService.cs;
+                      ..\ScreenCaptureTool.Core\AutostartCoordinator.cs;
+                      ..\ScreenCaptureTool.Core\Recording\NativeRecordingCapture.cs;
+                      ..\ScreenCaptureTool.Core\Recording\WindowsMediaCodec.cs;
+                      ..\ScreenCaptureTool.Core\Recording\WindowsRecordingSession.cs;
+                      ..\ScreenCaptureTool.Core\Recording\WindowsFramePump.cs;
+                      ..\ScreenCaptureTool.Core\Recording\WindowsPcmPipe.cs;
+                      ..\ScreenCaptureTool.Core\Recording\WaveOutAudioPlayer.cs;
+                      ..\ScreenCaptureTool.Core\Recording\RecordingSession.cs;
+                      ..\ScreenCaptureTool.Core\Recording\RecordingSessionFactory.cs;
+                      ..\ScreenCaptureTool.Core\Recording\FfmpegProcess.cs;
+                      ..\ScreenCaptureTool.Core\Recording\WindowsGifExporter.cs;
+                      ..\ScreenCaptureTool.Core\Translation\BergamotService.cs;
+                      ..\ScreenCaptureTool.Core\Translation\LocalMtProWorker.cs;
+                      ..\ScreenCaptureTool.Core\AppPaths.cs" />
+    <Compile Include="MacCoreShims.cs" />
+    <Compile Include="MacRecordingSession.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\ScreenCaptureTool.Platform.Mac\ScreenCaptureTool.Platform.Mac.csproj" />
+    <PackageReference Include="Avalonia" Version="11.2.8" />
+    <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.22.1" />
+    <PackageReference Include="OpenCvSharp4" Version="4.13.0.20260627" />
+    <!-- OpenCV 原生库按目标架构二选一（arm64 默认 / x64 由 -r osx-x64 带入） -->
+    <PackageReference Include="OpenCvSharp4.runtime.osx.arm64" Version="4.13.0.20260627" Condition="'$(RuntimeIdentifier)' != 'osx-x64'" />
+    <PackageReference Include="OpenCvSharp4.runtime.osx.x64" Version="4.13.0.20260627" Condition="'$(RuntimeIdentifier)' == 'osx-x64'" />
+    <PackageReference Include="SkiaSharp" Version="2.88.9" />
+    <PackageReference Include="System.Drawing.Common" Version="6.0.0" />
+    <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="8.0.0" />
+  </ItemGroup>
+
+</Project>

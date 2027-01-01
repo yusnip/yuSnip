@@ -1,0 +1,50 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <NoWarn>CA1416</NoWarn>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <EnableDefaultAvaloniaItems>false</EnableDefaultAvaloniaItems>
+    <DefineConstants>$(DefineConstants);LONGSCROLL_SELECTION_LAYER;MACOS</DefineConstants>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <RuntimeHostConfigurationOption Include="System.Drawing.EnableUnixSupport" Value="true" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="..\ScreenCaptureTool.LongScroll\**\*.cs"
+             Exclude="..\ScreenCaptureTool.LongScroll\bin\**\*.cs;..\ScreenCaptureTool.LongScroll\obj\**\*.cs;
+                      ..\ScreenCaptureTool.LongScroll\Windows\LongScrollBorderWindow.axaml.cs;
+                      ..\ScreenCaptureTool.LongScroll\Windows\LongScrollMaskWindow.axaml.cs;
+                      ..\ScreenCaptureTool.LongScroll\Windows\NativeLongScrollOverlay.cs"
+             Link="%(RecursiveDir)%(Filename)%(Extension)" />
+    <Compile Include="MacLongScrollOverlay.cs" />
+    <Compile Include="..\ScreenCaptureTool\Services\ToolbarLayoutView.cs" Link="ToolbarLayoutView.cs" />
+    <AvaloniaXaml Include="..\ScreenCaptureTool.LongScroll\**\*.axaml"
+                  Exclude="..\ScreenCaptureTool.LongScroll\Windows\LongScrollBorderWindow.axaml;..\ScreenCaptureTool.LongScroll\Windows\LongScrollMaskWindow.axaml"
+                  Link="%(RecursiveDir)%(Filename)%(Extension)" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- lets tools/LongScrollMacBench time the internal estimators on macOS -->
+    <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleToAttribute">
+      <_Parameter1>LongScrollMacBench</_Parameter1>
+    </AssemblyAttribute>
+    <ProjectReference Include="..\ScreenCaptureTool.Core.Mac\ScreenCaptureTool.Core.Mac.csproj" />
+    <ProjectReference Include="..\ScreenCaptureTool.Platform.Mac\ScreenCaptureTool.Platform.Mac.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Avalonia" Version="11.2.8" />
+    <PackageReference Include="Avalonia.Desktop" Version="11.2.8" />
+    <PackageReference Include="Avalonia.Themes.Fluent" Version="11.2.8" />
+    <PackageReference Include="System.Drawing.Common" Version="6.0.0" />
+    <PackageReference Include="OpenCvSharp4" Version="4.13.0.20260627" />
+    <PackageReference Include="SkiaSharp" Version="2.88.9" />
+  </ItemGroup>
+
+</Project>

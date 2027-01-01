@@ -15,7 +15,7 @@
         TransparencyLevelHint="Transparent"
         WindowStartupLocation="Manual"
         SizeToContent="WidthAndHeight"
-        FontFamily="Microsoft YaHei UI">
+        FontFamily="Microsoft YaHei UI, PingFang SC">
     <Window.Styles>
         <StyleInclude Source="/Themes/ToolbarCorners.axaml" />
     </Window.Styles>

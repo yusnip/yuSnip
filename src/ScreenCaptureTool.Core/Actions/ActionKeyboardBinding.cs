@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 
 namespace ScreenCaptureTool.Core.Actions;
@@ -33,10 +34,22 @@ public static class ActionKeyboardBinding
 
     public static void AddModifierNames(ICollection<string> parts, uint modifiers)
     {
-        if ((modifiers & 2) != 0) parts.Add("Ctrl");
-        if ((modifiers & 1) != 0) parts.Add("Alt");
-        if ((modifiers & 4) != 0) parts.Add("Shift");
-        if ((modifiers & 8) != 0) parts.Add("Win");
+        // macOS 上注册时 Ctrl→⌘、Alt→⌥、Shift→⇧、Win→⌃（见 HotKeyManager 的 Carbon 映射），展示也按实际按键写
+        bool mac = OperatingSystem.IsMacOS();
+        if (mac)
+        {
+            if ((modifiers & 8) != 0) parts.Add("⌃");
+            if ((modifiers & 2) != 0) parts.Add("⌘");
+            if ((modifiers & 1) != 0) parts.Add("⌥");
+            if ((modifiers & 4) != 0) parts.Add("⇧");
+        }
+        else
+        {
+            if ((modifiers & 2) != 0) parts.Add("Ctrl");
+            if ((modifiers & 1) != 0) parts.Add("Alt");
+            if ((modifiers & 4) != 0) parts.Add("Shift");
+            if ((modifiers & 8) != 0) parts.Add("Win");
+        }
         if ((modifiers & CapsLock) != 0) parts.Add("CapsLock");
         if ((modifiers & Tab) != 0) parts.Add("Tab");
         if ((modifiers & Space) != 0) parts.Add("Space");

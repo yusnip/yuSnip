@@ -1006,7 +1006,7 @@ public sealed class CaptureSession
         bool hasManualSelection = false; // 一旦为 true，自动检测就不再写 SelectionLayer
         bool suppressOverlayDuringTransform = false;
         bool pendingExpandResize = false;
-        bool _isCtrlPressed = false; // 跟踪 Ctrl 键状态（比 e.KeyModifiers 更可靠）
+        bool _isCtrlPressed = false; // 跟踪平台主修饰键状态（macOS ⌘ / Windows Ctrl），比 e.KeyModifiers 更可靠
         bool isSpacePressed = false; // 框选时是否按住空格键平移选区
         bool spaceToggleArmed = true; // 空格切换"上次标注工具"的防重触发：仅首次按下生效，抬起后重新武装
         bool shiftPressedAlone = false; // Shift 是否单独按下（未与其他键组合）；单独松开时才切换放大镜色值格式
@@ -1018,11 +1018,9 @@ public sealed class CaptureSession
         bool guidelineShown = false;
         double[] noGuidelineLines = Array.Empty<double>();
 
-        // 准星与辅助线合帧调度状态 (P0-1)
+        // 准星与辅助线调度状态 (P0-1)：现在鼠标移动时同步更新，不再排帧
         bool guidelinesUpdateScheduled = false;
         int guidelinesUpdateToken = 0;
-        int scheduledGuidelinesToken = 0;
-        Action<TimeSpan>? guidelinesFrameCallback = null;
         bool lastGuidelineWantLines = false;
         Rectangle lastGuidelineBaseRect = Rectangle.Empty;
         double lastGuidelineScale = 0;
@@ -1047,9 +1045,9 @@ public sealed class CaptureSession
         byte[]? segsH_BufA = null;
         byte[]? segsH_BufB = null;
         bool toggleH = false;
-        // 阶段一用自绘十字替换系统光标，故要真正隐藏它。实例必须缓存：
+        // 阶段一用自绘十字替换系统光标，故要真正隐藏它。实例必须缓存（HiddenCursor.Instance 是单例）：
         // 每次 PointerMoved 都 new 一个会让 Avalonia 认为是"换光标"而反复重设原生光标。
-        Cursor noneCursor = new Cursor(StandardCursorType.None);
+        Cursor noneCursor = HiddenCursor.Instance;
         Cursor rectangleEraserCursor = new Cursor(StandardCursorType.Cross);
         bool aimCursorActive = false;
         HandleDirection pendingExpandResizeDirection = HandleDirection.None;
@@ -1320,7 +1318,13 @@ public sealed class CaptureSession
 
         void UpdateSelectionVisual(Rectangle? rectScreen, bool showControls)
         {
-            RequestSelectionVisualUpdate(rectScreen, showControls);
+            // 拖动新选区时直接落到绘制层：若再排到下一帧 RequestAnimationFrame，
+            // Region 要等一帧才改、渲染又等下一帧，拖框会慢 1~2 帧（用户感知为"不跟手"）。
+            // 其余路径（滚轮微调、自动高亮等）仍按帧合并，避免同帧内重复布局。
+            if (mode == InteractionMode.DraggingNew)
+                UpdateSelectionVisualImmediate(rectScreen, showControls);
+            else
+                RequestSelectionVisualUpdate(rectScreen, showControls);
         }
 
         static Rectangle CalculateResizedRect(Rectangle startRect, HandleDirection direction, int dx, int dy)
@@ -2261,11 +2265,11 @@ public sealed class CaptureSession
         _detachRecordAction = () => window.ActiveToolChanged -= SyncRecordAction;
 
         /// <summary>稿1 校验提示：钉黑胶囊 toast（复用 StickerToastWindow，锚在遮罩窗中央）。</summary>
-        void ShowRecordMessage(string message)
+        void ShowRecordMessage(string message, double seconds = 1.5)
         {
             try
             {
-                StickerToastWindow.Show(message, window);
+                StickerToastWindow.Show(message, window, seconds);
             }
             catch
             {
@@ -2318,6 +2322,39 @@ public sealed class CaptureSession
 
             var opt = window.BuildRecordOptions();
             bool useCustomFfmpeg = !string.IsNullOrWhiteSpace(opt.ManualFfmpegPath);
+#if MACOS
+            // macOS：已下载托管组件或系统/自定义 FFmpeg 都算就绪；缺件时开组件进度卡就地下载，
+            // 和 Windows 同一条「下载完成即继续本次录制」链路。
+            if (opt.Engine == Core.Recording.RecordEngine.Ffmpeg)
+            {
+                bool ready;
+                _recordPreparing = true;
+                try
+                {
+                    ready = useCustomFfmpeg
+                        ? await Task.Run(() => Core.Recording.FfmpegLocator.TryFind(opt.ManualFfmpegPath) != null)
+                        : await Task.Run(() => Core.Recording.FfmpegLocator.TryFind(null) != null);
+                    if (!ready && !useCustomFfmpeg)
+                        ready = await EnsureDependencyOnCaptureWindowAsync(window, Core.Deps.DepIds.Ffmpeg, "FFmpeg 录屏引擎未就绪，录制已取消");
+                }
+                finally { _recordPreparing = false; }
+                if (!window.IsVisible || _recordStarting || RecordFlow.IsBusy) return;
+                if (!ready)
+                {
+                    if (useCustomFfmpeg) ShowRecordMessage(Core.Recording.FfmpegLocator.UnavailableMessage(opt.ManualFfmpegPath));
+                    else if (Core.Deps.DependencyManager.Get(Core.Deps.DepIds.Ffmpeg).State == Core.Deps.DepState.Ready)
+                        ShowRecordMessage(Core.Recording.FfmpegLocator.UnavailableMessage(null));
+                    return;
+                }
+                final = (hasManualSelection && selection.HasSelection) ? selection.Region : final;
+                if (!final.HasValue || final.Value.Width <= 1 || final.Value.Height <= 1) return;
+                if (!MonitorHelper.IsRegionOnSingleMonitor(final.Value))
+                {
+                    ShowRecordMessage("录屏暂不支持跨屏区域，请在单屏内框选");
+                    return;
+                }
+            }
+#else
             if (opt.Engine == Core.Recording.RecordEngine.Ffmpeg
                 && (useCustomFfmpeg || !Core.Deps.DependencyManager.IsReady(Core.Deps.DepIds.Ffmpeg)))
             {
@@ -2344,6 +2381,7 @@ public sealed class CaptureSession
                     return;
                 }
             }
+#endif
 
             opt.Region = final.Value;
 
@@ -2379,15 +2417,21 @@ public sealed class CaptureSession
                 catch { }
                 if (error != null)
                 {
+#if MACOS
+                    // Accessory 应用中同步 NSAlert runModal 可能藏在其他窗口后面，导致主线程永久阻塞、无法退出。
+                    // 录屏启动失败改为非模态提示条，Windows 保持原有模态提示框。
+                    ShowRecordMessage(error, 5.0);
+#else
                     NativeMethods.MessageBoxW(window.GetWindowHwnd(), error, "录屏",
                         NativeMethods.MB_OK | NativeMethods.MB_ICONINFORMATION);
+#endif
                 }
             }
 
             RecordFlow.Begin(
                 opt,
                 format: window.RecordFormatChoice,
-                dpiScale: window.DesktopScaling,
+                dpiScale: window.SafeScaling,
                 onRecordingStarted: () => SettleSuccess(new CaptureCompletion(final.Value, CaptureCompletionAction.Record)),
                 onCountdownCancelled: () => BackToSelectionUi(null),
                 onStartFailed: err => BackToSelectionUi(err));
@@ -4428,7 +4472,7 @@ public sealed class CaptureSession
                     try
                     {
                         var rectCol = new System.Drawing.Rectangle(colPhysX, 0, 1, bmpH);
-                        var data = bmp.LockBits(rectCol, ImageLockMode.ReadOnly, PixelFormat.Format32bppRgb);
+                        var data = bmp.LockBits(rectCol, ImageLockMode.ReadOnly, BitmapLockFormats.Read32);
                         try
                         {
                             byte* scan0 = (byte*)data.Scan0;
@@ -4481,7 +4525,7 @@ public sealed class CaptureSession
                     try
                     {
                         var rectRow = new System.Drawing.Rectangle(0, rowPhysY, bmpW, 1);
-                        var data = bmp.LockBits(rectRow, ImageLockMode.ReadOnly, PixelFormat.Format32bppRgb);
+                        var data = bmp.LockBits(rectRow, ImageLockMode.ReadOnly, BitmapLockFormats.Read32);
                         try
                         {
                             byte* scan0 = (byte*)data.Scan0;
@@ -4519,17 +4563,13 @@ public sealed class CaptureSession
 
         void RequestGuidelinesUpdate()
         {
-            if (guidelinesUpdateScheduled) return;
-            guidelinesUpdateScheduled = true;
-            scheduledGuidelinesToken = ++guidelinesUpdateToken;
-            guidelinesFrameCallback ??= _ =>
+            // 参考线／十字准星／放大镜都跟随指针：直接同步更新，不再多等一帧 RAF。
+            if (guidelinesUpdateScheduled)
             {
-                if (!guidelinesUpdateScheduled || scheduledGuidelinesToken != guidelinesUpdateToken) return;
                 guidelinesUpdateScheduled = false;
-                if (!window.IsVisible || longScrollStarting) return;
-                UpdateGuidelines();
-            };
-            window.RequestAnimationFrame(guidelinesFrameCallback);
+                guidelinesUpdateToken++;
+            }
+            UpdateGuidelines();
         }
 
         void UpdateGuidelines()
@@ -4577,8 +4617,9 @@ public sealed class CaptureSession
             Rectangle baseRect = hasBox ? boxRect : (currentHighlight ?? Rectangle.Empty);
 
             double s = window.SafeScaling;
-            double ox = window.Position.X;
-            double oy = window.Position.Y;
+            // 参考线/十字线都是屏幕物理像素，窗口原点也必须取物理像素（macOS 的 Position 是逻辑点）
+            double ox = window.ScreenOrigin.X;
+            double oy = window.ScreenOrigin.Y;
 
             if (wantLines && baseRect.Width > 0 && baseRect.Height > 0)
             {
@@ -5063,7 +5104,7 @@ public sealed class CaptureSession
                 }
                 window.Annotation.HoverAutoMosaicHighlight = hover;
                 window.Annotation.InvalidateVisual();
-                bool isCtrl = e.KeyModifiers.HasFlag(KeyModifiers.Control);
+                bool isCtrl = MacAware.IsPrimaryModifier(e.KeyModifiers);
                 Func<PointF, AnnotationShape?>? hitBody = isCtrl
                     ? (Func<PointF, AnnotationShape?>)(p => AnnotationHitTest.FindTopmost(annotations, p, selectedShapeId))
                     : (p => AnnotationHitTest.FindBlurShapeAt(annotations, p));
@@ -5071,7 +5112,7 @@ public sealed class CaptureSession
             }
             else if (activeAnnotationTool == AnnotationTool.Spotlight)
             {
-                bool isCtrl = e.KeyModifiers.HasFlag(KeyModifiers.Control);
+                bool isCtrl = MacAware.IsPrimaryModifier(e.KeyModifiers);
                 Func<PointF, AnnotationShape?>? hitBody = isCtrl
                     ? (Func<PointF, AnnotationShape?>)(p => AnnotationHitTest.FindTopmost(annotations, p, selectedShapeId))
                     : FindSpotlightShapeAt;
@@ -5080,7 +5121,7 @@ public sealed class CaptureSession
             else if (activeAnnotationTool != AnnotationTool.None)
             {
                 PointF pt = new PointF(screenPt.X, screenPt.Y);
-                bool isCtrl = e.KeyModifiers.HasFlag(KeyModifiers.Control);
+                bool isCtrl = MacAware.IsPrimaryModifier(e.KeyModifiers);
                 Func<PointF, AnnotationShape?>? hitBody = isCtrl
                     ? (Func<PointF, AnnotationShape?>)(p => AnnotationHitTest.FindTopmost(annotations, p, selectedShapeId))
                     : (activeAnnotationTool switch
@@ -5196,7 +5237,10 @@ public sealed class CaptureSession
                     break;
             }
 
-            RequestGuidelinesUpdate();
+            // 拖动新选区且已起框：UpdateNewSelection→selection.Changed 已在同一事件里
+            // 同步 ApplySelectionVisual（内部已调 UpdateGuidelines），不重复算一遍。
+            if (!(mode == InteractionMode.DraggingNew && dragMovedPastThreshold))
+                RequestGuidelinesUpdate();
 
             bool showMagnifier = activeAnnotationTool == AnnotationTool.None &&
                                  (mode == InteractionMode.DraggingNew || mode == InteractionMode.ResizingHandle || (mode == InteractionMode.Idle && !selection.HasSelection));
@@ -5301,7 +5345,7 @@ public sealed class CaptureSession
             }
 
             var pressDip = e.GetPosition(window);
-            bool isCtrlPressed = e.KeyModifiers.HasFlag(KeyModifiers.Control);
+            bool isCtrlPressed = MacAware.IsPrimaryModifier(e.KeyModifiers);
             bool isToolActive = activeAnnotationTool != AnnotationTool.None;
 
             if (window.IsOverlayPoint(pressDip) || window.IsOverlayHit(e.Source))
@@ -5919,6 +5963,7 @@ public sealed class CaptureSession
                 }
                 else if (activeAnnotationTool == AnnotationTool.Spotlight && drawingSpotlight)
                 {
+                    if (AppLogger.DetailedLoggingEnabled) AppLogger.Debug($"CaptureSession.SpotlightRelease: dip=({dip.X:F1},{dip.Y:F1}) screenPt=({screenPt.X},{screenPt.Y}) pos={window.Position} physPos={MacAware.ToPhysicalPosition(window.Position)} scale={window.SafeScaling} layerOrigin={window.Annotation.ScreenOrigin} layerScale={window.Annotation.ScreenToDipScale} region={selection.Region}");
                     FinishSpotlight(new PointF(screenPt.X, screenPt.Y), e.KeyModifiers.HasFlag(KeyModifiers.Shift));
                 }
                 else if (activeAnnotationTool == AnnotationTool.Counter && draggingCounterTail)
@@ -6098,7 +6143,7 @@ public sealed class CaptureSession
                 // 只写既有的描边滑杆——它的 ValueChanged → SpotlightSettingsChanged →
                 // ApplySpotlightStyleToSelection 那条通路自会压一条撤销快照、并决定"选中则改这一颗、
                 // 未选中则只作下一颗的记忆"，这里不另写第二份落地；夹取区间也归滑杆自己（不在此复制常量）。
-                if (e.KeyModifiers.HasFlag(KeyModifiers.Control))
+                if (MacAware.IsPrimaryModifier(e.KeyModifiers))
                 {
                     var stroke = window.SliderSpotlightStrokeThickness;
                     double nextStroke = Math.Clamp(Math.Round(stroke.Value) + (e.Delta.Y > 0 ? 1 : -1),
@@ -6151,7 +6196,7 @@ public sealed class CaptureSession
             // 选中序号：滚轮改大小，Ctrl+滚轮改编号（引线拖动进行中一律不接管）
             if (GetSelectedShape() is CounterShape counter && !draggingCounterTail)
             {
-                if (e.KeyModifiers.HasFlag(KeyModifiers.Control))
+                if (MacAware.IsPrimaryModifier(e.KeyModifiers))
                 {
                     int step = e.KeyModifiers.HasFlag(KeyModifiers.Shift) ? 5 : 1;
                     int nextNumber = Math.Max(1, counter.Number + (e.Delta.Y > 0 ? step : -step));
@@ -6314,7 +6359,7 @@ public sealed class CaptureSession
             }
 
             // 跟踪 Ctrl 键状态
-            if (e.Key == Key.LeftCtrl || e.Key == Key.RightCtrl)
+            if (MacAware.IsPrimaryModifierKey(e.Key))
             {
                 _isCtrlPressed = true;
             }
@@ -6417,7 +6462,7 @@ public sealed class CaptureSession
             }
 
             // 文本编辑兜底：后续新建文本若焦点短暂落在窗口而不是 TextBox，Ctrl+Enter 仍应提交编辑，不能走全局 Enter 确认截图。
-            if ((e.Key == Key.Enter || e.Key == Key.Return) && e.KeyModifiers.HasFlag(KeyModifiers.Control) && window.HasActiveTextEditing)
+            if ((e.Key == Key.Enter || e.Key == Key.Return) && MacAware.IsPrimaryModifier(e.KeyModifiers) && window.HasActiveTextEditing)
             {
                 if (AppLogger.DetailedLoggingEnabled) AppLogger.Debug("CaptureSession.TextCtrlEnter: 会话键盘兜底提交文本编辑");
                 window.EndActiveTextEditing("CaptureSessionKeyDown");
@@ -6650,7 +6695,7 @@ public sealed class CaptureSession
         window.KeyUp += (_, e) =>
         {
             // 跟踪Ctrl键状态
-            if (e.Key == Key.LeftCtrl || e.Key == Key.RightCtrl)
+            if (MacAware.IsPrimaryModifierKey(e.Key))
             {
                 _isCtrlPressed = false;
             }
@@ -7152,7 +7197,7 @@ public sealed class CaptureSession
                 window.ModeToolbar.SelectMode(CaptureSelectionMode.Rectangle); return;
             }
             if (window.HasAnnotationTool) return;
-            if ((e.Key == Key.Back || e.Key == Key.Z && e.KeyModifiers.HasFlag(KeyModifiers.Control)) && pathEditor.Nodes.Count > 0)
+            if ((e.Key == Key.Back || e.Key == Key.Z && MacAware.IsPrimaryModifier(e.KeyModifiers)) && pathEditor.Nodes.Count > 0)
             {
                 pathEditor.Undo(); e.Handled = true; return;
             }

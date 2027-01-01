@@ -14,6 +14,7 @@ using Avalonia.Media.Imaging;
 using Avalonia.Platform;
 using Avalonia.Threading;
 using ScreenCaptureTool.Core;
+using ScreenCaptureTool.Core.Capture;
 using ScreenCaptureTool.LongScroll.Stitching;
 using ScreenCaptureTool.Platform;
 using DrawingBitmap = System.Drawing.Bitmap;
@@ -1304,7 +1305,9 @@ public partial class LongScrollPreviewWindow : Window
 
     private byte[] CopyBitmapPixels(DrawingBitmap bitmap, out int stride)
     {
-        BitmapData data = bitmap.LockBits(new DrawingRectangle(0, 0, bitmap.Width, bitmap.Height), ImageLockMode.ReadOnly, PixelFormat.Format32bppPArgb);
+        // 条带是不透明 32bpp 位图：Windows 用 PArgb 让 GDI+ 零拷贝；libgdiplus 上只有 Argb 读锁才是直接指针（字节相同）。
+        PixelFormat readFormat = OperatingSystem.IsWindows() ? PixelFormat.Format32bppPArgb : BitmapLockFormats.Read32;
+        BitmapData data = bitmap.LockBits(new DrawingRectangle(0, 0, bitmap.Width, bitmap.Height), ImageLockMode.ReadOnly, readFormat);
         try
         {
             stride = Math.Abs(data.Stride);
@@ -1468,7 +1471,7 @@ public partial class LongScrollPreviewWindow : Window
 
             if (Math.Abs(_lastWindowWidthDip - windowWidthDip) > 0.001) { Width = windowWidthDip; _lastWindowWidthDip = windowWidthDip; }
             if (Math.Abs(_lastWindowHeightDip - windowHeightDip) > 0.001) { Height = windowHeightDip; _lastWindowHeightDip = windowHeightDip; }
-            if (rectChanged) Position = new PixelPoint(frame.WindowX, frame.WindowY);
+            if (rectChanged) SetWindowPositionFromPhysical(frame.WindowX, frame.WindowY);
 
             if (Math.Abs(_lastCanvasWidthDip - canvasWidthDip) > 0.001) { HostCanvas.Width = canvasWidthDip; _lastCanvasWidthDip = canvasWidthDip; }
             if (Math.Abs(_lastCanvasHeightDip - canvasHeightDip) > 0.001) { HostCanvas.Height = canvasHeightDip; _lastCanvasHeightDip = canvasHeightDip; }
@@ -1701,7 +1704,7 @@ public partial class LongScrollPreviewWindow : Window
                 LongScrollPreviewPlacer.PlacementResult solved = SolvePlacement(
                     placement, avoid, ScrollAxis.Horizontal, width, height, captureMonitor,
                     preferLeft: false, preferBottom: preferBottom);
-                Position = new PixelPoint(solved.Rect.X, solved.Rect.Y);
+                SetWindowPositionFromPhysical(solved.Rect.X, solved.Rect.Y);
                 return;
             }
 
@@ -1744,7 +1747,7 @@ public partial class LongScrollPreviewWindow : Window
 
             LongScrollPreviewPlacer.PlacementResult solvedV = SolvePlacement(
                 placement, avoid, ScrollAxis.Vertical, initHostW, initHostH, captureMonitor, preferLeft: !dockRight);
-            Position = new PixelPoint(solvedV.Rect.X, solvedV.Rect.Y);
+            SetWindowPositionFromPhysical(solvedV.Rect.X, solvedV.Rect.Y);
         }
         catch { }
     }
@@ -2000,6 +2003,16 @@ public partial class LongScrollPreviewWindow : Window
     private static string RectText(DrawingRectangle r)
     {
         return r.Left + "," + r.Top + " " + r.Width + "x" + r.Height;
+    }
+
+    private void SetWindowPositionFromPhysical(int x, int y)
+    {
+#if MACOS
+        var (px, py) = MacNative.PixelsToPoints(x, y);
+        Position = new PixelPoint((int)Math.Round(px), (int)Math.Round(py));
+#else
+        Position = new PixelPoint(x, y);
+#endif
     }
 
     private IntPtr GetWindowHwnd()

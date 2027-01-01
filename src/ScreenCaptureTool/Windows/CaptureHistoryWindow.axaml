@@ -16,7 +16,7 @@
         ExtendClientAreaToDecorationsHint="True"
         ExtendClientAreaChromeHints="NoChrome"
         Background="{DynamicResource SctTitleBarBrush}"
-        FontFamily="Microsoft YaHei UI"
+        FontFamily="Microsoft YaHei UI, PingFang SC"
         FontSize="13.5">
 
     <!-- 本窗不持有任何 ThemeDictionaries：颜色一律引用全局 Workspace/Sct* Token。 -->

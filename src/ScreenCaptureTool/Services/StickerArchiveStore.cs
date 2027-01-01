@@ -69,6 +69,12 @@ public sealed class StickerArchive
     public string Kind { get; set; } = "image";
     /// <summary>文本 / Markdown / 颜色贴图的源文本，图片贴图为空。</summary>
     public string? Text { get; set; }
+    /// <summary>
+    /// true ⇒ 底图不是历史条目，而是「活跃贴图会话」专用快照（history/active-stickers/{id}.png）。
+    /// 截图历史收集关闭（默认 Off）时没有 HistoryId，自动恢复仍要能工作，故单独落一份仅用于
+    /// 退出/重启恢复的底图，不写入历史索引，也不受历史清理影响。
+    /// </summary>
+    public bool SessionOnly { get; set; }
     public DateTime ClosedAt { get; set; }
     public StickerArchiveState State { get; set; } = new();
     public StickerArchiveCard Card { get; set; } = new();
@@ -92,6 +98,19 @@ public static class StickerArchiveStore
 
     /// <summary>当前活跃贴图会话持久化路径（记录软件退出/重启前桌面打开的所有贴图现场）。</summary>
     public static string ActiveSessionFilePath => Path.Combine(CaptureHistoryStore.HistoryDirectory, "active_stickers_session.json");
+
+    /// <summary>活跃贴图会话的底图目录（仅用于退出/重启自动恢复，不进入历史列表）。</summary>
+    public static string ActiveSessionImageDirectory => Path.Combine(CaptureHistoryStore.HistoryDirectory, "active-stickers");
+
+    public static string ActiveSessionImagePath(string id)
+        => Path.Combine(ActiveSessionImageDirectory, (id ?? "") + ".png");
+
+    public static string? ResolveActiveSessionImagePath(string id)
+    {
+        if (string.IsNullOrWhiteSpace(id)) return null;
+        string path = ActiveSessionImagePath(id);
+        return File.Exists(path) ? path : null;
+    }
 
     private static DispatcherTimer? _sessionSyncTimer;
 
@@ -144,10 +163,12 @@ public static class StickerArchiveStore
                 {
                     try { File.Delete(sessionFile); } catch { }
                 }
+                DeleteStaleActiveSessionImages(new HashSet<string>(StringComparer.Ordinal));
                 return;
             }
 
             var list = new List<StickerArchive>();
+            var liveSessionImages = new HashSet<string>(StringComparer.Ordinal);
             foreach (var win in openStickers)
             {
                 // ⚠ 这里**只能**取快照，绝不能调 win.SaveArchiveSnapshot()（2026-09-22 修自激循环）：
@@ -169,7 +190,21 @@ public static class StickerArchiveStore
                 // 之后同一张贴图再进来一律短路 —— 每张贴图一次性，不是每 500ms 一次的循环。
                 win.EnsureHistoryRecorded();
                 var a = win.BuildArchiveSnapshot();
-                if (a != null && !string.IsNullOrEmpty(a.HistoryId))
+                if (a == null || string.IsNullOrEmpty(a.HistoryId))
+                {
+                    // 历史收集关闭（默认 Off）时没有历史外键：给这张活跃贴图单独落一份底图。
+                    // 只服务于"退出后下次启动恢复到原位"，不进历史索引、不占历史条数。
+                    if (string.IsNullOrEmpty(win.ActiveSessionKey))
+                        win.ActiveSessionKey = "s" + Guid.NewGuid().ToString("N");
+                    string sessionKey = win.ActiveSessionKey;
+                    a = win.BuildSessionArchiveSnapshot(sessionKey);
+                    if (a != null && !string.IsNullOrEmpty(a.HistoryId))
+                    {
+                        liveSessionImages.Add(sessionKey);
+                        list.Add(a);
+                    }
+                }
+                else
                 {
                     list.Add(a);
                 }
@@ -181,6 +216,7 @@ public static class StickerArchiveStore
                 {
                     try { File.Delete(sessionFile); } catch { }
                 }
+                DeleteStaleActiveSessionImages(new HashSet<string>(StringComparer.Ordinal));
                 return;
             }
 
@@ -199,12 +235,36 @@ public static class StickerArchiveStore
             File.WriteAllBytes(tmpFile, stream.ToArray());
             File.Move(tmpFile, sessionFile, overwrite: true);
             CaptureHistoryStore.TrySetHidden(sessionFile);
-            AppLogger.Info($"StickerArchiveStore.SaveActiveSession: 已保存 {list.Count} 张活跃贴图会话");
+            DeleteStaleActiveSessionImages(liveSessionImages);
+            AppLogger.Info($"StickerArchiveStore.SaveActiveSession: 已保存 {list.Count} 张活跃贴图会话（会话底图 {liveSessionImages.Count} 张）");
         }
         catch (Exception ex)
         {
             AppLogger.Warn("StickerArchiveStore.SaveActiveSession 异常: " + ex.Message);
         }
+    }
+
+    private static void DeleteStaleActiveSessionImages(HashSet<string> keep)
+    {
+        try
+        {
+            string dir = ActiveSessionImageDirectory;
+            if (!Directory.Exists(dir)) return;
+            foreach (string file in Directory.GetFiles(dir, "*.png"))
+            {
+                string id = Path.GetFileNameWithoutExtension(file);
+                if (!keep.Contains(id))
+                {
+                    try { File.Delete(file); } catch { }
+                }
+            }
+            // 同步清掉上次残留的 .tmp
+            foreach (string file in Directory.GetFiles(dir, "*.tmp"))
+            {
+                try { File.Delete(file); } catch { }
+            }
+        }
+        catch (Exception ex) { AppLogger.Warn("StickerArchiveStore: 清理旧会话底图失败: " + ex.Message); }
     }
 
     /// <summary>读取当前活跃贴图会话列表。</summary>
@@ -367,6 +427,7 @@ public static class StickerArchiveStore
         w.WriteNumber("v", FormatVersion);
         w.WriteString("id", a.HistoryId);
         w.WriteString("kind", a.Kind);
+        if (a.SessionOnly) w.WriteBoolean("sessionOnly", true);
         if (!string.IsNullOrEmpty(a.Text)) w.WriteString("text", a.Text);
         w.WriteNumber("closedAt", new DateTimeOffset(a.ClosedAt).ToUnixTimeMilliseconds());
 
@@ -682,6 +743,7 @@ public static class StickerArchiveStore
             HistoryId = GetString(root, "id", fallbackId),
             Kind = GetString(root, "kind", "image"),
             Text = GetString(root, "text", ""),
+            SessionOnly = GetBool(root, "sessionOnly", false),
         };
         if (string.IsNullOrEmpty(a.HistoryId)) a.HistoryId = fallbackId;
         long closedMs = GetLong(root, "closedAt", 0);

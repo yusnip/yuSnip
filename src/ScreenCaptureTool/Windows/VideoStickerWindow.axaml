@@ -14,7 +14,7 @@
         Topmost="True"
         Background="Transparent"
         TransparencyLevelHint="Transparent"
-        FontFamily="Microsoft YaHei UI">
+        FontFamily="Microsoft YaHei UI, PingFang SC">
     <!--
       无边框化（2026-09-22 预览引擎落地这一轮）：顶部那条 36 DIP 的标题栏整条撤掉——它是本窗唯一
       还像"窗口皮"的东西。换参照项目（北京录屏）的形态：圆角画面卡 + 卡下一条右对齐的控制条，
@@ -146,7 +146,11 @@
                         <Border x:Name="SeekFill" Height="4" CornerRadius="2" Background="{DynamicResource SctPlayerProgressBrush}"
                                 HorizontalAlignment="Left" VerticalAlignment="Center" Width="0" />
                         <Ellipse x:Name="SeekThumb" Width="14" Height="14" Fill="{DynamicResource SctTextPrimaryBrush}"
-                                 HorizontalAlignment="Left" VerticalAlignment="Center" Margin="-7,0,0,0" />
+                                 HorizontalAlignment="Left" VerticalAlignment="Center" Margin="-7,0,0,0">
+                            <Ellipse.RenderTransform>
+                                <TranslateTransform />
+                            </Ellipse.RenderTransform>
+                        </Ellipse>
                     </Panel>
                     <TextBlock x:Name="TxtDur" Text="00:00" FontSize="12" FontWeight="SemiBold"
                                Foreground="{DynamicResource SctTextSecondaryBrush}" VerticalAlignment="Center" Margin="4,0" />

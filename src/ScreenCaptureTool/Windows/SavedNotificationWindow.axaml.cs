@@ -46,6 +46,10 @@ public partial class SavedNotificationWindow : Window
         _autoCloseTimer.Tick += OnAutoCloseTimerTick;
 
         InitializeComponent();
+#if MACOS
+        // 保存完成提示不能激活应用，否则会抢走前台窗口焦点。
+        ShowActivated = false;
+#endif
         if (!string.IsNullOrWhiteSpace(title)) TxtTitle.Text = title;
         TxtSavedPath.Text = string.IsNullOrWhiteSpace(_savedPath) ? "保存路径未知" : _savedPath;
 
@@ -67,10 +71,10 @@ public partial class SavedNotificationWindow : Window
             var screen = Screens.Primary;
             if (screen != null)
             {
-                area = screen.WorkingArea;
+                area = MacAware.WorkingAreaPx(screen);
                 if (area.Width <= 0 || area.Height <= 0)
                 {
-                    area = screen.Bounds;
+                    area = MacAware.ScreenBoundsPx(screen);
                 }
             }
             else
@@ -78,7 +82,7 @@ public partial class SavedNotificationWindow : Window
                 area = new PixelRect(0, 0, 1280, 720);
             }
 
-            double scale = DesktopScaling > 0 ? DesktopScaling : 1.0;
+            double scale = MacAware.EffectiveScaling(this) > 0 ? MacAware.EffectiveScaling(this) : 1.0;
 
             // 只有"看得见的卡片"参与贴边排版；窗口比卡片四周各多出一段投影缓冲，定位时要扣回来
             double cardWidth = Bounds.Width > 0 ? Math.Max(1, Bounds.Width - ShadowPadDip * 2) : 568;   // 兜底＝窗口声明宽 620 扣两侧缓冲
@@ -90,7 +94,7 @@ public partial class SavedNotificationWindow : Window
 
             int cardX = area.X + Math.Max(0, (area.Width - pixelWidth) / 2);
             int cardY = area.Y + Math.Max(0, area.Height - pixelHeight - 40);
-            Position = new PixelPoint(cardX - pixelPad, cardY - pixelPad);
+            Position = MacAware.ToWindowPosition(cardX - pixelPad, cardY - pixelPad);
         }
         catch (Exception ex)
         {

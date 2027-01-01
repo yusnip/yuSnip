@@ -311,8 +311,8 @@ public partial class OcrResultToastWindow : Window
             return;
         }
 
-        var topLeft = ActionBadge.PointToScreen(new Point(0, 0));
-        var bottomRight = ActionBadge.PointToScreen(new Point(ActionBadge.Bounds.Width, ActionBadge.Bounds.Height));
+        var topLeft = MacAware.PointToScreenPx(ActionBadge, new Point(0, 0));
+        var bottomRight = MacAware.PointToScreenPx(ActionBadge, new Point(ActionBadge.Bounds.Width, ActionBadge.Bounds.Height));
         bool inHotzone = IsPointInActionHotzone(new PixelPoint(pt.X, pt.Y), topLeft, bottomRight, padPx: 4);
 
         if (inHotzone)
@@ -386,14 +386,14 @@ public partial class OcrResultToastWindow : Window
                 cursorPt = new PixelPoint(pt.X, pt.Y);
             }
 
-            var screen = Screens.ScreenFromPoint(cursorPt) ?? Screens.Primary;
+            var screen = MacAware.ScreenFromPhysicalPoint(this, cursorPt) ?? Screens.Primary;
             PixelRect area;
             if (screen != null)
             {
-                area = screen.WorkingArea;
+                area = MacAware.WorkingAreaPx(screen);
                 if (area.Width <= 0 || area.Height <= 0)
                 {
-                    area = screen.Bounds;
+                    area = MacAware.ScreenBoundsPx(screen);
                 }
             }
             else
@@ -401,7 +401,7 @@ public partial class OcrResultToastWindow : Window
                 area = new PixelRect(0, 0, 1920, 1080);
             }
 
-            double scale = (screen != null && screen.Scaling > 0) ? screen.Scaling : (DesktopScaling > 0 ? DesktopScaling : 1.0);
+            double scale = MacAware.ScreenScaling(screen, MacAware.EffectiveScaling(this) > 0 ? MacAware.EffectiveScaling(this) : 1.0);
 
             double fallbackHeight = _hasPreviewText ? CardHeightFallbackDip : CompactCardHeightFallbackDip;
             // 只有"看得见的卡片"参与贴边排版；窗口比卡片四周各多出一段投影缓冲，定位时要扣回来
@@ -441,7 +441,7 @@ public partial class OcrResultToastWindow : Window
                     break;
             }
 
-            Position = new PixelPoint(cardX - pixelPad, cardY - pixelPad);
+            Position = MacAware.ToWindowPosition(cardX - pixelPad, cardY - pixelPad);
         }
         catch (Exception ex)
         {

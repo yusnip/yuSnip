@@ -20,7 +20,7 @@ internal static class AiPromptPaste
     /// 粘贴按键：Ctrl+V，或 Shift+Insert。判定只在这里写一份，两个 AI 输入框共用。
     /// </summary>
     public static bool IsPasteGesture(KeyEventArgs e) =>
-        (e.Key == Key.V && e.KeyModifiers.HasFlag(KeyModifiers.Control))
+        (e.Key == Key.V && MacAware.IsPrimaryModifier(e.KeyModifiers))
         || (e.Key == Key.Insert && e.KeyModifiers.HasFlag(KeyModifiers.Shift));
 
     /// <summary>

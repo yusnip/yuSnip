@@ -15,10 +15,10 @@ internal static class LongScrollFrameComparer
         try
         {
             var rectangle = new Rectangle(0, 0, first.Width, first.Height);
-            var a = first.LockBits(rectangle, ImageLockMode.ReadOnly, PixelFormat.Format32bppRgb);
+            var a = first.LockBits(rectangle, ImageLockMode.ReadOnly, ScreenCaptureTool.LongScroll.Stitching.ImageStitcher.LockReadFormat);
             try
             {
-                var b = second.LockBits(rectangle, ImageLockMode.ReadOnly, PixelFormat.Format32bppRgb);
+                var b = second.LockBits(rectangle, ImageLockMode.ReadOnly, ScreenCaptureTool.LongScroll.Stitching.ImageStitcher.LockReadFormat);
                 try
                 {
                     const int alongTiles = 12, crossTiles = 8;

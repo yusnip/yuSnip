@@ -8,7 +8,7 @@
         ShowInTaskbar="False" WindowStartupLocation="CenterOwner"
         SystemDecorations="Full" ExtendClientAreaToDecorationsHint="True"
         ExtendClientAreaChromeHints="NoChrome"
-        Background="{DynamicResource SctBackgroundBrush}" FontFamily="Microsoft YaHei UI" FontSize="13.5">
+        Background="{DynamicResource SctBackgroundBrush}" FontFamily="Microsoft YaHei UI, PingFang SC" FontSize="13.5">
     <Window.Styles>
         <StyleInclude Source="/Themes/Workspace.axaml" />
         <StyleInclude Source="/Themes/WorkspaceMenus.axaml" />

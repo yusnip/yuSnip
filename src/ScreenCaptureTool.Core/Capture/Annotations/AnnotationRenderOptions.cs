@@ -84,11 +84,19 @@ public static class AnnotationRenderOptions
     public const float CounterNoteMinFontSize = 12.0f;
 
     /// <summary>序号字体档 → 字体族名。取值必须在 GDI+ 与 Avalonia 两侧都能按同名解析。</summary>
+#if MACOS
+    public static string GetCounterFontFamilyName(CounterFontFamily family) => family switch
+    {
+        CounterFontFamily.Yahei => "PingFang SC",
+        _ => "Helvetica Neue",
+    };
+#else
     public static string GetCounterFontFamilyName(CounterFontFamily family) => family switch
     {
         CounterFontFamily.Yahei => "Microsoft YaHei",
         _ => "Segoe UI",
     };
+#endif
 
     /// <summary>按 <see cref="CounterLatinAdvanceRatio"/> 估算一段文字的宽度（CJK 记全宽）。</summary>
     public static float GetCounterTextWidth(string text, float fontSize)
