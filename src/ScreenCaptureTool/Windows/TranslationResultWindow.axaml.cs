@@ -538,14 +538,7 @@ public partial class TranslationResultWindow : Window
         bool targetEnhanced = BtnEnhanceOcr.IsChecked == true;
         bool wasShowingTranslatedImg = _showingTranslatedImage || _wantTranslatedImage;
 
-        _cts?.Cancel();
-        _cts?.Dispose();
-        _cts = null;
-        _imgTranslateCts?.Cancel();
-        _imgTranslateCts?.Dispose();
-        _imgTranslateCts = null;
-        _imgTranslateTask = null;
-        _autoRefreshTranslatedImageAfterText = false;
+        CancelPendingTranslation();
 
         _enhanceOcrCts?.Cancel();
         _enhanceOcrCts?.Dispose();
@@ -3091,14 +3084,7 @@ public partial class TranslationResultWindow : Window
         bool wasShowingTranslatedImg = _showingTranslatedImage || _wantTranslatedImage;
         SaveCurrentToEngineCache();
 
-        _cts?.Cancel();
-        _cts?.Dispose();
-        _cts = null;
-        _imgTranslateCts?.Cancel();
-        _imgTranslateCts?.Dispose();
-        _imgTranslateCts = null;
-        _imgTranslateTask = null;
-        _autoRefreshTranslatedImageAfterText = false;
+        CancelPendingTranslation();
 
         ApplyEngineKeyToConfig(newKey);
 
@@ -3281,11 +3267,24 @@ public partial class TranslationResultWindow : Window
         }
     }
 
+    private void CancelPendingTranslation()
+    {
+        _cts?.Cancel();
+        _cts?.Dispose();
+        _cts = null;
+        _imgTranslateCts?.Cancel();
+        _imgTranslateCts?.Dispose();
+        _imgTranslateCts = null;
+        _imgTranslateTask = null;
+        _autoRefreshTranslatedImageAfterText = false;
+    }
+
     private void TriggerLanguageChangeTranslate(string nextSrc, string nextTgt)
     {
         _editDebounceTimer?.Stop();
         bool wasImg = _showingTranslatedImage || _wantTranslatedImage;
         SaveCurrentToEngineCache();
+        CancelPendingTranslation();
         _currentSourceLang = nextSrc;
         _currentTargetLang = nextTgt;
         SyncLanguageCombos();
@@ -3296,9 +3295,6 @@ public partial class TranslationResultWindow : Window
             return;
         }
 
-        _cts?.Cancel();
-        _cts?.Dispose();
-        _cts = null;
         ClearInactiveTranslationCache();
         InvalidateTranslatedImageCache(preserveTranslatedTab: wasImg);
         if (wasImg && _hasImage && _sourceImagePng != null)
@@ -3769,7 +3765,7 @@ public partial class TranslationResultWindow : Window
         // Avalonia 11 的 TextBox.TextChanged 存在异步派发：拦截程序赋值后下一帧补发的等价事件，避免误清空 _units 与关闭联动
         if (string.Equals(newText, _mergedSourceText, StringComparison.Ordinal)) return;
 
-        _cts?.Cancel();
+        CancelPendingTranslation();
         _engineCache.Clear();
         _mergedSourceText = newText;
         _mergedSourceParas = SplitParagraphs(_mergedSourceText).ToList();
@@ -3783,6 +3779,14 @@ public partial class TranslationResultWindow : Window
         if (string.IsNullOrWhiteSpace(newText))
         {
             _editDebounceTimer?.Stop();
+            _lineTargetText = _mergedTargetText = string.Empty;
+            _mergedTargetParas.Clear();
+            _sentencePairs = Array.Empty<TranslationTextPair>();
+            TxtTarget.Text = string.Empty;
+            InvalidateTranslatedImageCache();
+            SetLoading(false);
+            SetStatus(string.Empty);
+            RebuildViews();
             return;
         }
         if (_editDebounceTimer == null)

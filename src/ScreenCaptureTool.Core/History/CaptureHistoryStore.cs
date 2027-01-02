@@ -180,110 +180,86 @@ namespace ScreenCaptureTool.Core.History
 
         /// <summary>
         /// 将历史目录从 <paramref name="oldDir"/> 迁移到 <paramref name="newDir"/>（按现有目录结构原样搬移）。
-        /// 目标处已存在同名文件时跳过以避免覆盖；迁移完成后刷新内部缓存并保持元数据隐藏属性。
+        /// 先拒绝目录嵌套和目标冲突；所有文件复制成功后才清理源文件，索引最后写入。
         /// </summary>
         public static (int MovedFiles, int FailedFiles) MigrateDirectory(string oldDir, string newDir)
         {
-            int moved = 0;
-            int failed = 0;
             if (string.IsNullOrWhiteSpace(oldDir) || string.IsNullOrWhiteSpace(newDir))
-                return (0, 0);
-
-            string srcRoot = Path.GetFullPath(oldDir);
-            string dstRoot = Path.GetFullPath(newDir);
-            if (string.Equals(srcRoot, dstRoot, StringComparison.OrdinalIgnoreCase))
-                return (0, 0);
+                return (0, 1);
 
             lock (_lock)
             {
+                var copied = new List<(string Source, string Target)>();
+                var sourceDirs = new List<string>();
+                string srcRoot;
+                string dstRoot;
                 try
                 {
-                    if (!Directory.Exists(srcRoot)) return (0, 0);
-                    Directory.CreateDirectory(dstRoot);
+                    srcRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(oldDir));
+                    dstRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(newDir));
+                    if (string.Equals(srcRoot, dstRoot, StringComparison.OrdinalIgnoreCase) || !Directory.Exists(srcRoot))
+                        return (0, 0);
 
-                    string[] subdirs = { SubdirScreenshots, SubdirLong, SubdirSticker, "thumbs", "clean", "ocr", "贴图存档" };
-                    foreach (string sub in subdirs)
+                    static bool IsInside(string path, string parent)
+                        => path.StartsWith(Path.EndsInDirectorySeparator(parent) ? parent : parent + Path.DirectorySeparatorChar,
+                            StringComparison.OrdinalIgnoreCase);
+
+                    if (IsInside(srcRoot, dstRoot) || IsInside(dstRoot, srcRoot))
+                        throw new IOException("历史目录不能互相包含。");
+                    if (File.Exists(Path.Combine(dstRoot, "index.ini")))
+                        throw new IOException("目标目录已有历史索引。");
+
+                    void CopyEntry(string source)
                     {
-                        string srcSub = Path.Combine(srcRoot, sub);
-                        if (!Directory.Exists(srcSub)) continue;
-                        string dstSub = Path.Combine(dstRoot, sub);
-                        MoveDirectoryTree(srcSub, dstSub, ref moved, ref failed);
+                        string target = Path.Combine(dstRoot, Path.GetRelativePath(srcRoot, source));
+                        EnsureParentDirectory(target);
+                        File.Copy(source, target, overwrite: false);
+                        copied.Add((source, target));
                     }
 
-                    string[] rootFiles = { "index.ini", "active_stickers_session.json", "ocr_tried.txt" };
-                    foreach (string name in rootFiles)
+                    void CopyTree(string dir)
                     {
-                        string srcFile = Path.Combine(srcRoot, name);
-                        if (!File.Exists(srcFile)) continue;
-                        string dstFile = Path.Combine(dstRoot, name);
-                        MoveFileSafe(srcFile, dstFile, overwrite: false, ref moved, ref failed);
+                        if ((File.GetAttributes(dir) & FileAttributes.ReparsePoint) != 0)
+                            throw new IOException("历史目录内含目录链接，无法安全迁移。");
+                        sourceDirs.Add(dir);
+                        foreach (string file in Directory.EnumerateFiles(dir)) CopyEntry(file);
+                        foreach (string sub in Directory.EnumerateDirectories(dir)) CopyTree(sub);
                     }
 
+                    foreach (string sub in new[] { SubdirScreenshots, SubdirLong, SubdirSticker, "thumbs", "clean", "ocr", "贴图存档" })
+                    {
+                        string dir = Path.Combine(srcRoot, sub);
+                        if (Directory.Exists(dir)) CopyTree(dir);
+                    }
+                    foreach (string name in new[] { "active_stickers_session.json", "ocr_tried.txt", "index.ini" })
+                    {
+                        string file = Path.Combine(srcRoot, name);
+                        if (File.Exists(file)) CopyEntry(file);
+                    }
                     EnsureInternalMetadataHidden(dstRoot);
                 }
                 catch (Exception ex)
                 {
+                    // 只撤回本轮成功创建的副本，不能删除既有的同名文件。
+                    foreach (var entry in copied) TryDeleteFile(entry.Target);
                     AppLogger.Warn("CaptureHistoryStore.MigrateDirectory 失败：" + ex.Message);
-                    failed++;
+                    return (0, 1);
                 }
-                finally
-                {
-                    _cachedConfiguredDir = null;
-                    _cachedResolvedDir = null;
-                    _loaded = false;
-                    _loadedDirectory = null;
-                    _layoutMigrated = false;
-                    _items.Clear();
-                }
-            }
 
-            AppLogger.Info($"CaptureHistoryStore: 历史目录迁移完成 {srcRoot} -> {dstRoot}（成功 {moved}，跳过/失败 {failed}）");
-            return (moved, failed);
-        }
-
-        private static void MoveDirectoryTree(string srcDir, string dstDir, ref int moved, ref int failed)
-        {
-            Directory.CreateDirectory(dstDir);
-            foreach (string file in Directory.GetFiles(srcDir))
-            {
-                string dstFile = Path.Combine(dstDir, Path.GetFileName(file));
-                MoveFileSafe(file, dstFile, overwrite: false, ref moved, ref failed);
-            }
-            foreach (string sub in Directory.GetDirectories(srcDir))
-            {
-                string dstSub = Path.Combine(dstDir, Path.GetFileName(sub));
-                MoveDirectoryTree(sub, dstSub, ref moved, ref failed);
-            }
-            try
-            {
-                if (Directory.GetFileSystemEntries(srcDir).Length == 0)
-                    Directory.Delete(srcDir, false);
-            }
-            catch { }
-        }
-
-        private static void MoveFileSafe(string srcFile, string dstFile, bool overwrite, ref int moved, ref int failed)
-        {
-            try
-            {
-                if (!overwrite && File.Exists(dstFile)) return;
-                EnsureParentDirectory(dstFile);
-                try
+                foreach (var entry in copied) TryDeleteFile(entry.Source);
+                // 逆序尝试清理已清空的源子目录，保留非空目录以免误删用户额外文件
+                for (int i = sourceDirs.Count - 1; i >= 0; i--)
                 {
-                    File.Move(srcFile, dstFile, overwrite);
+                    try
+                    {
+                        if (Directory.Exists(sourceDirs[i]) && Directory.GetFileSystemEntries(sourceDirs[i]).Length == 0)
+                            Directory.Delete(sourceDirs[i], false);
+                    }
+                    catch { }
                 }
-                catch (IOException)
-                {
-                    // 跨盘符移动时兜底：复制后删源
-                    File.Copy(srcFile, dstFile, overwrite);
-                    File.Delete(srcFile);
-                }
-                moved++;
-            }
-            catch (Exception ex)
-            {
-                AppLogger.Warn("CaptureHistoryStore.MoveFileSafe 失败 " + srcFile + "：" + ex.Message);
-                failed++;
+                InvalidateDirectoryCache();
+                AppLogger.Info($"CaptureHistoryStore: 历史目录迁移完成 {srcRoot} -> {dstRoot}（成功 {copied.Count}，失败 0）");
+                return (copied.Count, 0);
             }
         }
 
@@ -1303,15 +1279,18 @@ namespace ScreenCaptureTool.Core.History
 
         /// <summary>
         /// 删除一条记录的图片文件（须在 <see cref="_lock"/> 内调用）。
-        /// 全图与缩略图的**所有候选位置**都删一遍：搬迁半途失败时新旧两处可能同时有文件，只删一处会留孤儿。
+        /// 自定义文件名仅在所属分类内删除，避免误删另一分类里的同名文件；旧版按全局 ID 命名的文件仍检查多处。
         /// </summary>
         private static void DeleteFilesNoLock(CaptureHistoryItem item)
         {
             if (!string.IsNullOrWhiteSpace(item.FileName))
             {
-                foreach (string p in CandidatePathsByName(HistoryDirectory, item.FileName)) TryDeleteFile(p);
+                TryDeleteFile(GetFullImagePath(item.Id, item.Source, item.FileName));
             }
-            foreach (string p in FullImageCandidates(item.Id)) TryDeleteFile(p);
+            else
+            {
+                foreach (string p in FullImageCandidates(item.Id)) TryDeleteFile(p);
+            }
             foreach (string t in ThumbCandidates(item.Id)) TryDeleteFile(t);
             // 存档必须跟着条目一起走：条目没了存档还在，"恢复上次关闭的贴图"就会恢复出
             // 一张找不到底图的孤儿（贴图侧按 id 去 history/贴图存档/ 取 JSON，不校验 PNG 是否存在）。
