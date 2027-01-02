@@ -2745,46 +2745,47 @@ public sealed class CaptureSession
             }
         }
 
-        /// <summary>把持久化的"上次标注工具"键名解析为工具枚举；无记录时返回 None。</summary>
-        AnnotationTool ResolveLastAnnotationTool()
+        /// <summary>把工具键名解析为标注工具枚举（忽略大小写）；无法识别时返回 None。</summary>
+        static AnnotationTool ResolveAnnotationToolKey(string? toolKey)
         {
-            if (string.IsNullOrWhiteSpace(_settings.LastAnnotationTool)) return AnnotationTool.None;
-            return _settings.LastAnnotationTool switch
+            if (string.IsNullOrWhiteSpace(toolKey)) return AnnotationTool.None;
+            return toolKey.Trim().ToLowerInvariant() switch
             {
-                "Brush" => AnnotationTool.Brush,
-                "Arrow" => AnnotationTool.Arrow,
-                "Rectangle" => AnnotationTool.Rectangle,
-                "Text" => AnnotationTool.Text,
-                "Mosaic" => AnnotationTool.Mosaic,
-                "Spotlight" => AnnotationTool.Spotlight,
-                "Counter" => AnnotationTool.Counter,
-                "Eraser" => AnnotationTool.Eraser,
+                "brush" => AnnotationTool.Brush,
+                "arrow" => AnnotationTool.Arrow,
+                "rectangle" => AnnotationTool.Rectangle,
+                "text" => AnnotationTool.Text,
+                "mosaic" => AnnotationTool.Mosaic,
+                "spotlight" => AnnotationTool.Spotlight,
+                "counter" => AnnotationTool.Counter,
+                "eraser" => AnnotationTool.Eraser,
                 _ => AnnotationTool.None,
             };
         }
 
-        void TryApplyLastAnnotationTool()
+        void TryApplyInitialAnnotationTool()
         {
-            if (!_settings.ReuseLastAnnotationTool) return;
+            string targetKey = _settings.ResolveInitialToolKey();
+            if (string.IsNullOrEmpty(targetKey)) return;
             if (!hasManualSelection || !selection.HasSelection) return;
 
-            if (string.Equals(_settings.LastAnnotationTool, "Watermark", StringComparison.Ordinal))
+            if (string.Equals(targetKey, "Watermark", StringComparison.OrdinalIgnoreCase))
             {
                 if (!window.WatermarkEnabled) window.RequestWatermark();
                 return;
             }
-            if (string.Equals(_settings.LastAnnotationTool, "Record", StringComparison.Ordinal))
+            if (string.Equals(targetKey, "Record", StringComparison.OrdinalIgnoreCase))
             {
                 if (!string.Equals(window.ActiveToolKey, "Record", StringComparison.OrdinalIgnoreCase))
                     window.RequestRecord();
                 return;
             }
 
-            AnnotationTool toolToApply = ResolveLastAnnotationTool();
+            AnnotationTool toolToApply = ResolveAnnotationToolKey(targetKey);
             if (toolToApply != AnnotationTool.None)
             {
                 ForceAnnotationTool(toolToApply);
-                if (AppLogger.DetailedLoggingEnabled) AppLogger.Debug("CaptureSession: 已自动沿用上次标注工具=" + toolToApply);
+                if (AppLogger.DetailedLoggingEnabled) AppLogger.Debug("CaptureSession: 已自动应用初始工具=" + toolToApply);
             }
         }
 
@@ -6048,7 +6049,7 @@ public sealed class CaptureSession
                         {
                             UpdateSelectionVisualImmediate(selection.Region, true);
                             if (AppLogger.DetailedLoggingEnabled) AppLogger.Debug("CaptureSession.PointerReleased: 手动选区完成，Region=" + selection.Region);
-                            TryApplyLastAnnotationTool();
+                            TryApplyInitialAnnotationTool();
                             TryAutoScanQrForSelection();
                         }
                     }
@@ -6068,7 +6069,7 @@ public sealed class CaptureSession
                             {
                                 UpdateSelectionVisualImmediate(selection.Region, true);
                                 if (AppLogger.DetailedLoggingEnabled) AppLogger.Debug("CaptureSession.PointerReleased: 点击高亮元素完成选区，Region=" + selection.Region);
-                                TryApplyLastAnnotationTool();
+                                TryApplyInitialAnnotationTool();
                                 TryAutoScanQrForSelection();
                             }
                             e.Handled = true;
@@ -6471,21 +6472,29 @@ public sealed class CaptureSession
                         ToggleRecordTool();
                         toggled = true;
                     }
-                    else if (string.Equals(_settings.LastAnnotationTool, "Watermark", StringComparison.Ordinal))
-                    {
-                        toggled = window.RequestWatermark();
-                    }
-                    else if (string.Equals(_settings.LastAnnotationTool, "Record", StringComparison.Ordinal))
-                    {
-                        toggled = window.RequestRecord();
-                    }
                     else
                     {
-                        AnnotationTool lastTool = ResolveLastAnnotationTool();
-                        if (lastTool != AnnotationTool.None)
+                        string candidateKey = !string.IsNullOrWhiteSpace(_settings.LastAnnotationTool)
+                            ? _settings.LastAnnotationTool
+                            : (AppSettings.NormalizeInitialAnnotationToolMode(_settings.InitialAnnotationToolMode) == AppSettings.InitialToolModeDefault
+                                ? AppSettings.NormalizeDefaultAnnotationTool(_settings.DefaultAnnotationTool)
+                                : "");
+                        if (string.Equals(candidateKey, "Watermark", StringComparison.OrdinalIgnoreCase))
                         {
-                            SetAnnotationTool(lastTool);
-                            toggled = true;
+                            toggled = window.RequestWatermark();
+                        }
+                        else if (string.Equals(candidateKey, "Record", StringComparison.OrdinalIgnoreCase))
+                        {
+                            toggled = window.RequestRecord();
+                        }
+                        else
+                        {
+                            AnnotationTool lastTool = ResolveAnnotationToolKey(candidateKey);
+                            if (lastTool != AnnotationTool.None)
+                            {
+                                SetAnnotationTool(lastTool);
+                                toggled = true;
+                            }
                         }
                     }
 
@@ -7028,7 +7037,7 @@ public sealed class CaptureSession
                 else
                 {
                     EndSelectionTransform();
-                    TryApplyLastAnnotationTool();
+                    TryApplyInitialAnnotationTool();
                     TryAutoScanQrForSelection();
                 }
                 UpdateGuidelines();

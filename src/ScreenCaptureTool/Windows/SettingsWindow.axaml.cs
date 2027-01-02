@@ -30,6 +30,25 @@ using NativeMethods = ScreenCaptureTool.Platform.NativeMethods;
 
 namespace ScreenCaptureTool.Windows;
 
+/// <summary>「设置 > 标注」默认工具选择项定义。</summary>
+public sealed class DefaultAnnotationToolOption
+{
+    public string Key { get; }
+    public string Name { get; }
+    public Geometry IconGeometry { get; }
+    public bool IsFill { get; }
+    public bool IsFeatureMode { get; }
+
+    public DefaultAnnotationToolOption(string key, string name, Geometry iconGeometry, bool isFill, bool isFeatureMode = false)
+    {
+        Key = key;
+        Name = name;
+        IconGeometry = iconGeometry;
+        IsFill = isFill;
+        IsFeatureMode = isFeatureMode;
+    }
+}
+
 /// <summary>设置窗口分页枚举。</summary>
 public enum SettingsPage
 {
@@ -1059,11 +1078,16 @@ public partial class SettingsWindow : Window
             RadShowCaptureHintsOn.IsChecked = s.ShowCaptureHints;
             RadShowCaptureHintsOff.IsChecked = !s.ShowCaptureHints;
         }
-        if (RadReuseLastAnnotationToolOn != null)
+        EnsureDefaultToolPickerBuilt();
+        SelectDefaultAnnotationTool(s.DefaultAnnotationTool, save: false);
+        string initialToolMode = AppSettings.NormalizeInitialAnnotationToolMode(s.InitialAnnotationToolMode);
+        if (RadInitialToolOff != null && RadInitialToolLast != null && RadInitialToolDefault != null)
         {
-            RadReuseLastAnnotationToolOn.IsChecked = s.ReuseLastAnnotationTool;
-            RadReuseLastAnnotationToolOff.IsChecked = !s.ReuseLastAnnotationTool;
+            RadInitialToolOff.IsChecked = initialToolMode == AppSettings.InitialToolModeOff;
+            RadInitialToolLast.IsChecked = initialToolMode == AppSettings.InitialToolModeLast;
+            RadInitialToolDefault.IsChecked = initialToolMode == AppSettings.InitialToolModeDefault;
         }
+        UpdateInitialToolUiState();
         if (RadCounterRenumberOn != null)
         {
             RadCounterRenumberOn.IsChecked = s.CounterRenumberOnDelete;
@@ -1438,8 +1462,9 @@ public partial class SettingsWindow : Window
         if (RadShowCaptureHintsOff != null) RadShowCaptureHintsOff.IsCheckedChanged += (_, _) => AutoSaveSettings();
         if (RadShowCaptureHintsOn != null) RadShowCaptureHintsOn.IsCheckedChanged += (_, _) => AutoSaveSettings();
 
-        if (RadReuseLastAnnotationToolOff != null) RadReuseLastAnnotationToolOff.IsCheckedChanged += (_, _) => AutoSaveSettings();
-        if (RadReuseLastAnnotationToolOn != null) RadReuseLastAnnotationToolOn.IsCheckedChanged += (_, _) => AutoSaveSettings();
+        if (RadInitialToolOff != null) RadInitialToolOff.IsCheckedChanged += (_, _) => { UpdateInitialToolUiState(); AutoSaveSettings(); };
+        if (RadInitialToolLast != null) RadInitialToolLast.IsCheckedChanged += (_, _) => { UpdateInitialToolUiState(); AutoSaveSettings(); };
+        if (RadInitialToolDefault != null) RadInitialToolDefault.IsCheckedChanged += (_, _) => { UpdateInitialToolUiState(); AutoSaveSettings(); };
         if (RadCounterRenumberOff != null) RadCounterRenumberOff.IsCheckedChanged += (_, _) => AutoSaveSettings();
         if (RadCounterRenumberOn != null) RadCounterRenumberOn.IsCheckedChanged += (_, _) => AutoSaveSettings();
         if (RadCounterRememberOff != null) RadCounterRememberOff.IsCheckedChanged += (_, _) => AutoSaveSettings();
@@ -1694,7 +1719,14 @@ public partial class SettingsWindow : Window
             _settings.GuidelineMode = ReadTriStateMode(RadGuidelineModeOff, RadGuidelineModeHoldAlt, RadGuidelineModeAlways, _settings.GuidelineMode);
             _settings.CrosshairMode = ReadTriStateMode(RadCrosshairModeOff, RadCrosshairModeHoldAlt, RadCrosshairModeAlways, _settings.CrosshairMode);
             if (RadShowCaptureHintsOn != null) _settings.ShowCaptureHints = RadShowCaptureHintsOn.IsChecked == true;
-            if (RadReuseLastAnnotationToolOn != null) _settings.ReuseLastAnnotationTool = RadReuseLastAnnotationToolOn.IsChecked == true;
+            if (RadInitialToolDefault?.IsChecked == true)
+                _settings.InitialAnnotationToolMode = AppSettings.InitialToolModeDefault;
+            else if (RadInitialToolLast?.IsChecked == true)
+                _settings.InitialAnnotationToolMode = AppSettings.InitialToolModeLast;
+            else if (RadInitialToolOff?.IsChecked == true)
+                _settings.InitialAnnotationToolMode = AppSettings.InitialToolModeOff;
+            _settings.ReuseLastAnnotationTool = _settings.InitialAnnotationToolMode == AppSettings.InitialToolModeLast;
+            _settings.DefaultAnnotationTool = AppSettings.NormalizeDefaultAnnotationTool(_selectedDefaultAnnotationTool);
             if (RadCounterRenumberOn != null) _settings.CounterRenumberOnDelete = RadCounterRenumberOn.IsChecked == true;
             if (RadCounterRememberOn != null) _settings.CounterRememberStyle = RadCounterRememberOn.IsChecked == true;
 
@@ -8516,10 +8548,10 @@ public partial class SettingsWindow : Window
             Id = "annot.reuse_tool",
             Page = SettingsPage.Annot,
             Category = "标注",
-            Title = "记忆上次标注工具",
-            Description = "再次启动截图时自动延续选用上一次关闭前所选的标注工具。",
-            Keywords = "jiyi reuse last 标注工具 保持工具 记忆上次 沿用上次标注工具",
-            GetTarget = () => RadReuseLastAnnotationToolOff
+            Title = "初始工具",
+            Description = "建立选区或进入贴图标注时关闭、沿用上次用过的工具，或固定启用自定义默认工具（含水印与录屏）。",
+            Keywords = "chushi moren jiyi reuse last default 初始工具 默认工具 标注工具 保持工具 记忆上次 沿用上次标注工具 录屏 水印",
+            GetTarget = () => RadInitialToolOff
         });
         _searchIndex.Add(new SettingSearchItem
         {
@@ -10090,6 +10122,164 @@ public partial class SettingsWindow : Window
         catch (Exception ex)
         {
             ShowError("导入失败：" + ex.Message);
+        }
+    }
+
+    private static readonly DefaultAnnotationToolOption[] DefaultAnnotationToolOptions = BuildDefaultAnnotationToolOptions();
+    private string _selectedDefaultAnnotationTool = AppSettings.DefaultInitialAnnotationTool;
+    private readonly Dictionary<string, Button> _defaultToolOptionButtons = new(StringComparer.OrdinalIgnoreCase);
+    private long _defaultToolPopupClosedTick;
+
+    private static DefaultAnnotationToolOption[] BuildDefaultAnnotationToolOptions()
+    {
+        var specs = new (string Key, string RegistryId, string Name, bool IsFeatureMode)[]
+        {
+            ("Brush", "brush", "画笔", false),
+            ("Arrow", "arrow", "箭头", false),
+            ("Rectangle", "rectangle", "形状", false),
+            ("Text", "text", "文本", false),
+            ("Counter", "counter", "序号", false),
+            ("Mosaic", "mosaic", "马赛克", false),
+            ("Spotlight", "spotlight", "聚光灯", false),
+            ("Eraser", "eraser", "橡皮擦", false),
+            ("Watermark", "watermark", "水印", true),
+            ("Record", "record", "录屏", true),
+        };
+
+        var list = new List<DefaultAnnotationToolOption>(specs.Length);
+        foreach (var (key, registryId, name, isFeatureMode) in specs)
+        {
+            var info = ToolbarRegistry.Find(registryId);
+            Geometry geometry = info != null && !string.IsNullOrWhiteSpace(info.IconPath)
+                ? Geometry.Parse(info.IconPath)
+                : Geometry.Parse("M 4 4 H 20 V 20 H 4 Z");
+            list.Add(new DefaultAnnotationToolOption(key, name, geometry, info?.IsFill == true, isFeatureMode));
+        }
+        return list.ToArray();
+    }
+
+    private void EnsureDefaultToolPickerBuilt()
+    {
+        if (_defaultToolOptionButtons.Count > 0) return;
+        if (GridDefaultAnnotTools == null || GridDefaultFeatureTools == null) return;
+
+        foreach (var opt in DefaultAnnotationToolOptions)
+        {
+            var iconPath = new Avalonia.Controls.Shapes.Path
+            {
+                Data = opt.IconGeometry
+            };
+            iconPath.Classes.Add(opt.IsFill ? "toolPickerOptFill" : "toolPickerOptStroke");
+
+            var label = new TextBlock { Text = opt.Name };
+            label.Classes.Add("toolPickerOptText");
+
+            var row = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 7,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            row.Children.Add(iconPath);
+            row.Children.Add(label);
+
+            var btn = new Button
+            {
+                Content = row,
+                Tag = opt.Key
+            };
+            btn.Classes.Add("toolPickerOption");
+            string capturedKey = opt.Key;
+            btn.Click += (_, _) =>
+            {
+                SelectDefaultAnnotationTool(capturedKey, save: true);
+                if (DefaultToolPickerPopup != null)
+                    DefaultToolPickerPopup.IsOpen = false;
+            };
+
+            _defaultToolOptionButtons[opt.Key] = btn;
+            if (opt.IsFeatureMode)
+                GridDefaultFeatureTools.Children.Add(btn);
+            else
+                GridDefaultAnnotTools.Children.Add(btn);
+        }
+    }
+
+    private void SelectDefaultAnnotationTool(string key, bool save)
+    {
+        string normalized = AppSettings.NormalizeDefaultAnnotationTool(key);
+        _selectedDefaultAnnotationTool = normalized;
+
+        var opt = DefaultAnnotationToolOptions.FirstOrDefault(o =>
+            string.Equals(o.Key, normalized, StringComparison.OrdinalIgnoreCase))
+            ?? DefaultAnnotationToolOptions[1];
+
+        if (TxtDefaultToolName != null)
+            TxtDefaultToolName.Text = opt.Name;
+        if (IconDefaultToolStroke != null)
+        {
+            IconDefaultToolStroke.Data = opt.IconGeometry;
+            IconDefaultToolStroke.IsVisible = !opt.IsFill;
+        }
+        if (IconDefaultToolFill != null)
+        {
+            IconDefaultToolFill.Data = opt.IconGeometry;
+            IconDefaultToolFill.IsVisible = opt.IsFill;
+        }
+
+        foreach (var kvp in _defaultToolOptionButtons)
+        {
+            kvp.Value.Classes.Set("selected", string.Equals(kvp.Key, normalized, StringComparison.OrdinalIgnoreCase));
+        }
+
+        UpdateInitialToolUiState();
+        if (save && !_isLoading)
+            AutoSaveSettings();
+    }
+
+    private void OnDefaultToolPickerTriggerClick(object? sender, RoutedEventArgs e)
+    {
+        if (DefaultToolPickerPopup == null) return;
+        if (Environment.TickCount64 - _defaultToolPopupClosedTick < 220) return;
+        EnsureDefaultToolPickerBuilt();
+        DefaultToolPickerPopup.IsOpen = true;
+        BtnDefaultToolPicker?.Classes.Set("open", true);
+    }
+
+    private void OnDefaultToolPickerPopupClosed(object? sender, EventArgs e)
+    {
+        _defaultToolPopupClosedTick = Environment.TickCount64;
+        BtnDefaultToolPicker?.Classes.Set("open", false);
+    }
+
+    private void UpdateInitialToolUiState()
+    {
+        bool isDefault = RadInitialToolDefault?.IsChecked == true;
+        bool isLast = RadInitialToolLast?.IsChecked == true;
+        if (PnlDefaultAnnotationTool != null)
+            PnlDefaultAnnotationTool.IsVisible = isDefault;
+        if (!isDefault && DefaultToolPickerPopup?.IsOpen == true)
+            DefaultToolPickerPopup.IsOpen = false;
+
+        if (TxtInitialToolHint == null) return;
+        if (isLast)
+        {
+            TxtInitialToolHint.Text = "建立选区时自动选用上次用过的工具。";
+        }
+        else if (isDefault)
+        {
+            var opt = DefaultAnnotationToolOptions.FirstOrDefault(o =>
+                string.Equals(o.Key, _selectedDefaultAnnotationTool, StringComparison.OrdinalIgnoreCase));
+            if (opt?.Key == "Record")
+                TxtInitialToolHint.Text = "建立选区时自动切到「录屏」并展开录屏参数条（贴图侧自动忽略）。";
+            else if (opt?.Key == "Watermark")
+                TxtInitialToolHint.Text = "建立选区时自动启用「水印」并展开水印参数条（贴图侧自动忽略）。";
+            else
+                TxtInitialToolHint.Text = $"建立选区时固定启用「{opt?.Name ?? "箭头"}」标注工具。";
+        }
+        else
+        {
+            TxtInitialToolHint.Text = "建立选区后不自动选中工具，保持选区微调状态。";
         }
     }
 }

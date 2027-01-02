@@ -77,10 +77,59 @@ namespace ScreenCaptureTool.Core
         public int SelectionBorderColorArgb = DefaultSelectionBorderColorArgb;
         /// <summary>截图选框边框粗细（像素，0~5，步进 1，默认 2px；0px 表示不画选框）。全局记忆，改动入口在设置页「工具栏与样式」。</summary>
         public int SelectionBorderThickness = DefaultSelectionBorderThickness;
-        /// <summary>截图时是否自动选用上次使用的标注工具（默认 false 关闭）。</summary>
+        /// <summary>初始工具模式：Off 关闭 | Last 沿用上次 | Default 使用默认。</summary>
+        public const string InitialToolModeOff = "Off";
+        public const string InitialToolModeLast = "Last";
+        public const string InitialToolModeDefault = "Default";
+        /// <summary>默认初始工具出厂值：箭头。</summary>
+        public const string DefaultInitialAnnotationTool = "Arrow";
+        /// <summary>截图时是否自动选用上次使用的标注工具（旧配置兼容镜像，真源见 <see cref="InitialAnnotationToolMode"/>）。</summary>
         public bool ReuseLastAnnotationTool = false;
-        /// <summary>上次使用的标注工具标识（如 "Brush", "Arrow", "Rectangle", "Text", "Mosaic", "Spotlight", "Counter"）。</summary>
+        /// <summary>建立选区或进入贴图标注时的初始工具模式（Off / Last / Default，默认 Off）。</summary>
+        public string InitialAnnotationToolMode = InitialToolModeOff;
+        /// <summary>仅加载期记录 settings.ini 中是否显式出现 InitialAnnotationToolMode，防止按字母序重排的旧镜像键覆写真源。</summary>
+        private bool initialAnnotationToolModeInFile = false;
+        /// <summary>当 <see cref="InitialAnnotationToolMode"/> 为 Default 时固定启用的工具键名。</summary>
+        public string DefaultAnnotationTool = DefaultInitialAnnotationTool;
+        /// <summary>上次使用的标注工具标识（如 "Brush", "Arrow", "Rectangle", "Text", "Mosaic", "Spotlight", "Counter", "Eraser", "Watermark", "Record"）。</summary>
         public string LastAnnotationTool = "";
+
+        public static string NormalizeInitialAnnotationToolMode(string raw)
+        {
+            if (string.Equals(raw, InitialToolModeLast, StringComparison.OrdinalIgnoreCase)) return InitialToolModeLast;
+            if (string.Equals(raw, InitialToolModeDefault, StringComparison.OrdinalIgnoreCase)) return InitialToolModeDefault;
+            return InitialToolModeOff;
+        }
+
+        public static string NormalizeDefaultAnnotationTool(string raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) return DefaultInitialAnnotationTool;
+            return raw.Trim().ToLowerInvariant() switch
+            {
+                "brush" => "Brush",
+                "arrow" => "Arrow",
+                "rectangle" => "Rectangle",
+                "text" => "Text",
+                "counter" => "Counter",
+                "mosaic" => "Mosaic",
+                "spotlight" => "Spotlight",
+                "eraser" => "Eraser",
+                "watermark" => "Watermark",
+                "record" => "Record",
+                _ => DefaultInitialAnnotationTool,
+            };
+        }
+
+        /// <summary>按当前模式解析建立选区/进入贴图标注时要启用的工具键名；关闭或无记录时返回空串。</summary>
+        public string ResolveInitialToolKey()
+        {
+            string mode = NormalizeInitialAnnotationToolMode(InitialAnnotationToolMode);
+            if (mode == InitialToolModeLast)
+                return string.IsNullOrWhiteSpace(LastAnnotationTool) ? "" : LastAnnotationTool.Trim();
+            if (mode == InitialToolModeDefault)
+                return NormalizeDefaultAnnotationTool(DefaultAnnotationTool);
+            return "";
+        }
         /// <summary>截图与主工具栏智能抠图默认使用的模型：General 通用 (U²-NetP) | Portrait 人像 (MODNet)。</summary>
         public string MattingDefaultModel = MattingModelGeneral;
         /// <summary>智能抠图结果的去向：Clipboard 写入剪贴板 | Sticker 生成贴图 | ClipboardAndSticker 剪贴板并贴图（默认）。对截图工具栏/快捷键、贴图右键菜单与脚本指令的所有抠图入口生效。</summary>
@@ -1270,7 +1319,10 @@ namespace ScreenCaptureTool.Core
                 lines.Add("SelectionBorderStyle=" + NormalizeSelectionBorderStyle(SelectionBorderStyle));
                 lines.Add("SelectionBorderColorArgb=" + SelectionBorderColorArgb.ToString(System.Globalization.CultureInfo.InvariantCulture));
                 lines.Add("SelectionBorderThickness=" + NormalizeSelectionBorderThickness(SelectionBorderThickness).ToString(System.Globalization.CultureInfo.InvariantCulture));
-                lines.Add("ReuseLastAnnotationTool=" + ReuseLastAnnotationTool.ToString());
+                string normalizedInitialToolMode = NormalizeInitialAnnotationToolMode(InitialAnnotationToolMode);
+                lines.Add("ReuseLastAnnotationTool=" + (normalizedInitialToolMode == InitialToolModeLast).ToString());
+                lines.Add("InitialAnnotationToolMode=" + normalizedInitialToolMode);
+                lines.Add("DefaultAnnotationTool=" + NormalizeDefaultAnnotationTool(DefaultAnnotationTool));
                 lines.Add("LastAnnotationTool=" + (LastAnnotationTool ?? ""));
                 lines.Add("MattingDefaultModel=" + NormalizeMattingDefaultModel(MattingDefaultModel));
                 lines.Add("MattingResultDestination=" + NormalizeMattingResult(MattingResultDestination));
@@ -1609,7 +1661,9 @@ namespace ScreenCaptureTool.Core
             SelectionBorderStyle = NormalizeSelectionBorderStyle(other.SelectionBorderStyle);
             SelectionBorderColorArgb = other.SelectionBorderColorArgb;
             SelectionBorderThickness = NormalizeSelectionBorderThickness(other.SelectionBorderThickness);
-            ReuseLastAnnotationTool = other.ReuseLastAnnotationTool;
+            InitialAnnotationToolMode = NormalizeInitialAnnotationToolMode(other.InitialAnnotationToolMode);
+            ReuseLastAnnotationTool = InitialAnnotationToolMode == InitialToolModeLast;
+            DefaultAnnotationTool = NormalizeDefaultAnnotationTool(other.DefaultAnnotationTool);
             LastAnnotationTool = other.LastAnnotationTool ?? "";
             MattingDefaultModel = NormalizeMattingDefaultModel(other.MattingDefaultModel);
             MattingResultDestination = NormalizeMattingResult(other.MattingResultDestination);
@@ -1948,7 +2002,22 @@ namespace ScreenCaptureTool.Core
             else if (string.Equals(key, "ReuseLastAnnotationTool", StringComparison.OrdinalIgnoreCase))
             {
                 bool v;
-                if (bool.TryParse(value, out v)) ReuseLastAnnotationTool = v;
+                if (bool.TryParse(value, out v))
+                {
+                    ReuseLastAnnotationTool = v;
+                    if (!initialAnnotationToolModeInFile)
+                        InitialAnnotationToolMode = v ? InitialToolModeLast : InitialToolModeOff;
+                }
+            }
+            else if (string.Equals(key, "InitialAnnotationToolMode", StringComparison.OrdinalIgnoreCase))
+            {
+                initialAnnotationToolModeInFile = true;
+                InitialAnnotationToolMode = NormalizeInitialAnnotationToolMode(value);
+                ReuseLastAnnotationTool = InitialAnnotationToolMode == InitialToolModeLast;
+            }
+            else if (string.Equals(key, "DefaultAnnotationTool", StringComparison.OrdinalIgnoreCase))
+            {
+                DefaultAnnotationTool = NormalizeDefaultAnnotationTool(value);
             }
             else if (string.Equals(key, "LastAnnotationTool", StringComparison.OrdinalIgnoreCase))
             {
