@@ -20,8 +20,10 @@ internal sealed class SharedKeyboardInput : IDisposable
     private bool _draining;
     internal bool IsKeyboardRegistered => _registered;
     internal bool IsMouseRegistered => _mouseRegistered;
+    internal long RegisteredAtTick;
     internal readonly HashSet<uint> Held = [];
     internal readonly Dictionary<uint, ActionMouseKey> HeldKeys = [];
+    internal readonly Dictionary<uint, long> HeldLastDownTick = [];
     internal readonly HashSet<uint> Handled = [];
     internal readonly HashSet<uint> SeenByHook = [];
     internal readonly HashSet<ActionMouseButton> MouseHeld = [];
@@ -42,7 +44,53 @@ internal sealed class SharedKeyboardInput : IDisposable
             return;
         }
         _registered = enabled;
-        Held.Clear(); HeldKeys.Clear(); Pending.Clear(); Handled.Clear(); SeenByHook.Clear();
+        RegisteredAtTick = enabled ? Environment.TickCount64 : 0;
+        Held.Clear(); HeldKeys.Clear(); HeldLastDownTick.Clear(); Pending.Clear(); Handled.Clear(); SeenByHook.Clear();
+    }
+
+    internal void ClearTransientState()
+    {
+        Held.Clear();
+        HeldKeys.Clear();
+        HeldLastDownTick.Clear();
+        Pending.Clear();
+        Handled.Clear();
+        SeenByHook.Clear();
+        MouseHeld.Clear();
+    }
+
+    /// <summary>休眠唤醒或解锁后重新注册已启用的 Raw Input 设备，避免驱动/HID 重置后收不到物理事件。</summary>
+    internal void ForceReRegister()
+    {
+        if (_registered)
+        {
+            var removeKb = new Device { UsagePage = 1, Usage = 6, Flags = 1u, Target = 0 };
+            RegisterRawInputDevices(ref removeKb, 1, (uint)Marshal.SizeOf<Device>());
+            var addKb = new Device { UsagePage = 1, Usage = 6, Flags = 0x100u, Target = _window };
+            if (!RegisterRawInputDevices(ref addKb, 1, (uint)Marshal.SizeOf<Device>()))
+            {
+                _registered = false;
+                RegisteredAtTick = 0;
+                AppLogger.Warn("共享键盘物理监听重注册失败，错误码：" + Marshal.GetLastWin32Error());
+            }
+            else
+            {
+                RegisteredAtTick = Environment.TickCount64;
+            }
+            Held.Clear(); HeldKeys.Clear(); HeldLastDownTick.Clear(); Pending.Clear(); Handled.Clear(); SeenByHook.Clear();
+        }
+        if (_mouseRegistered)
+        {
+            var removeMouse = new Device { UsagePage = 1, Usage = 2, Flags = 1u, Target = 0 };
+            RegisterRawInputDevices(ref removeMouse, 1, (uint)Marshal.SizeOf<Device>());
+            var addMouse = new Device { UsagePage = 1, Usage = 2, Flags = 0x100u, Target = _window };
+            if (!RegisterRawInputDevices(ref addMouse, 1, (uint)Marshal.SizeOf<Device>()))
+            {
+                _mouseRegistered = false;
+                AppLogger.Warn("共享鼠标物理监听重注册失败，错误码：" + Marshal.GetLastWin32Error());
+            }
+            MouseHeld.Clear();
+        }
     }
 
     internal void ConfigureMouse(bool enabled)

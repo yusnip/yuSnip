@@ -1129,5 +1129,31 @@ namespace ScreenCaptureTool.Platform
 
         /// <summary>WTSRegisterSessionNotification 的 dwFlags：只关心本会话（锁屏/解锁够用）。</summary>
         public const uint NOTIFY_FOR_THIS_SESSION = 0;
+
+        // ================= 电源挂起/恢复通知（休眠唤醒自愈） =================
+
+        public const uint DEVICE_NOTIFY_CALLBACK = 2;
+        public const uint PBT_APMSUSPEND = 0x0004;
+        public const uint PBT_APMRESUMESUSPEND = 0x0007;
+        public const uint PBT_APMRESUMEAUTOMATIC = 0x0012;
+
+        [UnmanagedFunctionPointer(CallingConvention.Winapi)]
+        public delegate uint DeviceNotifyCallbackRoutine(IntPtr context, uint type, IntPtr setting);
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS
+        {
+            public IntPtr Callback;
+            public IntPtr Context;
+        }
+
+        [DllImport("powrprof.dll", SetLastError = true)]
+        public static extern uint PowerRegisterSuspendResumeNotification(
+            uint flags,
+            ref DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS recipient,
+            out IntPtr registrationHandle);
+
+        [DllImport("powrprof.dll", SetLastError = true)]
+        public static extern uint PowerUnregisterSuspendResumeNotification(IntPtr registrationHandle);
     }
 }

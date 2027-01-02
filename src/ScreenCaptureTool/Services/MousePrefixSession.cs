@@ -92,6 +92,21 @@ internal sealed class MousePrefixSession
 
     internal void ResetFailure() { if (!NeedsHook) { Disabled = false; _disabledUntilTick = 0; } }
 
+    /// <summary>系统休眠/锁屏等过渡态下复位引导键状态；不置 Disabled，也不向锁屏或刚解锁窗口注入补发按键。</summary>
+    internal void ForceResetForSystemTransition()
+    {
+        _pending.Clear();
+        _queue.Clear();
+        _forwardedDowns.Clear();
+        _outstanding = 0;
+        _posted = false;
+        _sending = false;
+        _replayInterrupted = false;
+        Disabled = false;
+        _disabledUntilTick = 0;
+        ClearKey();
+    }
+
     internal bool Keyboard(ActionMouseKey key, bool up, NativeMethods.INPUT input)
     {
         if (up) _forwardedDowns.Remove(InputIdentity(input));

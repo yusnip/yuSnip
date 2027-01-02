@@ -36,6 +36,7 @@ internal static class Program
                 .UseSkia().SetupWithoutStarting();
             CheckSettings(output);
             CheckCaptureActions((App)Application.Current!);
+            CheckMousePrefixSystemRecovery();
             Console.WriteLine($"PASS: {checks} assertions; isolated settings, headless UI, in-memory recorder.");
             return 0;
         }
@@ -196,6 +197,118 @@ internal static class Program
             Pump();
             for (int i = 0; i < fields.Length; i++) fields[i].SetValue(null, original[i]);
             overlay.Close(); Pump();
+        }
+    }
+
+    private static void CheckMousePrefixSystemRecovery()
+    {
+        const nuint tag = 0x55AA1234;
+        var ctx = new MousePrefixNative.Context((nint)0x1001, (nint)0x1002, 1234, (nint)0x0409);
+        int dispatched = 0;
+        var now = 10_000L;
+        var downKeys = new HashSet<uint>();
+        var dragAction = new ActionDefinition
+        {
+            Id = "test.prefix.drag",
+            Name = "测试引导键拖动",
+            Enabled = true,
+            Script = "yuSnip.screenShot();",
+            MouseButton = ActionMouseButton.Left,
+            MouseTrigger = ActionMouseTrigger.Drag,
+            MousePrefixKey = new ActionMouseKey(0x14, 0x3A, false), // CapsLock
+        };
+        using var service = new GlobalMouseActionService(
+            dispatch: (_, _) => dispatched++,
+            canStart: _ => true,
+            testInputTag: tag,
+            testKeyboardChain: (_, _, _) => 0,
+            testReadContext: () => ctx,
+            testCanReplay: _ => true,
+            testSend: inputs => (uint)inputs.Length,
+            testMouseChain: (_, _, _) => 0);
+        service.TestTickSource = () => now;
+        service.TestAsyncKeyDown = vk => downKeys.Contains(vk);
+        service.Configure([dragAction]);
+
+        // 1) 模拟休眠/锁屏前残留普通脏键（A）、_yieldedToPeer 以及卡住的引导键，系统恢复复位后应立刻恢复触发。
+        service.TestObserveSharedKey(new ActionMouseKey(0x41, 0x1E, false), up: false); // A 键未松开
+        service.TestSetYieldedToPeer(true);
+        SendTestKey(service, tag, 0x14, 0x3A, up: false);
+        Check(service.TestPrefixNeedsHook, "恢复前引导键处于待处理状态");
+
+        service.TestSimulateSystemTransition(isResume: true);
+        Check(!service.TestPrefixNeedsHook, "系统过渡复位清空卡住的引导键周期");
+        Check(service.TestRawHeldCount == 0, "系统过渡复位清空残留 Raw Input 按住键");
+
+        // 复位后按下 CapsLock + 左键拖动应正常触发
+        downKeys.Add(0x14);
+        SendTestKey(service, tag, 0x14, 0x3A, up: false);
+        SendTestMouse(service, tag, 0x0201, 100, 100);
+        Check(dispatched == 1, "系统恢复复位后引导键+左键拖动立即恢复可触发");
+        SendTestMouse(service, tag, 0x0202, 120, 120);
+        downKeys.Remove(0x14);
+        SendTestKey(service, tag, 0x14, 0x3A, up: true);
+
+        // 2) 模拟普通键漏收 KEYUP（物理已松开），幽灵脏键经看门狗超时后自动回收，不再阻挡引导键。
+        service.TestObserveSharedKey(new ActionMouseKey(0x42, 0x30, false), up: false); // B 键漏收 KEYUP
+        service.TestSetRawHeldLastDownTick(0x42, now);
+        Check(service.TestRawHeldCount == 1, "模拟 B 键漏收 KEYUP 后仍在 Raw Held 中");
+        now += 5000;
+        Check(service.TestTickPrefixWatchdog(), "超时幽灵脏键被看门狗回收");
+        Check(service.TestRawHeldCount == 0, "看门狗回收后 Raw Held 归零");
+
+        downKeys.Add(0x14);
+        SendTestKey(service, tag, 0x14, 0x3A, up: false);
+        SendTestMouse(service, tag, 0x0201, 200, 200);
+        Check(dispatched == 2, "幽灵脏键回收后引导键+左键拖动正常触发");
+        SendTestMouse(service, tag, 0x0202, 220, 220);
+        downKeys.Remove(0x14);
+        SendTestKey(service, tag, 0x14, 0x3A, up: true);
+    }
+
+    private static nint SendTestKey(GlobalMouseActionService service, nuint tag, uint vk, uint scan, bool up)
+    {
+        var data = new ScreenCaptureTool.Platform.NativeMethods.KBDLLHOOKSTRUCT
+        {
+            vkCode = vk,
+            scanCode = scan,
+            flags = 0x10,
+            time = (uint)Environment.TickCount64,
+            dwExtraInfo = (nint)tag,
+        };
+        nint ptr = System.Runtime.InteropServices.Marshal.AllocHGlobal(
+            System.Runtime.InteropServices.Marshal.SizeOf<ScreenCaptureTool.Platform.NativeMethods.KBDLLHOOKSTRUCT>());
+        try
+        {
+            System.Runtime.InteropServices.Marshal.StructureToPtr(data, ptr, false);
+            return service.TestKeyboardHook(0, up ? 0x101 : 0x100, ptr);
+        }
+        finally
+        {
+            System.Runtime.InteropServices.Marshal.FreeHGlobal(ptr);
+        }
+    }
+
+    private static nint SendTestMouse(GlobalMouseActionService service, nuint tag, int msg, int x, int y)
+    {
+        var data = new ScreenCaptureTool.Platform.NativeMethods.MSLLHOOKSTRUCT
+        {
+            pt = new ScreenCaptureTool.Platform.NativeMethods.POINT { X = x, Y = y },
+            mouseData = 0,
+            flags = 0x01,
+            time = (uint)Environment.TickCount64,
+            dwExtraInfo = (nint)tag,
+        };
+        nint ptr = System.Runtime.InteropServices.Marshal.AllocHGlobal(
+            System.Runtime.InteropServices.Marshal.SizeOf<ScreenCaptureTool.Platform.NativeMethods.MSLLHOOKSTRUCT>());
+        try
+        {
+            System.Runtime.InteropServices.Marshal.StructureToPtr(data, ptr, false);
+            return service.TestMouseHook(0, msg, ptr);
+        }
+        finally
+        {
+            System.Runtime.InteropServices.Marshal.FreeHGlobal(ptr);
         }
     }
 

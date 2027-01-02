@@ -103,10 +103,12 @@ internal sealed class GlobalMouseActionService : IDisposable
     private bool _disposed;
     private const uint PrefixReplayMessage = 0x8000 + 82;
     private const uint RefreshHooksMessage = 0x8000 + 83;
+    private const uint PowerSuspendResumeMessage = 0x8000 + 84;
     private const int MousePrefixDragThresholdPx = 8;
     private readonly MousePrefixSession _prefix;
     private readonly HashSet<uint> _physicalKeys = [];
     private readonly Dictionary<uint, ActionMouseKey> _physicalKeyDetails = [];
+    private readonly Dictionary<uint, long> _physicalKeyLastDownTick = [];
     private readonly HashSet<uint> _peerSwallowedModifiers = [];
     private readonly HashSet<uint> _peerObservedPrefixes = [];
     private readonly Dictionary<uint, long> _peerObservedLastDownTick = [];
@@ -121,6 +123,17 @@ internal sealed class GlobalMouseActionService : IDisposable
     private readonly HashSet<uint> _typingRejectedKeys = [];
     private readonly HashSet<uint> _physicallyReleasedKeys = [];
     private bool _sessionNotificationRegistered;
+    private IntPtr _powerNotifyHandle;
+    private NativeMethods.DeviceNotifyCallbackRoutine? _powerNotifyDelegate;
+    private long _lastTimerTick;
+    private long _lastTimerUtcMs;
+    private long _resumeRefreshAt1;
+    private long _resumeRefreshAt2;
+    private long _resumeRefreshExpireAt;
+    private long _lastKeyboardHookTick;
+    private long _lastHookOrderHealTick;
+    private int _hookOrderHealStreak;
+    private string? _pendingHookOrderHealReason;
     private uint _drainingHookUpVk;
     private long _kbPrefixLastDownTick;
     private bool _kbPrefixSawRepeat;
@@ -242,6 +255,27 @@ internal sealed class GlobalMouseActionService : IDisposable
                     NativeMethods.WTSRegisterSessionNotification(_pump.Handle, NativeMethods.NOTIFY_FOR_THIS_SESSION));
             }
             catch { _sessionNotificationRegistered = false; }
+            try
+            {
+                _powerNotifyDelegate = OnPowerSuspendResumeCallback;
+                var parameters = new NativeMethods.DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS
+                {
+                    Callback = Marshal.GetFunctionPointerForDelegate(_powerNotifyDelegate),
+                    Context = IntPtr.Zero
+                };
+                uint status = NativeMethods.PowerRegisterSuspendResumeNotification(
+                    NativeMethods.DEVICE_NOTIFY_CALLBACK, ref parameters, out _powerNotifyHandle);
+                if (status != 0)
+                {
+                    _powerNotifyHandle = IntPtr.Zero;
+                    AppLogger.Warn("电源休眠/恢复通知注册失败，错误码：" + status);
+                }
+            }
+            catch (Exception ex)
+            {
+                _powerNotifyHandle = IntPtr.Zero;
+                AppLogger.Warn("电源休眠/恢复通知注册异常：" + ex.Message);
+            }
         }
         _sharedKeyboard = new SharedKeyboardInput(_pump.Handle, ObserveSharedKey, ObserveSharedMouseButton);
         _prefix = new MousePrefixSession(
@@ -254,16 +288,53 @@ internal sealed class GlobalMouseActionService : IDisposable
             reason => AppLogger.Warn(reason));
         _pump.MessageReceived += message =>
         {
+            if (message.Message == PowerSuspendResumeMessage)
+            {
+                uint powerEvent = unchecked((uint)message.WParam.ToInt64());
+                if (powerEvent == NativeMethods.PBT_APMSUSPEND)
+                {
+                    ResetStateForSystemTransition(reRegisterRawInput: false);
+                }
+                else if (powerEvent is NativeMethods.PBT_APMRESUMESUSPEND or NativeMethods.PBT_APMRESUMEAUTOMATIC)
+                {
+                    AppLogger.Info("收到系统电源恢复通知，正在复位引导键状态并安排监听刷新");
+                    ResetStateForSystemTransition(reRegisterRawInput: true);
+                    ScheduleSystemRecoveryHookRefresh("系统休眠/睡眠恢复");
+                }
+                return;
+            }
             if (message.Message == WindowsMessages.WM_WTSSESSION_CHANGE)
             {
                 int change = message.WParam.ToInt32();
-                if (change is WindowsMessages.WTS_SESSION_LOCK or WindowsMessages.WTS_SESSION_UNLOCK)
-                    ClearTransientKeyboardState();
+                if (change == WindowsMessages.WTS_SESSION_LOCK)
+                {
+                    ResetStateForSystemTransition(reRegisterRawInput: false);
+                }
+                else if (change == WindowsMessages.WTS_SESSION_UNLOCK)
+                {
+                    AppLogger.Info("收到系统锁屏解锁通知，正在复位引导键状态并安排监听刷新");
+                    ResetStateForSystemTransition(reRegisterRawInput: true);
+                    ScheduleSystemRecoveryHookRefresh("系统锁屏解锁");
+                }
             }
             if (message.Message == PrefixReplayMessage) { _prefix.Flush(); SyncHooks(); }
             if (message.Message == RefreshHooksMessage) SyncHooks();
             if (message.Message == 0x113 && message.WParam == new IntPtr(82))
             {
+                if (_testInputTag == 0)
+                {
+                    long nowTickCheck = Environment.TickCount64;
+                    long nowUtcMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                    if (_lastTimerTick != 0 && _lastTimerUtcMs != 0
+                        && (nowTickCheck - _lastTimerTick >= 10_000 || Math.Abs(nowUtcMs - _lastTimerUtcMs) >= 10_000))
+                    {
+                        AppLogger.Info($"检测到系统时钟/定时器跳变（tickΔ={nowTickCheck - _lastTimerTick}ms, utcΔ={nowUtcMs - _lastTimerUtcMs}ms），按挂起恢复处理");
+                        ResetStateForSystemTransition(reRegisterRawInput: true);
+                        ScheduleSystemRecoveryHookRefresh("检测到系统挂起恢复");
+                    }
+                    _lastTimerTick = nowTickCheck;
+                    _lastTimerUtcMs = nowUtcMs;
+                }
                 if (_testInputTag == 0 && (_peerSwallowedModifiers.Count != 0 || _physicalKeys.Count != 0
                     || _peerObservedPrefixes.Count != 0 || _peerYieldedPrefixes.Count != 0
                     || _peerConsumedHeldPrefixes.Count != 0 || _peerRemapSuppressedDownVks.Count != 0)
@@ -301,33 +372,44 @@ internal sealed class GlobalMouseActionService : IDisposable
                 _prefix.Tick();
                 TryReleaseStaleKeyboardPrefix(checkFromMouseClick: false);
                 // 钩子存活看门狗：鼠标物理位置持续移动但长时间零低级回调 → 疑似被系统静默卸载，自动重建一次。
+                // 前台为管理员/高权限窗口或锁屏桌面时低级钩子本来就收不到回调，先跳过避免每 10 秒误报刷屏重建。
                 if (_testInputTag == 0 && _mouseHook != IntPtr.Zero && !_recordingPaused)
                 {
-                    long nowTick = Environment.TickCount64;
-                    if (MousePrefixNative.TryGetPhysicalCursorPos(out var cur))
+                    IntPtr fg = NativeMethods.GetForegroundWindow();
+                    uint fgPid = 0;
+                    if (fg != IntPtr.Zero) NativeMethods.GetWindowThreadProcessId(fg, out fgPid);
+                    if (fg == IntPtr.Zero || (fgPid != 0 && fgPid != _processId && !MousePrefixNative.CanReplayProcess(fgPid)))
                     {
-                        long lastCallback = Volatile.Read(ref _lastMouseHookTick);
-                        if (cur != _lastPolledCursor)
+                        _cursorMovedWithoutHookSince = 0;
+                    }
+                    else
+                    {
+                        long nowTick = Environment.TickCount64;
+                        if (MousePrefixNative.TryGetPhysicalCursorPos(out var cur))
                         {
-                            _lastPolledCursor = cur;
-                            if (lastCallback != 0 && nowTick - lastCallback > 2500)
+                            long lastCallback = Volatile.Read(ref _lastMouseHookTick);
+                            if (cur != _lastPolledCursor)
                             {
-                                if (_cursorMovedWithoutHookSince == 0)
-                                    _cursorMovedWithoutHookSince = nowTick;
-                                else if (nowTick - _cursorMovedWithoutHookSince > 600
-                                    && nowTick - _lastAutoRehookTick > 10_000
-                                    && _mouseCallbackDepth == 0 && _keyboardCallbackDepth == 0)
+                                _lastPolledCursor = cur;
+                                if (lastCallback != 0 && nowTick - lastCallback > 2500)
                                 {
-                                    _lastAutoRehookTick = nowTick;
-                                    _cursorMovedWithoutHookSince = 0;
-                                    AppLogger.Warn("检测到全局鼠标钩子疑似被系统静默卸载，自动重建监听");
-                                    RefreshMouseHook();
-                                    if (_keyboardHook != IntPtr.Zero) RefreshKeyboardHook();
+                                    if (_cursorMovedWithoutHookSince == 0)
+                                        _cursorMovedWithoutHookSince = nowTick;
+                                    else if (nowTick - _cursorMovedWithoutHookSince > 600
+                                        && nowTick - _lastAutoRehookTick > 10_000
+                                        && _mouseCallbackDepth == 0 && _keyboardCallbackDepth == 0)
+                                    {
+                                        _lastAutoRehookTick = nowTick;
+                                        _cursorMovedWithoutHookSince = 0;
+                                        AppLogger.Warn("检测到全局鼠标钩子疑似被系统静默卸载，自动重建监听");
+                                        RefreshMouseHook("鼠标钩子看门狗重建");
+                                        if (_keyboardHook != IntPtr.Zero) RefreshKeyboardHook("鼠标钩子看门狗重建");
+                                    }
                                 }
-                            }
-                            else
-                            {
-                                _cursorMovedWithoutHookSince = 0;
+                                else
+                                {
+                                    _cursorMovedWithoutHookSince = 0;
+                                }
                             }
                         }
                     }
@@ -479,6 +561,9 @@ internal sealed class GlobalMouseActionService : IDisposable
             _peerSwallowedModifiers.Clear();
             ClearAllPeerObservedPrefixes();
             ClearConsumedPeerRemapState();
+            _hookOrderHealStreak = 0;
+            _lastHookOrderHealTick = 0;
+            _pendingHookOrderHealReason = null;
             if (!_prefix.NeedsHook) ResetKeyboardPrefixTracking();
             ClearAllDeferredPrefixTracking();
             SyncHooks();
@@ -526,14 +611,17 @@ internal sealed class GlobalMouseActionService : IDisposable
         if (startupRequest != 0)
         {
             bool wantKeyboardRefresh = needsKeyboardMonitor;
-            bool wantMouseRefresh = HasMouseButtonPrefixBindings;
+            bool wantMouseRefresh = _mouseHook != IntPtr.Zero && _bindings.Length != 0;
             string? blocker = wantKeyboardRefresh ? KeyboardRefreshBlocker() : null;
             if (blocker == null && wantMouseRefresh) blocker = MouseRefreshBlocker();
             if (blocker == null)
             {
                 // 一次新实例只尝试一次；失败保留旧监听，不在计时器上反复重挂。
-                if (wantKeyboardRefresh) RefreshKeyboardHook();
-                if (wantMouseRefresh) RefreshMouseHook();
+                _hookOrderHealStreak = 0;
+                _lastHookOrderHealTick = 0;
+                _pendingHookOrderHealReason = null;
+                if (wantKeyboardRefresh) RefreshKeyboardHook("检测到 Quicker 新实例");
+                if (wantMouseRefresh) RefreshMouseHook("检测到 Quicker 新实例");
                 _peerStartup!.Complete(startupRequest);
             }
             else if (startupRequest != _lastRefreshWaitRequest || blocker != _lastRefreshWaitReason
@@ -545,9 +633,55 @@ internal sealed class GlobalMouseActionService : IDisposable
                 _lastRefreshWaitAt = Stopwatch.GetTimestamp();
             }
         }
+        long nowRefreshTick = Environment.TickCount64;
+        if (_resumeRefreshAt1 != 0 || _resumeRefreshAt2 != 0)
+        {
+            if (_resumeRefreshExpireAt != 0 && nowRefreshTick > _resumeRefreshExpireAt)
+            {
+                _resumeRefreshAt1 = 0;
+                _resumeRefreshAt2 = 0;
+                _resumeRefreshExpireAt = 0;
+            }
+            else
+            {
+                bool stage1Due = _resumeRefreshAt1 != 0 && nowRefreshTick >= _resumeRefreshAt1;
+                bool stage2Due = _resumeRefreshAt1 == 0 && _resumeRefreshAt2 != 0 && nowRefreshTick >= _resumeRefreshAt2;
+                if (stage1Due || stage2Due)
+                {
+                    bool wantKeyboardRefresh = needsKeyboardMonitor && _keyboardHook != IntPtr.Zero;
+                    bool wantMouseRefresh = _mouseHook != IntPtr.Zero && _bindings.Length != 0;
+                    string? blocker = wantKeyboardRefresh ? KeyboardRefreshBlocker() : null;
+                    if (blocker == null && wantMouseRefresh) blocker = MouseRefreshBlocker();
+                    if (blocker == null)
+                    {
+                        string reason = stage1Due ? "系统恢复首次刷新" : "系统恢复二次兜底刷新";
+                        if (wantKeyboardRefresh) RefreshKeyboardHook(reason);
+                        if (wantMouseRefresh) RefreshMouseHook(reason);
+                        if (stage1Due) _resumeRefreshAt1 = 0;
+                        else { _resumeRefreshAt2 = 0; _resumeRefreshExpireAt = 0; }
+                    }
+                }
+            }
+        }
+        if (_pendingHookOrderHealReason != null)
+        {
+            bool wantKeyboardRefresh = needsKeyboardMonitor && _keyboardHook != IntPtr.Zero;
+            bool wantMouseRefresh = _mouseHook != IntPtr.Zero && _bindings.Length != 0;
+            string? blocker = wantKeyboardRefresh ? KeyboardRefreshBlocker() : null;
+            if (blocker == null && wantMouseRefresh) blocker = MouseRefreshBlocker();
+            if (blocker == null)
+            {
+                string healReason = _pendingHookOrderHealReason;
+                _pendingHookOrderHealReason = null;
+                if (wantKeyboardRefresh) RefreshKeyboardHook(healReason);
+                if (wantMouseRefresh) RefreshMouseHook(healReason);
+                _lastHookOrderHealTick = nowRefreshTick;
+                _hookOrderHealStreak++;
+            }
+        }
         bool needsTimer = keyboardPrefixConfigured || mousePrefixConfigured || _prefix.NeedsHook || sharedTail || mouseTail
             || _peerSwallowedModifiers.Count != 0 || _peerObservedPrefixes.Count != 0 || _peerYieldedPrefixes.Count != 0
-            || HasPeerRemapTail;
+            || HasPeerRemapTail || _resumeRefreshAt1 != 0 || _resumeRefreshAt2 != 0 || _pendingHookOrderHealReason != null;
         if (needsTimer && !_prefixTimer)
         {
             _prefixTimer = MousePrefixNative.SetTimer(_pump.Handle, 82, 100, 0) != 0;
@@ -613,7 +747,7 @@ internal sealed class GlobalMouseActionService : IDisposable
         return null;
     }
 
-    private bool RefreshKeyboardHook()
+    private bool RefreshKeyboardHook(string reason)
     {
         bool activeInput = HasKeyboardRefreshInput;
         int generation = unchecked(_keyboardHookGeneration + 1);
@@ -622,7 +756,7 @@ internal sealed class GlobalMouseActionService : IDisposable
             NativeMethods.GetModuleHandle(null), 0);
         if (replacement == IntPtr.Zero)
         {
-            AppLogger.Warn("第三方新实例启动后刷新键盘监听失败，保留原监听，错误码：" + Marshal.GetLastWin32Error());
+            AppLogger.Warn($"{reason}：刷新键盘监听失败，保留原监听，错误码：" + Marshal.GetLastWin32Error());
             return false;
         }
         var previous = _keyboardHook;
@@ -636,7 +770,7 @@ internal sealed class GlobalMouseActionService : IDisposable
             _retiredKeyboardHooks.Add((previous, previousProc));
         GC.KeepAlive(previousProc);
         // 不清空候选、物理／恢复按住、主键认领、回放确认或对方认领标记，后续松开由新监听继续处理。
-        AppLogger.Info("检测到 Quicker 新实例：已刷新一次键盘监听" + (activeInput ? "（保留在途输入）" : ""));
+        AppLogger.Info($"{reason}：已刷新一次键盘监听" + (activeInput ? "（保留在途输入）" : ""));
         return true;
     }
 
@@ -657,7 +791,7 @@ internal sealed class GlobalMouseActionService : IDisposable
     {
         if (_recordingPaused) return "正在录制快捷键";
         if (_prefix.Disabled) return "当前输入恢复已暂停";
-        if (_mouseHook == IntPtr.Zero || !HasMouseButtonPrefixBindings) return "鼠标引导监听尚未启用";
+        if (_mouseHook == IntPtr.Zero || _bindings.Length == 0) return "鼠标监听尚未启用";
         if (_mouseCallbackDepth != 0) return "正在交付鼠标事件";
         nint foreground = NativeMethods.GetForegroundWindow();
         NativeMethods.GetWindowThreadProcessId(foreground, out uint foregroundProcess);
@@ -665,7 +799,7 @@ internal sealed class GlobalMouseActionService : IDisposable
         return null;
     }
 
-    private bool RefreshMouseHook()
+    private bool RefreshMouseHook(string reason)
     {
         bool activeInput = _prefix.NeedsHook && _prefix.Key.IsMouseButton || _ownedAction != null || _gesture != null
             || _mouseSharedReleases.Count != 0 || _mouseRestoredReleases.Count != 0;
@@ -675,7 +809,7 @@ internal sealed class GlobalMouseActionService : IDisposable
             NativeMethods.GetModuleHandle(null), 0);
         if (replacement == IntPtr.Zero)
         {
-            AppLogger.Warn("第三方新实例启动后刷新鼠标监听失败，保留原监听，错误码：" + Marshal.GetLastWin32Error());
+            AppLogger.Warn($"{reason}：刷新鼠标监听失败，保留原监听，错误码：" + Marshal.GetLastWin32Error());
             return false;
         }
         var previous = _mouseHook;
@@ -687,7 +821,7 @@ internal sealed class GlobalMouseActionService : IDisposable
         if (previous != IntPtr.Zero && !NativeMethods.UnhookWindowsHookEx(previous))
             _retiredMouseHooks.Add((previous, previousProc));
         GC.KeepAlive(previousProc);
-        AppLogger.Info("检测到 Quicker 新实例：已刷新一次鼠标监听" + (activeInput ? "（保留在途输入）" : ""));
+        AppLogger.Info($"{reason}：已刷新一次鼠标监听" + (activeInput ? "（保留在途输入）" : ""));
         return true;
     }
 
@@ -1056,6 +1190,7 @@ internal sealed class GlobalMouseActionService : IDisposable
     private IntPtr KeyboardCallback(int code, IntPtr wParam, IntPtr lParam)
     {
         _keyboardCallbackDepth++;
+        Volatile.Write(ref _lastKeyboardHookTick, Environment.TickCount64);
         try { return ProcessKeyboardCallback(code, wParam, lParam); }
         finally { _keyboardCallbackDepth--; }
     }
@@ -1098,6 +1233,7 @@ internal sealed class GlobalMouseActionService : IDisposable
                     BeginConsumedPeerRemapSuppression();
                 _physicalKeys.Remove(data.vkCode);
                 _physicalKeyDetails.Remove(data.vkCode);
+                _physicalKeyLastDownTick.Remove(data.vkCode);
                 _peerSwallowedModifiers.Remove(data.vkCode);
                 ClearPeerObservedPrefix(data.vkCode);
                 ClearDeferredPrefixTracking(data.vkCode);
@@ -1141,6 +1277,7 @@ internal sealed class GlobalMouseActionService : IDisposable
                 {
                     _physicallyReleasedKeys.Remove(data.vkCode);
                     _physicalKeyDetails[data.vkCode] = key;
+                    _physicalKeyLastDownTick[data.vkCode] = NowTick();
                     if (fresh)
                     {
                         _peerRemapSuppressUntilTick = 0;
@@ -1170,6 +1307,7 @@ internal sealed class GlobalMouseActionService : IDisposable
                         ClearPeerObservedPrefix(data.vkCode);
                         _physicallyReleasedKeys.Add(data.vkCode);
                         _physicalKeyDetails.Remove(data.vkCode);
+                        _physicalKeyLastDownTick.Remove(data.vkCode);
                         ClearDeferredPrefixTracking(data.vkCode);
                         _typingRejectedKeys.Remove(data.vkCode);
                     }
@@ -1956,6 +2094,66 @@ internal sealed class GlobalMouseActionService : IDisposable
                     ClearPeerObservedPrefix(vk);
                     _physicalKeys.Remove(vk);
                     _physicalKeyDetails.Remove(vk);
+                    _physicalKeyLastDownTick.Remove(vk);
+                    _typingRejectedKeys.Remove(vk);
+                }
+                releasedAny = true;
+            }
+        }
+
+        // 幽灵脏键回收：系统休眠/锁屏/抢焦点等异常路径漏收 KEYUP 时，超时且物理已松开的普通键不再长期阻挡引导键。
+        long ghostThresholdMs = Math.Max(KeyboardPrefixStaleThresholdMs(false, 0) + 1500, 4000);
+        if (_sharedKeyboard.Held.Count != 0)
+        {
+            List<uint>? staleRawHeld = null;
+            foreach (uint vk in _sharedKeyboard.Held)
+            {
+                if (IsAsyncKeyDown(vk)) continue;
+                long lastDown = _sharedKeyboard.HeldLastDownTick.TryGetValue(vk, out long t) ? t : 0;
+                if (lastDown != 0 && now - lastDown >= ghostThresholdMs)
+                {
+                    staleRawHeld ??= [];
+                    staleRawHeld.Add(vk);
+                }
+            }
+            if (staleRawHeld != null)
+            {
+                foreach (uint vk in staleRawHeld)
+                {
+                    _sharedKeyboard.Held.Remove(vk);
+                    _sharedKeyboard.HeldKeys.Remove(vk);
+                    _sharedKeyboard.HeldLastDownTick.Remove(vk);
+                    _sharedKeyboard.SeenByHook.Remove(vk);
+                }
+                releasedAny = true;
+            }
+        }
+        if (_physicalKeys.Count != 0)
+        {
+            List<uint>? stalePhysical = null;
+            foreach (uint vk in _physicalKeys)
+            {
+                if ((_prefix.IsHeld && _prefix.IsKeyHeld(vk))
+                    || _peerObservedPrefixes.Contains(vk)
+                    || _deferredPhysicalPrefixes.Contains(vk)
+                    || _keyboardOwnedKeys.Contains(vk)
+                    || _peerConsumedHeldPrefixes.Contains(vk)) continue;
+                if (IsAsyncKeyDown(vk)) continue;
+                long lastDown = _physicalKeyLastDownTick.TryGetValue(vk, out long t) ? t : 0;
+                if (lastDown != 0 && now - lastDown >= ghostThresholdMs)
+                {
+                    stalePhysical ??= [];
+                    stalePhysical.Add(vk);
+                }
+            }
+            if (stalePhysical != null)
+            {
+                foreach (uint vk in stalePhysical)
+                {
+                    _physicalKeys.Remove(vk);
+                    _physicalKeyDetails.Remove(vk);
+                    _physicalKeyLastDownTick.Remove(vk);
+                    _peerSwallowedModifiers.Remove(vk);
                     _typingRejectedKeys.Remove(vk);
                 }
                 releasedAny = true;
@@ -1997,6 +2195,7 @@ internal sealed class GlobalMouseActionService : IDisposable
             if (!isAlreadyTracked && IsSharedConsumedKey(key))
                 ClearSharedKeyConsumption(key);
             _sharedKeyboard.HeldKeys[key] = mouseKey;
+            _sharedKeyboard.HeldLastDownTick[key] = NowTick();
             if (!_sharedKeyboard.Held.Add(key)) return;
             uint modifiers = _sharedKeyboard.Modifiers;
             foreach (var action in _keyboardBindings)
@@ -2011,6 +2210,7 @@ internal sealed class GlobalMouseActionService : IDisposable
         }
         _sharedKeyboard.Held.Remove(key);
         _sharedKeyboard.HeldKeys.Remove(key);
+        _sharedKeyboard.HeldLastDownTick.Remove(key);
         _peerSwallowedModifiers.Remove(key);
         ClearPeerObservedPrefix(key);
         _physicallyReleasedKeys.Add(key);
@@ -2020,6 +2220,7 @@ internal sealed class GlobalMouseActionService : IDisposable
         if (key != _drainingHookUpVk && (wasPhysical || _prefix.IsKeyHeld(key)))
         {
             _physicalKeyDetails.Remove(key);
+            _physicalKeyLastDownTick.Remove(key);
             ClearDeferredPrefixTracking(key);
             _typingRejectedKeys.Remove(key);
             // 对方先吞了松开时，Raw Input 仍须清掉本方物理状态、主键认领和辅助键周期。
@@ -2044,6 +2245,7 @@ internal sealed class GlobalMouseActionService : IDisposable
             _sharedConsumedAt = Stopwatch.GetTimestamp();
         bool handled = _sharedKeyboard.Handled.Remove(key);
         bool seen = _sharedKeyboard.SeenByHook.Remove(key);
+        CheckKeyboardHookHealthOnRawKeyUp(mouseKey, seen, wasPhysical);
         if (!_sharedKeyboard.Pending.Remove(key, out var pending) || handled || seen
             || !Array.Exists(_keyboardBindings, action => action.Id == pending.Action.Id
                 && action.HotKeyModifiers == pending.Action.HotKeyModifiers && action.HotKeyVirtualKey == key)
@@ -2149,10 +2351,136 @@ internal sealed class GlobalMouseActionService : IDisposable
         NativeMethods.SendInput(1, ref input, Marshal.SizeOf<NativeMethods.INPUT>());
     }
 
+    private uint OnPowerSuspendResumeCallback(IntPtr context, uint type, IntPtr setting)
+    {
+        if (!_disposed && (type == NativeMethods.PBT_APMSUSPEND
+            || type == NativeMethods.PBT_APMRESUMESUSPEND
+            || type == NativeMethods.PBT_APMRESUMEAUTOMATIC))
+        {
+            MousePrefixNative.PostMessage(_pump.Handle, PowerSuspendResumeMessage, (nint)type, 0);
+        }
+        return 0;
+    }
+
+    private void ScheduleSystemRecoveryHookRefresh(string reason)
+    {
+        if (_testInputTag != 0 || _testKeyboardChain != null || _testMouseChain != null) return;
+        long now = Environment.TickCount64;
+        _resumeRefreshAt1 = now + 1800;
+        _resumeRefreshAt2 = now + 5500;
+        _resumeRefreshExpireAt = now + 30_000;
+        _hookOrderHealStreak = 0;
+        _lastHookOrderHealTick = 0;
+        _pendingHookOrderHealReason = null;
+        if (!_prefixTimer)
+        {
+            _prefixTimer = MousePrefixNative.SetTimer(_pump.Handle, 82, 100, 0) != 0;
+        }
+        AppLogger.Debug($"{reason}：已安排两段监听刷新（+1.8s / +5.5s）");
+    }
+
+    private void ResetStateForSystemTransition(bool reRegisterRawInput)
+    {
+        _gesture?.Cancel();
+        _ownedAction = null;
+        _gesture = null;
+        _prefix.ForceResetForSystemTransition();
+        _prefixHookFailed = false;
+        ClearTransientKeyboardState();
+        _yieldedToPeer = false;
+        _peerClaimedPrefix = false;
+        _prefixFromPeerRestore = false;
+        _sharedReleases.Clear();
+        _restoredReleases.Clear();
+        _sharedConsumedKeys.Clear();
+        _sharedConsumedModifiers = 0;
+        _abandonedRestoreReleases.Clear();
+        _keyboardOwnedKeys.Clear();
+        _restoredKeyboardOwnedKeys.Clear();
+        _peerRestoredKeys.Clear();
+        _rawReleasedOwnedKeys.Clear();
+        _rawReleasedSharedKeys.Clear();
+        _passedPeerRestoredDowns.Clear();
+        _menuMask = 0;
+        _escapeOwned = false;
+        _mouseYieldedToPeer = false;
+        _mousePeerClaimedPrefix = false;
+        _mousePrefixFromPeerRestore = false;
+        _mouseSharedReleases.Clear();
+        _mouseRestoredReleases.Clear();
+        _sharedMouseStart.Clear();
+        _sharedMouseMoved.Clear();
+        _rawReleasedSharedMouseButtons.Clear();
+        _sharedMouseConsumedButton = ActionMouseButton.None;
+        _mousePrefixLostUpTicks = 0;
+        ResetKeyboardPrefixTracking();
+        _sharedKeyboard.ClearTransientState();
+        _hookOrderHealStreak = 0;
+        _lastHookOrderHealTick = 0;
+        if (reRegisterRawInput && _testInputTag == 0 && _testKeyboardChain == null && _testMouseChain == null)
+        {
+            _sharedKeyboard.ForceReRegister();
+            SyncHooks();
+        }
+    }
+
+    private bool IsTrackedBindingKeyboardKey(ActionMouseKey key)
+    {
+        uint modBit = ActionKeyboardBinding.ModifierOf(key.VirtualKey);
+        foreach (var binding in _bindings)
+        {
+            if (binding.MousePrefixKey.IsKeyboardKey && binding.MousePrefixKey.Matches(key))
+                return true;
+            if (modBit != 0 && (ActionMouseBinding.EffectiveModifiers(binding) & modBit) != 0)
+                return true;
+        }
+        if (modBit != 0)
+        {
+            foreach (var kb in _keyboardBindings)
+            {
+                if ((kb.HotKeyModifiers & modBit) != 0)
+                    return true;
+            }
+        }
+        return false;
+    }
+
+    private void CheckKeyboardHookHealthOnRawKeyUp(ActionMouseKey mouseKey, bool seenByHook, bool wasPhysical)
+    {
+        if (_testInputTag != 0 || _testKeyboardChain != null || _testMouseChain != null) return;
+        if (_keyboardHook == IntPtr.Zero || _recordingPaused || _ownCaptureActive || _prefix.Disabled) return;
+        if (seenByHook || wasPhysical || _pendingHookOrderHealReason != null) return;
+        long now = Environment.TickCount64;
+        long ownEndedTick = Volatile.Read(ref _lastOwnCaptureEndedTick);
+        if (ownEndedTick != 0 && now - ownEndedTick < 500) return;
+        if (_sharedKeyboard.RegisteredAtTick != 0 && now - _sharedKeyboard.RegisteredAtTick < 300) return;
+        IntPtr fg = NativeMethods.GetForegroundWindow();
+        if (fg == IntPtr.Zero) return;
+        NativeMethods.GetWindowThreadProcessId(fg, out uint fgPid);
+        if (fgPid == 0 || fgPid == _processId || !MousePrefixNative.CanReplayProcess(fgPid)) return;
+
+        long lastKbTick = Volatile.Read(ref _lastKeyboardHookTick);
+        bool isTracked = IsTrackedBindingKeyboardKey(mouseKey);
+        bool longSilent = lastKbTick != 0 && now - lastKbTick > 2500;
+        if (!isTracked && !longSilent) return;
+
+        if (_lastHookOrderHealTick != 0 && now - _lastHookOrderHealTick > 60_000)
+            _hookOrderHealStreak = 0;
+        if (_hookOrderHealStreak >= 3) return;
+        long cooldownMs = _hookOrderHealStreak switch { 0 => 5000, 1 => 15_000, _ => 45_000 };
+        if (_lastHookOrderHealTick != 0 && now - _lastHookOrderHealTick < cooldownMs) return;
+
+        _pendingHookOrderHealReason = isTracked
+            ? "检测到键盘引导/修饰键疑似被上游截断，自动恢复监听顺序"
+            : "检测到键盘低级钩子长时间无回调，自动重建监听";
+        MousePrefixNative.PostMessage(_pump.Handle, RefreshHooksMessage, 0, 0);
+    }
+
     private void ClearTransientKeyboardState()
     {
         _physicalKeys.Clear();
         _physicalKeyDetails.Clear();
+        _physicalKeyLastDownTick.Clear();
         _peerSwallowedModifiers.Clear();
         ClearAllPeerObservedPrefixes();
         ClearConsumedPeerRemapState();
@@ -2161,6 +2489,7 @@ internal sealed class GlobalMouseActionService : IDisposable
         ClearAllDeferredPrefixTracking();
         _sharedKeyboard.Held.Clear();
         _sharedKeyboard.HeldKeys.Clear();
+        _sharedKeyboard.HeldLastDownTick.Clear();
         _sharedKeyboard.SeenByHook.Clear();
     }
 
@@ -2411,11 +2740,44 @@ internal sealed class GlobalMouseActionService : IDisposable
         }
     }
 
+    internal void TestSimulateSystemTransition(bool isResume)
+    {
+        if (_testInputTag == 0) throw new InvalidOperationException("仅限探针测试模式调用");
+        _pump.InvokeOnPumpThread(() => { ResetStateForSystemTransition(reRegisterRawInput: isResume); return true; });
+    }
+
+    internal void TestSetRawHeldLastDownTick(uint vk, long tick)
+    {
+        if (_testInputTag == 0) throw new InvalidOperationException("仅限探针测试模式调用");
+        _pump.InvokeOnPumpThread(() => { _sharedKeyboard.HeldLastDownTick[vk] = tick; return true; });
+    }
+
+    internal int TestRawHeldCount
+    {
+        get
+        {
+            if (_testInputTag == 0) throw new InvalidOperationException("仅限探针测试模式调用");
+            return _pump.InvokeOnPumpThread(() => _sharedKeyboard.Held.Count);
+        }
+    }
+
+    internal void TestSetYieldedToPeer(bool yielded)
+    {
+        if (_testInputTag == 0) throw new InvalidOperationException("仅限探针测试模式调用");
+        _pump.InvokeOnPumpThread(() => { _yieldedToPeer = yielded; return true; });
+    }
+
     public void Dispose()
     {
         if (_disposed) return;
         _disposed = true;
         _peerStartup?.Dispose();
+        if (_powerNotifyHandle != IntPtr.Zero)
+        {
+            try { NativeMethods.PowerUnregisterSuspendResumeNotification(_powerNotifyHandle); } catch { }
+            _powerNotifyHandle = IntPtr.Zero;
+        }
+        GC.KeepAlive(_powerNotifyDelegate);
         _pump.InvokeOnPumpThread(() =>
         {
             if (_sessionNotificationRegistered)
