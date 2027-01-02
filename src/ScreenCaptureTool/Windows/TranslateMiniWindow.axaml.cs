@@ -166,6 +166,7 @@ public partial class TranslateMiniWindow : Window
         PositionNearAnchor();
         Topmost = true;
         WindowPresentationHelper.BringToForeground(this);
+        (Application.Current as App)?.SetFloatingForegroundWindow(TryGetPlatformHandle()?.Handle ?? IntPtr.Zero);
         _everActivated = IsActive;
         EnsureOutsideClickWatcher();
         StartTranslation();
@@ -224,12 +225,14 @@ public partial class TranslateMiniWindow : Window
         PositionNearAnchor();
         Opacity = 1;
         WindowPresentationHelper.BringToForeground(this);
+        (Application.Current as App)?.SetFloatingForegroundWindow(TryGetPlatformHandle()?.Handle ?? IntPtr.Zero);
         EnsureOutsideClickWatcher();
         StartTranslation();
     }
 
     private void OnClosed(object? sender, EventArgs e)
     {
+        (Application.Current as App)?.ClearFloatingForegroundWindow(TryGetPlatformHandle()?.Handle ?? IntPtr.Zero);
         StopOutsideClickWatcher();
         if (ReferenceEquals(_current, this)) _current = null;
 
@@ -815,6 +818,19 @@ public partial class TranslateMiniWindow : Window
         _closing = true;
         StopOutsideClickWatcher();
         _cts?.Cancel();
+        IntPtr hwnd = TryGetPlatformHandle()?.Handle ?? IntPtr.Zero;
+        (Application.Current as App)?.ClearFloatingForegroundWindow(hwnd);
+        if (hwnd != IntPtr.Zero)
+        {
+            try
+            {
+                long ex = NativeMethods.GetWindowLongPtr(hwnd, NativeMethods.GWL_EXSTYLE).ToInt64();
+                long next = ex | NativeMethods.WS_EX_TRANSPARENT;
+                if (next != ex)
+                    NativeMethods.SetWindowLongPtr(hwnd, NativeMethods.GWL_EXSTYLE, new IntPtr(next));
+            }
+            catch { }
+        }
 
         Opacity = 0;
         DispatcherTimer.RunOnce(Close, TimeSpan.FromMilliseconds(220));

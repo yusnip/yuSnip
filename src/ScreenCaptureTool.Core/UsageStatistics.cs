@@ -77,6 +77,9 @@ namespace ScreenCaptureTool.Core
         private static long _ocrCount;
         private static long _translateCount;
         private static long _stickerCount;
+        private static DateTime? _peakScreenshotDate;
+        private static long _peakScreenshotCount;
+        private static DateTime? _latestScreenshotAt;
 
         /// <summary>统计文件路径（与 settings.ini 同目录，独立文件）。</summary>
         public static string StatsPath
@@ -112,13 +115,55 @@ namespace ScreenCaptureTool.Core
             }
         }
 
+        /// <summary>单日截图次数最多的日期（含持久化记录与日桶校准）。</summary>
+        public static DateTime? PeakScreenshotDate { get { EnsureLoaded(); lock (_lock) return _peakScreenshotDate; } }
+
+        /// <summary>单日截图最高次数。</summary>
+        public static long PeakScreenshotCount { get { EnsureLoaded(); lock (_lock) return _peakScreenshotCount; } }
+
+        /// <summary>按熬夜作息日（05:00 分界）记录的最晚一次截图时间。</summary>
+        public static DateTime? LatestScreenshotAt { get { EnsureLoaded(); lock (_lock) return _latestScreenshotAt; } }
+
+        /// <summary>
+        /// 计算“熬夜作息日”晚点权重（以清晨 05:00 为分界：04:59 &gt; 02:30 &gt; 00:05 &gt; 23:55 &gt; 18:00 &gt; 05:00）。
+        /// </summary>
+        public static int GetNightOrderSeconds(DateTime dt)
+        {
+            int shiftedHour = dt.Hour < 5 ? dt.Hour + 24 : dt.Hour;
+            return (shiftedHour - 5) * 3600 + dt.Minute * 60 + dt.Second;
+        }
+
         // -------------------- 自增入口 --------------------
 
         /// <summary>记录一次成功的截图输出。</summary>
         public static void RecordScreenshot()
         {
             EnsureLoaded();
-            lock (_lock) { _screenshotCount++; BumpTodayNoLock(IdxScreenshot); }
+            DateTime now = DateTime.Now;
+            lock (_lock)
+            {
+                _screenshotCount++;
+                string key = now.ToString("yyyyMMdd", CultureInfo.InvariantCulture);
+                if (!_dayBuckets.TryGetValue(key, out long[] bucket))
+                {
+                    bucket = new long[SeriesCount];
+                    _dayBuckets[key] = bucket;
+                }
+                bucket[IdxScreenshot]++;
+                long todayShot = bucket[IdxScreenshot];
+                if (todayShot > 0 && (todayShot > _peakScreenshotCount ||
+                    (todayShot == _peakScreenshotCount && (!_peakScreenshotDate.HasValue || now.Date > _peakScreenshotDate.Value.Date))))
+                {
+                    _peakScreenshotCount = todayShot;
+                    _peakScreenshotDate = now.Date;
+                }
+                if (!_latestScreenshotAt.HasValue ||
+                    GetNightOrderSeconds(now) > GetNightOrderSeconds(_latestScreenshotAt.Value) ||
+                    (GetNightOrderSeconds(now) == GetNightOrderSeconds(_latestScreenshotAt.Value) && now > _latestScreenshotAt.Value))
+                {
+                    _latestScreenshotAt = now;
+                }
+            }
             MarkDirty();
         }
 
@@ -257,6 +302,9 @@ namespace ScreenCaptureTool.Core
                 _ocrCount = 0;
                 _translateCount = 0;
                 _stickerCount = 0;
+                _peakScreenshotDate = null;
+                _peakScreenshotCount = 0;
+                _latestScreenshotAt = null;
                 _dayBuckets.Clear();   // 趋势数据同步清空，否则图表还留着已被清掉的历史
                 _loaded = true;   // 归零即为当前真相，无需再读旧文件
                 _dirty = false;
@@ -307,6 +355,21 @@ namespace ScreenCaptureTool.Core
                             continue;
                         }
 
+                        if (string.Equals(key, "PeakScreenshotDay", StringComparison.Ordinal))
+                        {
+                            if (DateTime.TryParseExact(value, "yyyyMMdd", CultureInfo.InvariantCulture,
+                                    DateTimeStyles.None, out DateTime peakDay) && peakDay.Year >= 2020)
+                                _peakScreenshotDate = peakDay.Date;
+                            continue;
+                        }
+                        if (string.Equals(key, "LatestScreenshotAt", StringComparison.Ordinal))
+                        {
+                            if (DateTime.TryParseExact(value, "yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture,
+                                    DateTimeStyles.None, out DateTime latestAt) && latestAt.Year >= 2020)
+                                _latestScreenshotAt = latestAt;
+                            continue;
+                        }
+
                         if (!long.TryParse(value, out long n) || n < 0) continue;
 
                         switch (key)
@@ -316,8 +379,25 @@ namespace ScreenCaptureTool.Core
                             case "OcrCount": _ocrCount = n; break;
                             case "TranslateCount": _translateCount = n; break;
                             case "StickerCount": _stickerCount = n; break;
+                            case "PeakScreenshotCount": _peakScreenshotCount = n; break;
                         }
                     }
+
+                    // 校准：旧版升级上来时若尚无峰值记录，从已有日桶中补齐近 90 天单日最高截图
+                    foreach (KeyValuePair<string, long[]> kv in _dayBuckets)
+                    {
+                        long[] b = kv.Value;
+                        if (b == null || b[IdxScreenshot] <= 0) continue;
+                        if (!DateTime.TryParseExact(kv.Key, "yyyyMMdd", CultureInfo.InvariantCulture,
+                                DateTimeStyles.None, out DateTime d)) continue;
+                        if (b[IdxScreenshot] > _peakScreenshotCount ||
+                            (b[IdxScreenshot] == _peakScreenshotCount && (!_peakScreenshotDate.HasValue || d.Date > _peakScreenshotDate.Value.Date)))
+                        {
+                            _peakScreenshotCount = b[IdxScreenshot];
+                            _peakScreenshotDate = d.Date;
+                        }
+                    }
+                    if (_peakScreenshotCount <= 0) _peakScreenshotDate = null;
                 }
                 catch (Exception ex)
                 {
@@ -402,6 +482,15 @@ namespace ScreenCaptureTool.Core
                     lines.Add("OcrCount=" + _ocrCount.ToString(CultureInfo.InvariantCulture));
                     lines.Add("TranslateCount=" + _translateCount.ToString(CultureInfo.InvariantCulture));
                     lines.Add("StickerCount=" + _stickerCount.ToString(CultureInfo.InvariantCulture));
+                    if (_peakScreenshotDate.HasValue && _peakScreenshotCount > 0)
+                    {
+                        lines.Add("PeakScreenshotDay=" + _peakScreenshotDate.Value.ToString("yyyyMMdd", CultureInfo.InvariantCulture));
+                        lines.Add("PeakScreenshotCount=" + _peakScreenshotCount.ToString(CultureInfo.InvariantCulture));
+                    }
+                    if (_latestScreenshotAt.HasValue)
+                    {
+                        lines.Add("LatestScreenshotAt=" + _latestScreenshotAt.Value.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture));
+                    }
 
                     // 落盘时裁掉超期桶：内存与文件同步收敛，文件规模恒定在百行以内
                     string cutoff = DateTime.Today.AddDays(-DayBucketRetentionDays + 1).ToString("yyyyMMdd", CultureInfo.InvariantCulture);

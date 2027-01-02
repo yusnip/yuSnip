@@ -1386,7 +1386,7 @@ public partial class CaptureWindow : Window
     }
 
     /// <summary>真实冻结图在渲染线程完成本批绘制后才揭开；不以 RAF 回调冒充图片已经呈现。</summary>
-    internal async Task ShowCaptureAsync()
+    internal async Task ShowCaptureAsync(Action? onRevealed = null)
     {
         Dispatcher.UIThread.VerifyAccess();
         if (FrozenScreenImage.Source == null)
@@ -1429,6 +1429,7 @@ public partial class CaptureWindow : Window
             }
             if (IsVisible)
             {
+                onRevealed?.Invoke();
                 SelectionLayer.BeginMaskFadeInIfPrepared();
             }
         }

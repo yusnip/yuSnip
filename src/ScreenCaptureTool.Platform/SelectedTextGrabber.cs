@@ -64,6 +64,8 @@ namespace ScreenCaptureTool.Platform
     /// </summary>
     public static class SelectedTextGrabber
     {
+        /// <summary>本进程发送 Ctrl+C 抓词的标记，用于低级键盘钩子放行本方合法注入。</summary>
+        public static readonly nuint OwnInputTag = (nuint)Random.Shared.Next(0x20000000, int.MaxValue);
         private const int PollTotalMs = 160;
         private const int PollStepMs = 10;
 
@@ -271,7 +273,7 @@ namespace ScreenCaptureTool.Platform
                         wScan = scan,
                         dwFlags = keyUp ? NativeMethods.KEYEVENTF_KEYUP : 0u,
                         time = 0,
-                        dwExtraInfo = UIntPtr.Zero,
+                        dwExtraInfo = OwnInputTag,
                     }
                 }
             };

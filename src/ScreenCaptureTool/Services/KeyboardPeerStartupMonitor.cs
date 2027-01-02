@@ -24,6 +24,12 @@ internal sealed class KeyboardPeerStartupMonitor : IDisposable
         // 初始快照发生在本方安装钩子之前；已存在的 Quicker 不要求再次调整顺序。
         try { _known = new(_readPeers()); }
         catch { _known = []; }
+        // 开机后前 3 分钟内若 Quicker 进程已先出现但可能尚未初始化完毕并挂钩，预设一次延迟兜底刷新。
+        if (clock == null && _known.Count != 0 && Environment.TickCount64 < 180_000)
+        {
+            _pending = ++_serial;
+            _notBefore = _clock() + 10_000;
+        }
         _timer = new Timer(_ => Poll(), null, Timeout.Infinite, Timeout.Infinite);
     }
 

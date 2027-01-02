@@ -146,6 +146,18 @@ public partial class StickerToastWindow : Window
 
     private void OnOpened(object? sender, EventArgs e)
     {
+        IntPtr hwnd = TryGetPlatformHandle()?.Handle ?? IntPtr.Zero;
+        if (hwnd != IntPtr.Zero)
+        {
+            try
+            {
+                long ex = NativeMethods.GetWindowLongPtr(hwnd, NativeMethods.GWL_EXSTYLE).ToInt64();
+                long next = ex | NativeMethods.WS_EX_TRANSPARENT;
+                if (next != ex)
+                    NativeMethods.SetWindowLongPtr(hwnd, NativeMethods.GWL_EXSTYLE, new IntPtr(next));
+            }
+            catch { }
+        }
         if (!_autoClose) return;
         _timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1.5) };
         _timer.Tick += (_, _) => Close();

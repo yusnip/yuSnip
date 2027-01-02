@@ -101,6 +101,12 @@ public partial class SettingsWindow : Window
     private bool _gdriveConnected;
 
     // —— 浮动通知与概览摘要 ——
+    private const int VersionEasterEggTargetClicks = 7;
+    private const int VersionEasterEggComboWindowMs = 2500;
+    private int _versionEasterEggClicks;
+    private DateTime _versionEasterEggLastClickUtc;
+    private EasterEggWindow? _easterEggWindow;
+
     private readonly bool _runtimeEnabled;
     private bool _overviewSubscribed;
     private bool _overviewClosed;
@@ -2254,6 +2260,61 @@ public partial class SettingsWindow : Window
     private async void OnOpenThirdPartyNoticesClick(object? sender, RoutedEventArgs e)
     {
         await new ThirdPartyNoticesWindow().ShowDialog(this);
+    }
+
+    private void OnVersionEasterEggPointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (!e.GetCurrentPoint(sender as Visual).Properties.IsLeftButtonPressed) return;
+        e.Handled = true;
+
+        var now = DateTime.UtcNow;
+        if (_versionEasterEggClicks > 0 && (now - _versionEasterEggLastClickUtc).TotalMilliseconds > VersionEasterEggComboWindowMs)
+        {
+            _versionEasterEggClicks = 0;
+        }
+        _versionEasterEggClicks++;
+        _versionEasterEggLastClickUtc = now;
+
+        switch (_versionEasterEggClicks)
+        {
+            case 1:
+                return;
+            case 2:
+                ShowStatus("诶？别乱戳版本号，再点 5 次我可要掀桌子了");
+                return;
+            case 3:
+                ShowStatus("还真点啊… 再戳 4 次，后台小秘密藏不住了");
+                return;
+            case 4:
+                ShowStatus("手速不错，还差 3 次！确定要继续？");
+                return;
+            case 5:
+                ShowStatus("警告：距召唤神秘彩蛋仅剩 2 次点击");
+                return;
+            case 6:
+                ShowStatus("就差最后 1 下了！手别抖，深呼吸——");
+                return;
+            default:
+                _versionEasterEggClicks = 0;
+                ShowStatus("恭喜解锁隐藏彩蛋！（版本号：你礼貌吗）");
+                OpenEasterEggWindow();
+                return;
+        }
+    }
+
+    private void OpenEasterEggWindow()
+    {
+        if (_easterEggWindow != null)
+        {
+            _easterEggWindow.WindowState = WindowState.Normal;
+            _easterEggWindow.Activate();
+            _easterEggWindow.TriggerCelebration();
+            return;
+        }
+
+        _easterEggWindow = new EasterEggWindow();
+        _easterEggWindow.Closed += (_, _) => _easterEggWindow = null;
+        _easterEggWindow.Show(this);
     }
 
     private void OnAboutToggleChangelogClick(object? sender, RoutedEventArgs e)
