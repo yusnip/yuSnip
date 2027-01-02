@@ -287,6 +287,8 @@ public partial class StickerWindow : Window, ScreenCaptureTool.Services.IAnnotat
         }
     }
     private ScreenCaptureTool.Core.Capture.ToolMode _activeAnnotationTool = ScreenCaptureTool.Core.Capture.ToolMode.None;
+    /// <summary>贴图标注期间是否更新过 LastAnnotationTool，退出标注时统一落盘。</summary>
+    private bool _stickerLastAnnotationToolDirty;
     /// <summary>当前选中工具的浮窗键名（与 AnnotationToolbar 的 ToolKey 同一口径），null=未选工具。</summary>
     private string? _activeAnnotationKey;
     /// <summary>进入标注前图片层/文本层的可见性，退出时按此原样恢复。</summary>
@@ -961,10 +963,27 @@ public partial class StickerWindow : Window, ScreenCaptureTool.Services.IAnnotat
         }
 
         _annotationPalette.ToolbarControl.ApplyCustomLayout(AppSettings.Current);
+        AppSettings initialToolSettings = AppSettings.Current;
+        if (AppSettings.NormalizeInitialAnnotationToolMode(initialToolSettings.InitialAnnotationToolMode) != AppSettings.InitialToolModeOff)
+        {
+            string targetKey = initialToolSettings.ResolveInitialToolKey();
+            if (!string.IsNullOrWhiteSpace(targetKey))
+            {
+                string lowerKey = targetKey.ToLowerInvariant();
+                ToolMode resolved = AnnotationToolButton.ModeOfToolKey(lowerKey);
+                if (resolved != ToolMode.None)
+                {
+                    _activeAnnotationKey = lowerKey;
+                    _activeAnnotationTool = resolved;
+                }
+            }
+        }
         _annotationPalette.Show();
         // Avalonia 在 Show 过程中会按自身属性覆写 GWL_EXSTYLE，跑完布局再补挂一次"不激活"
         Dispatcher.UIThread.Post(_annotationPalette.EnsureNoActivateStyle, DispatcherPriority.Loaded);
         _annotationPalette.ToolbarControl.SetActiveTool(_activeAnnotationKey);
+        UpdateAnnotationPointerFootprint();
+        if (_activeAnnotationTool == ToolMode.Brush) UpdateStickerHighlighterOcrStatus();
         SyncAnnotationToolbarHistory();
         UpdateAnnotationPalettePosition();
         UpdateHitRegion();
@@ -1092,6 +1111,11 @@ public partial class StickerWindow : Window, ScreenCaptureTool.Services.IAnnotat
         // 退出标注没有任何理由比它更急着缩窗。收口仍交给既有的非手势时机：窗口失活 / 其他快捷键 / 切缩略图 /
         // 适配屏幕 / 封顶态拖动起手——与不滚动时的行为完全一致。
         UpdateHitRegion();
+        if (_stickerLastAnnotationToolDirty)
+        {
+            _stickerLastAnnotationToolDirty = false;
+            try { AppSettings.Current.Save(); } catch { }
+        }
         SaveArchiveSnapshot();
     }
 
@@ -1189,6 +1213,11 @@ public partial class StickerWindow : Window, ScreenCaptureTool.Services.IAnnotat
         _annotationPointerDip = null;
         StickerAnnotationLayer?.SetOcrHoverRect(null);
         UpdateAnnotationPointerFootprint();
+        if (_activeAnnotationTool != ToolMode.None)
+        {
+            AppSettings.Current.LastAnnotationTool = AppSettings.NormalizeDefaultAnnotationTool(toolKey);
+            _stickerLastAnnotationToolDirty = true;
+        }
         if (_activeAnnotationTool == ToolMode.Brush) UpdateStickerHighlighterOcrStatus();
     }
 

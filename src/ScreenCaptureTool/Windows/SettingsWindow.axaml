@@ -939,6 +939,121 @@
             <Setter Property="CornerRadius" Value="{DynamicResource SctRadiusCard}" />
             <Setter Property="BoxShadow" Value="{StaticResource SctWorkspaceSidebarShadow}" />
         </Style>
+
+        <!-- 「设置 > 标注」默认工具双列分组选择器（纯 Token 样式） -->
+        <Style Selector="Button.toolPickerTrigger">
+            <Setter Property="MinWidth" Value="172" />
+            <Setter Property="Height" Value="32" />
+            <Setter Property="MinHeight" Value="32" />
+            <Setter Property="MaxHeight" Value="32" />
+            <Setter Property="Padding" Value="12,0,10,0" />
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+            <Setter Property="CornerRadius" Value="{DynamicResource SctRadiusControl}" />
+            <Setter Property="Cursor" Value="Hand" />
+        </Style>
+        <Style Selector="Button.toolPickerTrigger /template/ ContentPresenter#PART_ContinuousPresenter">
+            <Setter Property="Background" Value="{DynamicResource SctCardFillBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource SctBorderBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+        </Style>
+        <Style Selector="Button.toolPickerTrigger:pointerover /template/ ContentPresenter#PART_ContinuousPresenter">
+            <Setter Property="Background" Value="{DynamicResource SctRowHoverBgBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource SctBorderBrush}" />
+        </Style>
+        <Style Selector="Button.toolPickerTrigger.open /template/ ContentPresenter#PART_ContinuousPresenter">
+            <Setter Property="BorderBrush" Value="{DynamicResource SctAccentBrush}" />
+        </Style>
+        <Style Selector="Path.toolPickerChevron">
+            <Setter Property="Width" Value="10" />
+            <Setter Property="Height" Value="10" />
+            <Setter Property="Stretch" Value="Uniform" />
+            <Setter Property="Stroke" Value="{DynamicResource SctTextMutedBrush}" />
+            <Setter Property="StrokeThickness" Value="1.5" />
+            <Setter Property="StrokeLineCap" Value="Round" />
+            <Setter Property="StrokeJoin" Value="Round" />
+            <Setter Property="RenderTransformOrigin" Value="50%,50%" />
+            <Setter Property="RenderTransform" Value="rotate(0deg)" />
+        </Style>
+        <Style Selector="Button.toolPickerTrigger.open Path.toolPickerChevron">
+            <Setter Property="RenderTransform" Value="rotate(180deg)" />
+        </Style>
+        <Style Selector="Border.toolPickerPanel">
+            <Setter Property="Width" Value="244" />
+            <Setter Property="Background" Value="{DynamicResource SctMenuBackgroundBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource SctMenuBorderBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="14" />
+            <Setter Property="Padding" Value="8" />
+            <Setter Property="BoxShadow" Value="0 8 24 0 #20000000" />
+        </Style>
+        <Style Selector="TextBlock.toolPickerGroupTitle">
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="FontWeight" Value="Medium" />
+            <Setter Property="Foreground" Value="{DynamicResource SctTextMutedBrush}" />
+            <Setter Property="Margin" Value="8,2,8,5" />
+        </Style>
+        <Style Selector="Button.toolPickerOption">
+            <Setter Property="Height" Value="30" />
+            <Setter Property="MinHeight" Value="30" />
+            <Setter Property="MaxHeight" Value="30" />
+            <Setter Property="HorizontalAlignment" Value="Stretch" />
+            <Setter Property="HorizontalContentAlignment" Value="Left" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+            <Setter Property="Padding" Value="9,0" />
+            <Setter Property="Margin" Value="2" />
+            <Setter Property="CornerRadius" Value="8" />
+            <Setter Property="Cursor" Value="Hand" />
+        </Style>
+        <Style Selector="Button.toolPickerOption /template/ ContentPresenter#PART_ContinuousPresenter">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+        </Style>
+        <Style Selector="Button.toolPickerOption:pointerover /template/ ContentPresenter#PART_ContinuousPresenter">
+            <Setter Property="Background" Value="{DynamicResource SctRowHoverBgBrush}" />
+        </Style>
+        <Style Selector="Button.toolPickerOption.selected /template/ ContentPresenter#PART_ContinuousPresenter">
+            <Setter Property="Background" Value="{DynamicResource SctWorkspaceSelectedBrush}" />
+        </Style>
+        <Style Selector="Button.toolPickerOption TextBlock.toolPickerOptText">
+            <Setter Property="FontSize" Value="12.5" />
+            <Setter Property="Foreground" Value="{DynamicResource SctTextSecondaryBrush}" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style Selector="Button.toolPickerOption:pointerover TextBlock.toolPickerOptText">
+            <Setter Property="Foreground" Value="{DynamicResource SctTextPrimaryBrush}" />
+        </Style>
+        <Style Selector="Button.toolPickerOption.selected TextBlock.toolPickerOptText">
+            <Setter Property="Foreground" Value="{DynamicResource SctWorkspaceBrandTextBrush}" />
+            <Setter Property="FontWeight" Value="Medium" />
+        </Style>
+        <Style Selector="Button.toolPickerOption Path.toolPickerOptStroke">
+            <Setter Property="Width" Value="14" />
+            <Setter Property="Height" Value="14" />
+            <Setter Property="Stretch" Value="Uniform" />
+            <Setter Property="Stroke" Value="{DynamicResource SctTextSecondaryBrush}" />
+            <Setter Property="StrokeThickness" Value="1.7" />
+            <Setter Property="StrokeLineCap" Value="Round" />
+            <Setter Property="StrokeJoin" Value="Round" />
+        </Style>
+        <Style Selector="Button.toolPickerOption:pointerover Path.toolPickerOptStroke">
+            <Setter Property="Stroke" Value="{DynamicResource SctTextPrimaryBrush}" />
+        </Style>
+        <Style Selector="Button.toolPickerOption.selected Path.toolPickerOptStroke">
+            <Setter Property="Stroke" Value="{DynamicResource SctWorkspaceBrandTextBrush}" />
+        </Style>
+        <Style Selector="Button.toolPickerOption Path.toolPickerOptFill">
+            <Setter Property="Width" Value="14" />
+            <Setter Property="Height" Value="14" />
+            <Setter Property="Stretch" Value="Uniform" />
+            <Setter Property="Fill" Value="{DynamicResource SctTextSecondaryBrush}" />
+        </Style>
+        <Style Selector="Button.toolPickerOption:pointerover Path.toolPickerOptFill">
+            <Setter Property="Fill" Value="{DynamicResource SctTextPrimaryBrush}" />
+        </Style>
+        <Style Selector="Button.toolPickerOption.selected Path.toolPickerOptFill">
+            <Setter Property="Fill" Value="{DynamicResource SctWorkspaceBrandTextBrush}" />
+        </Style>
     </Window.Styles>
 
     <!-- 新主题外壳：悬浮侧栏、环境光与固定页面工具条。 -->
@@ -2012,18 +2127,92 @@
 
                                 <controls:ContinuousBorder Classes="card">
                                     <StackPanel Spacing="10">
-                                        <Grid Classes="fieldRow" ColumnDefinitions="*,Auto">
-                                            <StackPanel Classes="fieldInfo" Grid.Column="0" VerticalAlignment="Center">
-                                                <TextBlock Text="沿用上次标注工具" Classes="fieldLabel" />
-                                                <TextBlock Text="建立选区时自动选用上次用过的标注工具。" Classes="fieldHint" />
-                                            </StackPanel>
-                                            <controls:ContinuousBorder Grid.Column="1" Classes="segmentedGroup">
-                                                <StackPanel Orientation="Horizontal">
-                                                    <RadioButton x:Name="RadReuseLastAnnotationToolOff" GroupName="GrpReuseLastAnnotationTool" Classes="segmented" Content="关闭" />
-                                                    <RadioButton x:Name="RadReuseLastAnnotationToolOn" GroupName="GrpReuseLastAnnotationTool" Classes="segmented" Content="开启" />
+                                        <StackPanel Spacing="10">
+                                            <Grid Classes="fieldRow" ColumnDefinitions="*,Auto">
+                                                <StackPanel Classes="fieldInfo" Grid.Column="0" VerticalAlignment="Center">
+                                                    <TextBlock Text="初始工具" Classes="fieldLabel" />
+                                                    <TextBlock x:Name="TxtInitialToolHint" Text="建立选区后不自动选中工具，保持选区微调状态。" Classes="fieldHint" />
                                                 </StackPanel>
+                                                <controls:ContinuousBorder Grid.Column="1" Classes="segmentedGroup">
+                                                    <StackPanel Orientation="Horizontal">
+                                                        <RadioButton x:Name="RadInitialToolOff" GroupName="GrpInitialAnnotationTool" Classes="segmented" Content="关闭" />
+                                                        <Rectangle Classes="segmentedDivider" />
+                                                        <RadioButton x:Name="RadInitialToolLast" GroupName="GrpInitialAnnotationTool" Classes="segmented" Content="沿用上次" />
+                                                        <Rectangle Classes="segmentedDivider" />
+                                                        <RadioButton x:Name="RadInitialToolDefault" GroupName="GrpInitialAnnotationTool" Classes="segmented" Content="使用默认" />
+                                                    </StackPanel>
+                                                </controls:ContinuousBorder>
+                                            </Grid>
+
+                                            <controls:ContinuousBorder x:Name="PnlDefaultAnnotationTool" IsVisible="False"
+                                                                       Background="{DynamicResource SctSubtleBrush}"
+                                                                       BorderBrush="{DynamicResource SctSoftBorderBrush}"
+                                                                       BorderThickness="1"
+                                                                       CornerRadius="{DynamicResource SctRadiusControl}"
+                                                                       Padding="14,10">
+                                                <Grid ColumnDefinitions="*,16,Auto">
+                                                    <StackPanel Classes="fieldInfo" Grid.Column="0" VerticalAlignment="Center">
+                                                        <TextBlock Text="默认工具" Classes="fieldLabel" />
+                                                        <TextBlock Text="支持常用标注工具以及水印、录屏（贴图侧自动忽略截图专属项）。" Classes="fieldHint" />
+                                                    </StackPanel>
+                                                    <Panel Grid.Column="2" VerticalAlignment="Center">
+                                                        <Button x:Name="BtnDefaultToolPicker"
+                                                                Classes="toolPickerTrigger"
+                                                                Click="OnDefaultToolPickerTriggerClick"
+                                                                AutomationProperties.Name="默认工具">
+                                                            <Grid ColumnDefinitions="*,Auto">
+                                                                <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                                                    <Grid Width="14" Height="14" VerticalAlignment="Center">
+                                                                        <Path x:Name="IconDefaultToolStroke"
+                                                                              Stroke="{DynamicResource SctTextPrimaryBrush}"
+                                                                              StrokeThickness="1.7"
+                                                                              StrokeLineCap="Round"
+                                                                              StrokeJoin="Round"
+                                                                              Stretch="Uniform"
+                                                                              IsVisible="False" />
+                                                                        <Path x:Name="IconDefaultToolFill"
+                                                                              Fill="{DynamicResource SctTextPrimaryBrush}"
+                                                                              Stretch="Uniform"
+                                                                              IsVisible="False" />
+                                                                    </Grid>
+                                                                    <TextBlock x:Name="TxtDefaultToolName"
+                                                                               Text="箭头"
+                                                                               FontSize="12.5"
+                                                                               FontWeight="Medium"
+                                                                               Foreground="{DynamicResource SctTextPrimaryBrush}"
+                                                                               VerticalAlignment="Center" />
+                                                                </StackPanel>
+                                                                <Path Grid.Column="1" Classes="toolPickerChevron"
+                                                                      Margin="10,0,0,0"
+                                                                      Data="M 2 3.5 L 5 6.5 L 8 3.5" />
+                                                            </Grid>
+                                                        </Button>
+
+                                                        <Popup x:Name="DefaultToolPickerPopup"
+                                                               WindowManagerAddShadowHint="False"
+                                                               Placement="BottomEdgeAlignedRight"
+                                                               HorizontalOffset="12"
+                                                               VerticalOffset="2"
+                                                               PlacementTarget="{Binding #BtnDefaultToolPicker}"
+                                                               IsLightDismissEnabled="True"
+                                                               IsOpen="False"
+                                                               Closed="OnDefaultToolPickerPopupClosed">
+                                                            <Border Padding="12,4,12,14" Background="Transparent">
+                                                                <controls:ContinuousBorder Classes="toolPickerPanel">
+                                                                    <StackPanel>
+                                                                        <TextBlock Text="标注工具" Classes="toolPickerGroupTitle" />
+                                                                        <UniformGrid x:Name="GridDefaultAnnotTools" Columns="2" />
+                                                                        <controls:ContinuousBorder Classes="softDivider" Margin="6,7" />
+                                                                        <TextBlock Text="功能模式" Classes="toolPickerGroupTitle" />
+                                                                        <UniformGrid x:Name="GridDefaultFeatureTools" Columns="2" />
+                                                                    </StackPanel>
+                                                                </controls:ContinuousBorder>
+                                                            </Border>
+                                                        </Popup>
+                                                    </Panel>
+                                                </Grid>
                                             </controls:ContinuousBorder>
-                                        </Grid>
+                                        </StackPanel>
                                         <controls:ContinuousBorder Classes="softDivider" />
 
                                         <Grid Classes="fieldRow" ColumnDefinitions="*,Auto">
