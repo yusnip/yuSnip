@@ -16,6 +16,7 @@ public sealed class CloudSnapshot
     private static readonly HashSet<string> LocalKeys = new(StringComparer.OrdinalIgnoreCase)
     {
         "SaveDirectory", "RunAsAdmin", "RunOnStartup", "RecFfmpegPath", "RecSaveDirectory",
+        "CaptureHistoryDirectory",
         "CaptureRectHistory", "LastAnnotationTool", "ToolbarMigrated", "WatermarkMigrated", "RecMigrated", "ClearAllAnnotationsMigrated", "LongScrollStickerMigrated"
     };
     private static readonly HashSet<string> SecretKeys = new(StringComparer.OrdinalIgnoreCase)
@@ -44,14 +45,21 @@ public sealed class CloudSnapshot
         || (key.StartsWith("AiProfile_", StringComparison.OrdinalIgnoreCase) && key.EndsWith("_ApiKey", StringComparison.OrdinalIgnoreCase));
 
     public CloudSnapshot(string[] content, bool secrets)
+        : this(content, secrets, preserveLegacyHistoryPath: false) { }
+
+    private CloudSnapshot(string[] content, bool secrets, bool preserveLegacyHistoryPath)
     {
         if (content.Length != 4) throw new InvalidDataException("配置必须包含四个数据段。");
         IncludeSecrets = secrets;
         Content = new string[4];
         var values = ParseSettings(content[0]);
         foreach (string key in values.Keys.ToArray())
+        {
+            // 旧修订的摘要包含历史目录。仅反序列化时保留原文以校验摘要，应用时始终使用本机路径。
+            if (preserveLegacyHistoryPath && key.Equals("CaptureHistoryDirectory", StringComparison.OrdinalIgnoreCase)) continue;
             if (IsLocalKey(key) || (!secrets && IsSecret(key))
                 || (IsSecret(key) && values[key].StartsWith("dp:", StringComparison.Ordinal))) values.Remove(key);
+        }
         if (values.Count == 0) throw new InvalidDataException("配置段没有可同步的设置，拒绝空配置。");
         Content[0] = EncodeSettings(values);
         for (int i = 1; i < 4; i++) Content[i] = CanonicalSidecar(content[i], i);
@@ -132,6 +140,7 @@ public sealed class CloudSnapshot
     {
         var local = ParseSettings(File.ReadAllText(Path.Combine(directory, Files[0]), Encoding.UTF8));
         var incoming = ParseSettings(Content[0]);
+        incoming.Remove("CaptureHistoryDirectory");
         foreach (var pair in local)
             if (IsLocalKey(pair.Key)) incoming[pair.Key] = pair.Value;
         {
@@ -177,7 +186,7 @@ public sealed class CloudSnapshot
                 }
             }
         }
-        return new CloudSnapshot(content, secrets);
+        return new CloudSnapshot(content, secrets, preserveLegacyHistoryPath: legacySecrets == null);
     }
     public static CloudSnapshot ReadLegacy(string json, CloudSnapshot local)
     {

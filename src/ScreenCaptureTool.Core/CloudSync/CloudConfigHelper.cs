@@ -33,6 +33,8 @@ namespace ScreenCaptureTool.Core.CloudSync
         private static readonly string[] ExcludedKeys =
         {
             "SaveDirectory",
+            "RecSaveDirectory",
+            "CaptureHistoryDirectory",
             "CloudAutoSync",
             "GoogleDriveClientId",
             "GoogleDriveClientSecret",

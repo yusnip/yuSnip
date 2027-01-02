@@ -2887,16 +2887,22 @@ public partial class App : Application
                     else if (string.Equals(action, "Save", StringComparison.OrdinalIgnoreCase))
                     {
                         var settings = AppSettings.Load();
-                        string dir = settings.SaveDirectory;
-                        if (!System.IO.Directory.Exists(dir)) System.IO.Directory.CreateDirectory(dir);
-                        string fileName = settings.FileNameTemplate;
-                        fileName = fileName.Replace("{yyyyMMdd_HHmmss}", DateTime.Now.ToString("yyyyMMdd_HHmmss"));
-                        string path = System.IO.Path.Combine(dir, fileName + ".png");
-                        cropped.Save(path, System.Drawing.Imaging.ImageFormat.Png);
-                        AppLogger.Info("DirectScreenShot: Saved image to " + path);
-                        if (settings.ShowSaveNotification)
+                        using (cropped)
                         {
-                            StickerToastWindow.ShowAtTop("已保存到：" + path);
+                            string path = CaptureSession.ResolveActionSavePath(settings, ".png");
+                            ImageExportService.Save(cropped, path);
+                            AppLogger.Info("DirectScreenShot: Saved image to " + path);
+                            if (settings.CopyToClipboardAfterSave)
+                            {
+                                if (await ClipboardService.SetImageAsync(cropped))
+                                    _expectedClipboard = NativeMethods.GetClipboardSequenceNumber();
+                                else
+                                    StickerToastWindow.ShowAtTop("图片已保存，但复制到剪贴板失败");
+                            }
+                            if (settings.ShowSaveNotification)
+                            {
+                                StickerToastWindow.ShowAtTop("已保存到：" + path);
+                            }
                         }
                     }
                     else if (string.Equals(action, "Matting", StringComparison.OrdinalIgnoreCase) ||

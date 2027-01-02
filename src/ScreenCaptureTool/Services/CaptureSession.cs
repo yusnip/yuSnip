@@ -7565,7 +7565,7 @@ public sealed class CaptureSession
         CapturedFrame? ownedFrame = frame;
         frame = null;
 
-        Task exportTask = Task.Run(() =>
+        Task exportTask = Task.Run(async () =>
         {
             Bitmap? cropped = null;
             Bitmap? clean = null;
@@ -7590,6 +7590,27 @@ public sealed class CaptureSession
                 ImageExportService.Save(cropped, path, metadata);
                 if (AppLogger.DetailedLoggingEnabled)
                     AppLogger.Debug("CaptureSession.QueueSaveResult: 后台保存成功 → " + path);
+
+                if (settings.CopyToClipboardAfterSave)
+                {
+                    bool copied = false;
+                    try
+                    {
+                        copied = await ClipboardService.SetImageAsync(cropped, preserveAlpha: radiusPx > 0 || bakeShadow).ConfigureAwait(false);
+                    }
+                    catch (Exception ex)
+                    {
+                        AppLogger.Warn("CaptureSession.QueueSaveResult 保存后复制失败：" + ex.Message);
+                    }
+                    if (copied)
+                    {
+                        var card = SelectionEffects.CardGeometryOf(
+                            radiusPx, strokePx, cropped.Width - annotationOffset * 2, cropped.Height - annotationOffset * 2);
+                        LastCaptureMemory.Record(
+                            new Rectangle(screenRect.X - annotationOffset, screenRect.Y - annotationOffset, screenRect.Width, screenRect.Height),
+                            cropped.Size, dpiScale, card);
+                    }
+                }
 
                 UsageStatistics.RecordScreenshot();
                 string? historyId = CaptureHistoryStore.TryRecord(cropped, CaptureHistorySource.Save, path, settings);
@@ -7932,6 +7953,28 @@ public sealed class CaptureSession
             {
                 AppLogger.Error("CaptureSession: 保存截图文件失败：" + ex.Message, ex);
                 return null;
+            }
+
+            if (_settings.CopyToClipboardAfterSave)
+            {
+                bool copied = false;
+                try
+                {
+                    copied = await ClipboardService.SetImageAsync(cropped, preserveAlpha: radiusPx > 0 || bakeShadow);
+                }
+                catch (Exception ex)
+                {
+                    AppLogger.Warn("CaptureSession.SaveResult 保存后复制失败：" + ex.Message);
+                }
+                if (copied)
+                {
+                    int pad = SelectionEffects.MarginOf(bakeShadow, strokePx, screenRect.Width, screenRect.Height);
+                    var card = SelectionEffects.CardGeometryOf(
+                        radiusPx, strokePx, cropped.Width - pad * 2, cropped.Height - pad * 2);
+                    LastCaptureMemory.Record(
+                        new Rectangle(screenRect.X - pad, screenRect.Y - pad, screenRect.Width, screenRect.Height),
+                        cropped.Size, dpiScale, card);
+                }
             }
 
             UsageStatistics.RecordScreenshot(); // 统计：截图成功输出一次
