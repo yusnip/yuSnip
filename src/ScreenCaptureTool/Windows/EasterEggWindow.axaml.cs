@@ -49,6 +49,7 @@ public partial class EasterEggWindow : Window
         _quoteIndex = _rng.Next(Quotes.Length);
 
         PixelCanvas.RoundCompleted += OnPixelRoundCompleted;
+        ActualThemeVariantChanged += (_, _) => UpdateRoundListUi();
         RenderQuote();
 
         Opened += (_, _) =>
@@ -119,11 +120,11 @@ public partial class EasterEggWindow : Window
 
     private void RollNextTarget()
     {
-        double availW = PixelCanvas.Bounds.Width > 200 ? PixelCanvas.Bounds.Width : 780;
-        double availH = PixelCanvas.Bounds.Height > 160 ? PixelCanvas.Bounds.Height : 330;
+        double availW = PixelCanvas.Bounds.Width > 200 ? PixelCanvas.Bounds.Width - BlindPixelCanvasControl.RulerSize : 560;
+        double availH = PixelCanvas.Bounds.Height > 160 ? PixelCanvas.Bounds.Height - BlindPixelCanvasControl.RulerSize : 360;
 
         int maxW = Math.Clamp((int)(availW * 0.52), 140, 320);
-        int maxH = Math.Clamp((int)(availH * 0.62), 100, 210);
+        int maxH = Math.Clamp((int)(availH * 0.60), 100, 210);
         int minW = Math.Min(120, maxW);
         int minH = Math.Min(80, maxH);
 
@@ -137,9 +138,69 @@ public partial class EasterEggWindow : Window
 
     private void UpdatePixelHeader()
     {
-        TxtPxRound.Text = $"第 {Math.Min(_roundIndex, TotalRounds)} / {TotalRounds} 轮";
         TxtPxAvg.Text = _roundScores.Count > 0 ? $"{(int)Math.Round(_roundScores.Average())} 分" : "—";
         TxtPxBest.Text = _sessionBestScore > 0 ? $"{_sessionBestScore} 分" : "—";
+        UpdateRoundListUi();
+    }
+
+    private IBrush ResolveThemeBrush(string key, IBrush fallback)
+    {
+        if (this.TryFindResource(key, ActualThemeVariant, out var res) && res is IBrush b)
+            return b;
+        return fallback;
+    }
+
+    private void UpdateRoundListUi()
+    {
+        if (!_initialized) return;
+        var borders = new[] { BdrRound1, BdrRound2, BdrRound3, BdrRound4, BdrRound5 };
+        var labels = new[] { TxtRoundLabel1, TxtRoundLabel2, TxtRoundLabel3, TxtRoundLabel4, TxtRoundLabel5 };
+        var scores = new[] { TxtRoundScore1, TxtRoundScore2, TxtRoundScore3, TxtRoundScore4, TxtRoundScore5 };
+
+        var selectedBg = ResolveThemeBrush("SctWorkspaceSelectedBrush", Brushes.Transparent);
+        var brandFg = ResolveThemeBrush("SctWorkspaceBrandTextBrush", Brushes.MediumSlateBlue);
+        var cardBg = ResolveThemeBrush("SctCardFillBrush", Brushes.Transparent);
+        var softBorder = ResolveThemeBrush("SctSoftBorderBrush", Brushes.Gray);
+        var primaryFg = ResolveThemeBrush("SctTextPrimaryBrush", Brushes.Black);
+        var secondaryFg = ResolveThemeBrush("SctTextSecondaryBrush", Brushes.DimGray);
+        var mutedFg = ResolveThemeBrush("SctTextMutedBrush", Brushes.Gray);
+        var goodFg = new SolidColorBrush(Color.Parse("#22C55E"));
+
+        for (int i = 0; i < TotalRounds; i++)
+        {
+            int roundNum = i + 1;
+            bool done = i < _roundScores.Count;
+            bool current = !done && roundNum == _roundIndex;
+
+            if (done)
+            {
+                int sc = _roundScores[i];
+                borders[i].Background = cardBg;
+                borders[i].BorderBrush = softBorder;
+                labels[i].Foreground = primaryFg;
+                labels[i].FontWeight = FontWeight.Normal;
+                scores[i].Text = $"{sc} 分";
+                scores[i].Foreground = sc >= 84 ? goodFg : primaryFg;
+            }
+            else if (current)
+            {
+                borders[i].Background = selectedBg;
+                borders[i].BorderBrush = Brushes.Transparent;
+                labels[i].Foreground = brandFg;
+                labels[i].FontWeight = FontWeight.SemiBold;
+                scores[i].Text = "进行中";
+                scores[i].Foreground = brandFg;
+            }
+            else
+            {
+                borders[i].Background = Brushes.Transparent;
+                borders[i].BorderBrush = Brushes.Transparent;
+                labels[i].Foreground = secondaryFg;
+                labels[i].FontWeight = FontWeight.Normal;
+                scores[i].Text = "待挑战";
+                scores[i].Foreground = mutedFg;
+            }
+        }
     }
 
     private void OnPixelRoundCompleted(BlindPixelRoundResult result)
@@ -181,7 +242,9 @@ public partial class EasterEggWindow : Window
             TxtSumScore.Text = avg.ToString(CultureInfo.InvariantCulture);
             TxtSumRank.Text = rankTitle;
             TxtSumComment.Text = rankComment;
-            TxtSumBreakdown.Text = "各轮得分：" + string.Join("  ·  ", _roundScores.Select((s, i) => $"R{i + 1}: {s}"));
+            var sumLabels = new[] { TxtSumR1, TxtSumR2, TxtSumR3, TxtSumR4, TxtSumR5 };
+            for (int i = 0; i < sumLabels.Length; i++)
+                sumLabels[i].Text = i < _roundScores.Count ? _roundScores[i].ToString(CultureInfo.InvariantCulture) : "—";
             PnlPxSummary.IsVisible = true;
             UpdatePixelHeader();
             return;
@@ -253,7 +316,7 @@ public partial class EasterEggWindow : Window
             TxtCardTitle.Text = "初遇萌新";
             TxtCardBadge.Text = "NEW";
             TxtCardDominant.Text = "主力技能：虚位以待";
-            UpdateRatioColumns(1, 1, 1, 1, 1);
+            UpdateHorizontalBars(0, 0, 0, 0, 0, hasData: false);
         }
         else
         {
@@ -270,21 +333,30 @@ public partial class EasterEggWindow : Window
             TxtCardTitle.Text = top.Title;
             TxtCardBadge.Text = top.Badge;
             TxtCardDominant.Text = $"主力技能：{top.Name}占比 {pct}%";
-            UpdateRatioColumns(shot, ai, ocr, trans, pin);
+            UpdateHorizontalBars(shot, ai, ocr, trans, pin, hasData: true);
         }
 
         RenderQuote();
     }
 
-    private void UpdateRatioColumns(long shot, long ai, long ocr, long trans, long pin)
+    private void UpdateHorizontalBars(long shot, long ai, long ocr, long trans, long pin, bool hasData)
     {
-        var cols = StatRatioGrid.ColumnDefinitions;
-        if (cols.Count < 5) return;
-        cols[0].Width = new GridLength(shot, GridUnitType.Star);
-        cols[1].Width = new GridLength(ai, GridUnitType.Star);
-        cols[2].Width = new GridLength(ocr, GridUnitType.Star);
-        cols[3].Width = new GridLength(trans, GridUnitType.Star);
-        cols[4].Width = new GridLength(pin, GridUnitType.Star);
+        long max = Math.Max(1, new[] { shot, ai, ocr, trans, pin }.Max());
+        SetBarRatio(BarGridShot, shot, max, hasData);
+        SetBarRatio(BarGridAi, ai, max, hasData);
+        SetBarRatio(BarGridOcr, ocr, max, hasData);
+        SetBarRatio(BarGridTrans, trans, max, hasData);
+        SetBarRatio(BarGridPin, pin, max, hasData);
+    }
+
+    private static void SetBarRatio(Grid grid, long value, long max, bool hasData)
+    {
+        var cols = grid.ColumnDefinitions;
+        if (cols.Count < 2) return;
+        double ratio = hasData ? (value <= 0 ? 0.0 : Math.Clamp(value / (double)max, 0.04, 1.0)) : 0.08;
+        cols[0].Width = new GridLength(ratio, GridUnitType.Star);
+        cols[1].Width = new GridLength(Math.Max(0.0, 1.0 - ratio), GridUnitType.Star);
+        grid.Opacity = hasData ? 1.0 : 0.35;
     }
 
     private static (DateTime? PeakDay, long PeakCount, DateTime? LatestNight) ComputeScreenshotHighlights()
@@ -442,12 +514,23 @@ public partial class EasterEggWindow : Window
                 return;
             }
 
-            double scale = Math.Clamp(RenderScaling > 0 ? RenderScaling * 1.25 : 1.5, 1.0, 2.5);
+            double scale = Math.Clamp(RenderScaling > 0 ? RenderScaling : 1.0, 1.0, 3.0);
             var pixelSize = new PixelSize(
-                (int)Math.Ceiling(size.Width * scale),
-                (int)Math.Ceiling(size.Height * scale));
-            using var rtb = new RenderTargetBitmap(pixelSize, new Vector(96 * scale, 96 * scale));
-            rtb.Render(CareerCardRoot);
+                Math.Max(1, (int)Math.Ceiling(size.Width * scale)),
+                Math.Max(1, (int)Math.Ceiling(size.Height * scale)));
+            // Avalonia 11.2.8 Skia 后端在 RenderTargetBitmap 的 DPI != 96 时会设 _postTransform，
+            // 子元素触发 ClipToBounds/RestoreCanvas 后会二次叠乘 _postTransform 导致内容被放大裁切。
+            // 固定以 96 DPI 建目标并通过 VisualBrush 矢量缩放到目标物理像素，可彻底规避并在高分屏保持清晰。
+            using var rtb = new RenderTargetBitmap(pixelSize, new Vector(96, 96));
+            using (var ctx = rtb.CreateDrawingContext(clear: true))
+            {
+                var brush = new VisualBrush(CareerCardRoot)
+                {
+                    Stretch = Stretch.Fill,
+                    SourceRect = new RelativeRect(0, 0, size.Width, size.Height, RelativeUnit.Absolute)
+                };
+                ctx.DrawRectangle(brush, null, new Rect(0, 0, pixelSize.Width, pixelSize.Height));
+            }
 
             using var ms = new MemoryStream();
             rtb.Save(ms);
@@ -457,10 +540,12 @@ public partial class EasterEggWindow : Window
             using var tempBmp = new System.Drawing.Bitmap(ms);
             var stickerBmp = new System.Drawing.Bitmap(tempBmp);
 
-            var sticker = new StickerWindow(stickerBmp);
-            sticker.CenterStickerOnWorkArea();
+            var sticker = new StickerWindow(stickerBmp, preShowScaling: scale);
             sticker.Show();
             sticker.Activate();
+            Avalonia.Threading.Dispatcher.UIThread.Post(
+                sticker.CenterStickerOnWorkArea,
+                Avalonia.Threading.DispatcherPriority.Loaded);
             StickerFocusManager.SetFocus(sticker);
 
             ConfettiOverlay.Burst();

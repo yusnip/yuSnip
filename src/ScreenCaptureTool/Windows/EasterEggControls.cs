@@ -169,6 +169,8 @@ public sealed class ConfettiOverlayControl : Control
 /// </summary>
 public sealed class BlindPixelCanvasControl : Control
 {
+    public const double RulerSize = 18;
+
     private static readonly Color TargetGreen = Color.Parse("#22C55E");
     private static readonly SolidColorBrush TargetGreenBrush = new(TargetGreen);
     private static readonly SolidColorBrush ScrimBrush = new(Color.FromArgb(0x38, 0, 0, 0));
@@ -351,8 +353,10 @@ public sealed class BlindPixelCanvasControl : Control
 
     private Point ClampPoint(Point p)
     {
-        double x = Math.Clamp(p.X, 0, Math.Max(0, Bounds.Width));
-        double y = Math.Clamp(p.Y, 0, Math.Max(0, Bounds.Height));
+        double minX = Math.Min(RulerSize, Math.Max(0, Bounds.Width));
+        double minY = Math.Min(RulerSize, Math.Max(0, Bounds.Height));
+        double x = Math.Clamp(p.X, minX, Math.Max(minX, Bounds.Width));
+        double y = Math.Clamp(p.Y, minY, Math.Max(minY, Bounds.Height));
         return new Point(x, y);
     }
 
@@ -386,31 +390,53 @@ public sealed class BlindPixelCanvasControl : Control
 
         context.FillRectangle(bgBrush, new Rect(0, 0, w, h));
 
+        double r = RulerSize;
         if (_showGrid)
         {
-            var gridPen = new Pen(new SolidColorBrush(Color.FromArgb(0x28, 128, 128, 128)), 1);
-            for (double gx = 40; gx < w; gx += 40)
-                context.DrawLine(gridPen, new Point(gx + 0.5, 0), new Point(gx + 0.5, h));
-            for (double gy = 40; gy < h; gy += 40)
-                context.DrawLine(gridPen, new Point(0, gy + 0.5), new Point(w, gy + 0.5));
+            var gridPen = new Pen(new SolidColorBrush(Color.FromArgb(0x26, 128, 128, 128)), 1);
+            for (double gx = r + 50; gx < w; gx += 50)
+                context.DrawLine(gridPen, new Point(gx + 0.5, r), new Point(gx + 0.5, h));
+            for (double gy = r + 50; gy < h; gy += 50)
+                context.DrawLine(gridPen, new Point(r, gy + 0.5), new Point(w, gy + 0.5));
         }
+
+        // 工程标尺（顶部 & 左侧 18px，10px 短刻度 / 50px 长刻度）
+        context.FillRectangle(cardBrush, new Rect(0, 0, w, r));
+        context.FillRectangle(cardBrush, new Rect(0, 0, r, h));
+        var rulerBorderPen = new Pen(lineBrush, 1);
+        context.DrawLine(rulerBorderPen, new Point(0, r + 0.5), new Point(w, r + 0.5));
+        context.DrawLine(rulerBorderPen, new Point(r + 0.5, 0), new Point(r + 0.5, h));
+        var tickPen = new Pen(new SolidColorBrush(Color.FromArgb(0x55, 113, 106, 125)), 1);
+        for (double x = 20; x < w; x += 10)
+        {
+            double len = ((int)x - 20) % 50 == 0 ? 10 : 5;
+            context.DrawLine(tickPen, new Point(x + 0.5, r), new Point(x + 0.5, r - len));
+        }
+        for (double y = 20; y < h; y += 10)
+        {
+            double len = ((int)y - 20) % 50 == 0 ? 10 : 5;
+            context.DrawLine(tickPen, new Point(r, y + 0.5), new Point(r - len, y + 0.5));
+        }
+
+        double drawW = Math.Max(1, w - r);
+        double drawH = Math.Max(1, h - r);
 
         if (!_selection.HasValue)
         {
             var hint = $"盲拉目标：{(int)Math.Round(TargetSize.Width)} × {(int)Math.Round(TargetSize.Height)} px（按住鼠标左键拖拽）";
             var ft = new FormattedText(hint, CultureInfo.CurrentCulture, FlowDirection.LeftToRight, UiTypeface, 13, mutedBrush);
-            context.DrawText(ft, new Point((w - ft.Width) / 2, (h - ft.Height) / 2));
+            context.DrawText(ft, new Point(r + (drawW - ft.Width) / 2, r + (drawH - ft.Height) / 2));
             return;
         }
 
         var rect = _selection.Value;
-        // 选区外轻微暗幕（分 4 块绘制，避开复杂 CombinedGeometry）
-        if (rect.Top > 0)
-            context.FillRectangle(ScrimBrush, new Rect(0, 0, w, rect.Top));
+        // 选区外轻微暗幕（裁剪在标尺之内，不遮挡刻度线）
+        if (rect.Top > r)
+            context.FillRectangle(ScrimBrush, new Rect(r, r, drawW, rect.Top - r));
         if (rect.Bottom < h)
-            context.FillRectangle(ScrimBrush, new Rect(0, rect.Bottom, w, h - rect.Bottom));
-        if (rect.Left > 0)
-            context.FillRectangle(ScrimBrush, new Rect(0, rect.Top, rect.Left, rect.Height));
+            context.FillRectangle(ScrimBrush, new Rect(r, rect.Bottom, drawW, h - rect.Bottom));
+        if (rect.Left > r)
+            context.FillRectangle(ScrimBrush, new Rect(r, rect.Top, rect.Left - r, rect.Height));
         if (rect.Right < w)
             context.FillRectangle(ScrimBrush, new Rect(rect.Right, rect.Top, w - rect.Right, rect.Height));
 
@@ -493,8 +519,8 @@ public sealed class BlindPixelCanvasControl : Control
         var ft = new FormattedText(text, CultureInfo.CurrentCulture, FlowDirection.LeftToRight, MonoTypeface, 12, fgBrush);
         double bw = ft.Width + 16;
         double bh = 22;
-        double x = Math.Clamp(preferred.X, 6, Math.Max(6, canvasW - bw - 6));
-        double y = Math.Clamp(preferred.Y, 6, Math.Max(6, canvasH - bh - 6));
+        double x = Math.Clamp(preferred.X, RulerSize + 6, Math.Max(RulerSize + 6, canvasW - bw - 6));
+        double y = Math.Clamp(preferred.Y, RulerSize + 6, Math.Max(RulerSize + 6, canvasH - bh - 6));
         var box = new Rect(x, y, bw, bh);
         context.DrawRectangle(bgBrush, new Pen(borderBrush, 1), box, 6, 6);
         context.DrawText(ft, new Point(x + 8, y + (bh - ft.Height) / 2));

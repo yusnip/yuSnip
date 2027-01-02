@@ -4,7 +4,7 @@
         xmlns:win="using:ScreenCaptureTool.Windows"
         x:Class="ScreenCaptureTool.Windows.EasterEggWindow"
         Icon="/Assets/Black.ico" Title="隐藏彩蛋 - yuSnip"
-        Width="860" Height="650" MinWidth="740" MinHeight="580"
+        Width="880" Height="640" MinWidth="760" MinHeight="580"
         ShowInTaskbar="False" WindowStartupLocation="CenterOwner"
         SystemDecorations="Full" ExtendClientAreaToDecorationsHint="True"
         ExtendClientAreaChromeHints="NoChrome"
@@ -12,18 +12,23 @@
     <Window.Styles>
         <StyleInclude Source="/Themes/Workspace.axaml" />
         <StyleInclude Source="/Themes/WorkspaceToolTips.axaml" />
+        <StyleInclude Source="/Themes/WorkspaceCheckBoxes.axaml" />
     </Window.Styles>
     <Border BorderBrush="{DynamicResource SctSoftBorderBrush}" BorderThickness="1" ClipToBounds="True">
         <Grid>
-            <Grid RowDefinitions="52,*">
+            <Grid RowDefinitions="50,*">
                 <!-- 标题栏 + 双彩蛋入口切换 -->
-                <Border Grid.Row="0" Background="Transparent" BorderBrush="{DynamicResource SctSoftBorderBrush}"
-                        BorderThickness="0,0,0,1" PointerPressed="OnTitleBarPointerPressed">
-                    <Grid ColumnDefinitions="*,Auto,*" Margin="18,0,8,0">
+                <Border Grid.Row="0" Background="{DynamicResource SctBackgroundBrush}"
+                        BorderBrush="{DynamicResource SctSoftBorderBrush}" BorderThickness="0,0,0,1"
+                        PointerPressed="OnTitleBarPointerPressed">
+                    <Grid ColumnDefinitions="*,Auto,*" Margin="16,0,8,0">
                         <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                            <TextBlock Text="yuSnip 隐藏彩蛋工坊" FontSize="14.5" FontWeight="SemiBold" VerticalAlignment="Center" />
-                            <Border CornerRadius="10" Padding="7,1" Background="{DynamicResource SctBadgeBgBrush}" VerticalAlignment="Center">
-                                <TextBlock Text="7 连击解锁" FontSize="11.5" Foreground="{DynamicResource SctBadgeTextBrush}" />
+                            <Path Width="17" Height="13" Stretch="Uniform" Fill="{DynamicResource SctAccentBrush}"
+                                  VerticalAlignment="Center"
+                                  Data="m93.65,77.36c.54-1.12.95-1.95,1.33-2.79,5.63-12.67,12.36-24.72,20.74-35.79,8.43-11.12,18.38-20.63,30.25-28.03,7.93-4.95,16.4-8.59,25.71-10,13.59-2.07,26.27.01,37.48,8.47,9.22,6.96,14.23,16.22,14.89,27.76.62,10.83-1.66,21.15-6.04,30.98-2.63,5.9-5.68,11.62-8.61,17.38-4.45,8.75-9.13,17.4-13.42,26.23-6.73,13.88-10.49,28.61-11.63,43.97-.55,7.44-.3,14.87,1.75,22.11,3.34,11.82,11.47,18.27,23.3,20.27,4.8.81,9.37-.42,13.65-2.64,8.23-4.25,14.62-10.55,19.64-18.22,5.35-8.18,9.57-16.96,13.04-26.1,6.3-16.59,11.48-33.53,15.46-50.82,1.34-5.83,2.26-11.76,3.65-17.58,2.01-8.4,6.38-15.38,12.96-21.07,11.06-9.56,29.61-9.35,40.31,3.06,5.13,5.95,7.99,12.73,8.72,20.58.93,10.1-.69,19.9-2.75,29.7-1.37,6.48-2.83,12.96-3.8,19.5-1.77,11.97-1.67,23.89,2.08,35.56,2.18,6.78,5.47,12.92,10.36,18.16,3.49,3.74,6.99,7.47,10.34,11.33,8.44,9.72,11.02,21.17,9.7,33.73-.77,7.36-3.34,13.95-8.3,19.51-8.78,9.84-21.95,12.96-33.79,7.89-4.73-2.02-9.06-4.72-12.94-8.11-7.36-6.43-10.13-9.63-18.5-21.37-.6.64-1.19,1.23-1.74,1.85-8.29,9.35-17.09,18.16-27.22,25.54-8.84,6.44-18.27,11.84-28.99,14.41-21.92,5.27-42.53,1.96-61.49-10.37-18.91-12.3-31.93-29.4-40.26-50.23-4.51-11.29-7.03-23.03-8.24-35.09-.66-6.53-1.03-13.06-.79-19.62.14-3.89.45-7.78.7-12.05-.52.79-.89,1.27-1.18,1.81-14.36,26.94-30.19,53.03-46.09,79.07-4.16,6.82-8.3,13.65-12.5,20.44-3.34,5.4-7.75,9.73-13.3,12.85-17.85,10.04-41.17.76-46.83-18.67-2.66-9.13-1.05-17.74,3.61-25.82,2.75-4.77,5.8-9.37,8.76-14.02,7.6-11.93,14.94-24.01,21.49-36.55,1.48-2.83,2.85-5.72,4.11-8.65,3.86-8.98,4.49-18.17,1.93-27.64-2.17-8.04-4.8-15.87-8.71-23.27-9.14-17.3-18.17-34.66-27.27-51.98-2.13-4.05-4.08-8.15-4.73-12.73C-1.48,26.41,3.15,15.08,14.42,6.79,31.4-5.71,54.68-.12,64.29,18.67c5.13,10.02,9.84,20.26,14.84,30.34,4.44,8.94,9.02,17.81,13.54,26.71.24.47.54.91.97,1.63Z" />
+                            <TextBlock Text="隐藏彩蛋工坊" FontSize="13.5" FontWeight="SemiBold" VerticalAlignment="Center" />
+                            <Border CornerRadius="10" Padding="8,2" Background="{DynamicResource SctBadgeBgBrush}" VerticalAlignment="Center">
+                                <TextBlock Text="7 连击解锁" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource SctBadgeTextBrush}" />
                             </Border>
                         </StackPanel>
 
@@ -38,8 +43,8 @@
                         </controls:ContinuousBorder>
 
                         <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" HorizontalAlignment="Right" VerticalAlignment="Center">
-                            <Button x:Name="BtnFireConfetti" Content="放烟花" Classes="secondary" Padding="12,5" Click="OnFireConfettiClick"
-                                    ToolTip.Tip="再来一波彩纸庆祝" />
+                            <Button x:Name="BtnFireConfetti" Content="放烟花" Classes="secondary" Padding="12,4" MinHeight="28" FontSize="12"
+                                    Click="OnFireConfettiClick" ToolTip.Tip="再来一波彩纸庆祝" />
                             <Button Classes="titleIcon closeBtn" AutomationProperties.Name="关闭" ToolTip.Tip="关闭 (Esc)" Click="OnCloseClick">
                                 <Path Classes="workspaceIcon" Width="12" Height="12" Data="{x:Static win:WorkspaceIconGeometry.Close}" />
                             </Button>
@@ -48,303 +53,472 @@
                 </Border>
 
                 <!-- 内容区 -->
-                <Grid Grid.Row="1" Margin="20,16,20,18">
-                    <!-- 彩蛋一：盲猜像素迷你挑战 -->
-                    <Grid x:Name="PanelBlindPixel" RowDefinitions="Auto,12,Auto,12,*,12,Auto">
-                        <!-- 顶部 4 格指标 -->
-                        <Grid Grid.Row="0" ColumnDefinitions="*,10,*,10,*,10,*">
-                            <controls:ContinuousBorder Grid.Column="0" Background="{DynamicResource SctCardFillBrush}"
-                                                       BorderBrush="{DynamicResource SctCardBorderBrush}" BorderThickness="1"
-                                                       CornerRadius="{DynamicResource SctRadiusControl}" Padding="14,10">
-                                <StackPanel Spacing="2">
-                                    <TextBlock Text="当前轮次" FontSize="12" Foreground="{DynamicResource SctTextMutedBrush}" />
-                                    <TextBlock x:Name="TxtPxRound" Text="第 1 / 5 轮" FontSize="15" FontWeight="SemiBold" />
-                                </StackPanel>
-                            </controls:ContinuousBorder>
-                            <controls:ContinuousBorder Grid.Column="2" Background="{DynamicResource SctCardFillBrush}"
-                                                       BorderBrush="{DynamicResource SctCardBorderBrush}" BorderThickness="1"
-                                                       CornerRadius="{DynamicResource SctRadiusControl}" Padding="14,10">
-                                <StackPanel Spacing="2">
-                                    <TextBlock Text="目标尺寸" FontSize="12" Foreground="{DynamicResource SctTextMutedBrush}" />
-                                    <TextBlock x:Name="TxtPxTarget" Text="240 × 150 px" FontSize="15" FontWeight="SemiBold"
-                                               Foreground="{DynamicResource SctAccentBrush}" />
-                                </StackPanel>
-                            </controls:ContinuousBorder>
-                            <controls:ContinuousBorder Grid.Column="4" Background="{DynamicResource SctCardFillBrush}"
-                                                       BorderBrush="{DynamicResource SctCardBorderBrush}" BorderThickness="1"
-                                                       CornerRadius="{DynamicResource SctRadiusControl}" Padding="14,10">
-                                <StackPanel Spacing="2">
-                                    <TextBlock Text="本局均分" FontSize="12" Foreground="{DynamicResource SctTextMutedBrush}" />
-                                    <TextBlock x:Name="TxtPxAvg" Text="—" FontSize="15" FontWeight="SemiBold" />
-                                </StackPanel>
-                            </controls:ContinuousBorder>
-                            <controls:ContinuousBorder Grid.Column="6" Background="{DynamicResource SctCardFillBrush}"
-                                                       BorderBrush="{DynamicResource SctCardBorderBrush}" BorderThickness="1"
-                                                       CornerRadius="{DynamicResource SctRadiusControl}" Padding="14,10">
-                                <StackPanel Spacing="2">
-                                    <TextBlock Text="本次最高" FontSize="12" Foreground="{DynamicResource SctTextMutedBrush}" />
-                                    <TextBlock x:Name="TxtPxBest" Text="—" FontSize="15" FontWeight="SemiBold" />
-                                </StackPanel>
-                            </controls:ContinuousBorder>
-                        </Grid>
-
-                        <!-- 控制条 -->
-                        <Grid Grid.Row="2" ColumnDefinitions="*,Auto">
-                            <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="16" VerticalAlignment="Center">
-                                <CheckBox x:Name="ChkPxGrid" Content="弱参考网格" IsChecked="True" IsCheckedChanged="OnPxOptionChanged" />
-                                <CheckBox x:Name="ChkPxRainbow" Content="RGB 彩虹选框" IsChecked="False" IsCheckedChanged="OnPxOptionChanged" />
-                            </StackPanel>
-                            <Button Grid.Column="1" Content="重新开始" Classes="secondary" Padding="12,5" Click="OnPxRestartClick" />
-                        </Grid>
-
-                        <!-- 画布与总评浮层 -->
-                        <controls:ContinuousBorder Grid.Row="4" Background="{DynamicResource SctInputBgBrush}"
-                                                   BorderBrush="{DynamicResource SctCardBorderBrush}" BorderThickness="1"
-                                                   CornerRadius="{DynamicResource SctRadiusControl}" ClipToBounds="True">
-                            <Grid>
-                                <win:BlindPixelCanvasControl x:Name="PixelCanvas" />
-                                <Border x:Name="PnlPxSummary" IsVisible="False" Background="{DynamicResource SctWorkspaceScrimBrush}">
-                                    <controls:ContinuousBorder HorizontalAlignment="Center" VerticalAlignment="Center" Width="400"
-                                                               Background="{DynamicResource SctCardFillBrush}"
-                                                               BorderBrush="{DynamicResource SctCardBorderBrush}" BorderThickness="1"
-                                                               CornerRadius="{DynamicResource SctRadiusCard}" Padding="26,22">
-                                        <StackPanel Spacing="14" HorizontalAlignment="Stretch">
-                                            <StackPanel Spacing="4" HorizontalAlignment="Center">
-                                                <TextBlock Text="5 轮盲猜总评" FontSize="12.5" Foreground="{DynamicResource SctTextMutedBrush}" HorizontalAlignment="Center" />
-                                                <TextBlock x:Name="TxtSumScore" Text="92" FontSize="36" FontWeight="Bold"
-                                                           Foreground="{DynamicResource SctAccentBrush}" HorizontalAlignment="Center" />
-                                                <Border CornerRadius="10" Padding="10,3" Background="{DynamicResource SctBadgeBgBrush}" HorizontalAlignment="Center">
-                                                    <TextBlock x:Name="TxtSumRank" Text="人类像素眼" FontSize="12.5" FontWeight="SemiBold"
-                                                               Foreground="{DynamicResource SctBadgeTextBrush}" />
-                                                </Border>
+                <Grid Grid.Row="1">
+                    <!-- 彩蛋一：盲猜像素（方案 A · 精密制图台） -->
+                    <Grid x:Name="PanelBlindPixel" ColumnDefinitions="248,*">
+                        <!-- 左侧制图台边栏 -->
+                        <Border Grid.Column="0" Background="{DynamicResource SctWorkspaceSidebarBrush}"
+                                BorderBrush="{DynamicResource SctSoftBorderBrush}" BorderThickness="0,0,1,0"
+                                Padding="16,16" BoxShadow="{StaticResource SctWorkspaceSidebarShadow}">
+                            <Grid RowDefinitions="Auto,14,Auto,14,Auto,*,Auto">
+                                <!-- 目标尺寸与本局指标 -->
+                                <controls:ContinuousBorder Grid.Row="0" Background="{DynamicResource SctCardFillBrush}"
+                                                           BorderBrush="{DynamicResource SctCardBorderBrush}" BorderThickness="1"
+                                                           CornerRadius="{DynamicResource SctRadiusControl}" ClipToBounds="True">
+                                    <Grid>
+                                        <Ellipse Width="180" Height="120" Margin="0,-46,-56,0"
+                                                 HorizontalAlignment="Right" VerticalAlignment="Top"
+                                                 Fill="{DynamicResource SctWorkspaceGlowBrush}" IsHitTestVisible="False" />
+                                        <StackPanel Margin="14,13,14,12" Spacing="10">
+                                            <StackPanel Spacing="3">
+                                                <TextBlock Text="目标尺寸" FontSize="11.5" Foreground="{DynamicResource SctTextMutedBrush}" />
+                                                <TextBlock x:Name="TxtPxTarget" Text="240 × 150 px"
+                                                           FontFamily="Consolas, Microsoft YaHei UI" FontSize="20.5" FontWeight="Bold"
+                                                           Foreground="{DynamicResource SctWorkspaceBrandTextBrush}" />
                                             </StackPanel>
-                                            <TextBlock x:Name="TxtSumComment" FontSize="13" TextWrapping="Wrap" TextAlignment="Center"
-                                                       Foreground="{DynamicResource SctTextSecondaryBrush}" />
-                                            <TextBlock x:Name="TxtSumBreakdown" FontSize="12.5" TextAlignment="Center"
-                                                       Foreground="{DynamicResource SctTextMutedBrush}" />
-                                            <StackPanel Orientation="Horizontal" Spacing="10" HorizontalAlignment="Center" Margin="0,4,0,0">
-                                                <Button Content="复制战绩" Classes="secondary" MinWidth="96" Click="OnPxCopySummaryClick" />
-                                                <Button Content="再来一局" Classes="primary" MinWidth="96" Click="OnPxRestartClick" />
-                                            </StackPanel>
+                                            <Rectangle Height="1" Fill="{DynamicResource SctSoftBorderBrush}" />
+                                            <Grid ColumnDefinitions="*,10,*">
+                                                <StackPanel Grid.Column="0" Spacing="2">
+                                                    <TextBlock Text="本局均分" FontSize="11" Foreground="{DynamicResource SctTextMutedBrush}" />
+                                                    <TextBlock x:Name="TxtPxAvg" Text="—" FontFamily="Consolas, Microsoft YaHei UI"
+                                                               FontSize="14" FontWeight="Bold" />
+                                                </StackPanel>
+                                                <StackPanel Grid.Column="2" Spacing="2">
+                                                    <TextBlock Text="本次最高" FontSize="11" Foreground="{DynamicResource SctTextMutedBrush}" />
+                                                    <TextBlock x:Name="TxtPxBest" Text="—" FontFamily="Consolas, Microsoft YaHei UI"
+                                                               FontSize="14" FontWeight="Bold" />
+                                                </StackPanel>
+                                            </Grid>
                                         </StackPanel>
-                                    </controls:ContinuousBorder>
-                                </Border>
-                            </Grid>
-                        </controls:ContinuousBorder>
+                                    </Grid>
+                                </controls:ContinuousBorder>
 
-                        <!-- 底部状态反馈栏 -->
-                        <controls:ContinuousBorder Grid.Row="6" Background="{DynamicResource SctCardFillBrush}"
-                                                   BorderBrush="{DynamicResource SctCardBorderBrush}" BorderThickness="1"
-                                                   CornerRadius="{DynamicResource SctRadiusControl}" Padding="14,10">
-                            <Grid ColumnDefinitions="*,Auto,Auto">
-                                <TextBlock x:Name="TxtPxFeedback" Grid.Column="0" VerticalAlignment="Center" TextWrapping="Wrap"
-                                           Margin="0,0,10,0"
-                                           FontSize="13" Foreground="{DynamicResource SctTextSecondaryBrush}"
-                                           Text="在画布上按住左键拖拽选框，松手揭晓真实宽高与目标虚线框对比。" />
-                                <Border x:Name="BdgPxLastScore" Grid.Column="1" IsVisible="False" CornerRadius="10" Padding="10,3"
-                                        Margin="0,0,10,0"
-                                        Background="{DynamicResource SctBadgeBgBrush}" VerticalAlignment="Center">
-                                    <TextBlock x:Name="TxtPxLastScore" FontSize="12.5" FontWeight="SemiBold"
-                                               Foreground="{DynamicResource SctBadgeTextBrush}" />
-                                </Border>
-                                <Button x:Name="BtnPxNext" Grid.Column="2" IsVisible="False" Content="下一轮"
-                                        Classes="primary" MinWidth="88" Click="OnPxNextClick" />
+                                <!-- 5 轮挑战进度 -->
+                                <StackPanel Grid.Row="2" Spacing="6">
+                                    <TextBlock Text="5 轮挑战进度" FontSize="11.5" Foreground="{DynamicResource SctTextMutedBrush}" Margin="2,0,0,0" />
+                                    <StackPanel Spacing="4">
+                                        <Border x:Name="BdrRound1" CornerRadius="{DynamicResource SctRadiusSegmentInner}"
+                                                Padding="10,7" BorderThickness="1" BorderBrush="Transparent">
+                                            <Grid ColumnDefinitions="*,Auto">
+                                                <TextBlock x:Name="TxtRoundLabel1" Text="第 1 轮" FontSize="12.5" />
+                                                <TextBlock x:Name="TxtRoundScore1" Grid.Column="1" Text="进行中"
+                                                           FontFamily="Consolas, Microsoft YaHei UI" FontSize="12" FontWeight="SemiBold" />
+                                            </Grid>
+                                        </Border>
+                                        <Border x:Name="BdrRound2" CornerRadius="{DynamicResource SctRadiusSegmentInner}"
+                                                Padding="10,7" BorderThickness="1" BorderBrush="Transparent">
+                                            <Grid ColumnDefinitions="*,Auto">
+                                                <TextBlock x:Name="TxtRoundLabel2" Text="第 2 轮" FontSize="12.5" />
+                                                <TextBlock x:Name="TxtRoundScore2" Grid.Column="1" Text="待挑战"
+                                                           FontFamily="Consolas, Microsoft YaHei UI" FontSize="12" FontWeight="SemiBold" />
+                                            </Grid>
+                                        </Border>
+                                        <Border x:Name="BdrRound3" CornerRadius="{DynamicResource SctRadiusSegmentInner}"
+                                                Padding="10,7" BorderThickness="1" BorderBrush="Transparent">
+                                            <Grid ColumnDefinitions="*,Auto">
+                                                <TextBlock x:Name="TxtRoundLabel3" Text="第 3 轮" FontSize="12.5" />
+                                                <TextBlock x:Name="TxtRoundScore3" Grid.Column="1" Text="待挑战"
+                                                           FontFamily="Consolas, Microsoft YaHei UI" FontSize="12" FontWeight="SemiBold" />
+                                            </Grid>
+                                        </Border>
+                                        <Border x:Name="BdrRound4" CornerRadius="{DynamicResource SctRadiusSegmentInner}"
+                                                Padding="10,7" BorderThickness="1" BorderBrush="Transparent">
+                                            <Grid ColumnDefinitions="*,Auto">
+                                                <TextBlock x:Name="TxtRoundLabel4" Text="第 4 轮" FontSize="12.5" />
+                                                <TextBlock x:Name="TxtRoundScore4" Grid.Column="1" Text="待挑战"
+                                                           FontFamily="Consolas, Microsoft YaHei UI" FontSize="12" FontWeight="SemiBold" />
+                                            </Grid>
+                                        </Border>
+                                        <Border x:Name="BdrRound5" CornerRadius="{DynamicResource SctRadiusSegmentInner}"
+                                                Padding="10,7" BorderThickness="1" BorderBrush="Transparent">
+                                            <Grid ColumnDefinitions="*,Auto">
+                                                <TextBlock x:Name="TxtRoundLabel5" Text="第 5 轮" FontSize="12.5" />
+                                                <TextBlock x:Name="TxtRoundScore5" Grid.Column="1" Text="待挑战"
+                                                           FontFamily="Consolas, Microsoft YaHei UI" FontSize="12" FontWeight="SemiBold" />
+                                            </Grid>
+                                        </Border>
+                                    </StackPanel>
+                                </StackPanel>
+
+                                <!-- 显示选项 -->
+                                <controls:ContinuousBorder Grid.Row="4" Background="{DynamicResource SctCardFillBrush}"
+                                                           BorderBrush="{DynamicResource SctSoftBorderBrush}" BorderThickness="1"
+                                                           CornerRadius="{DynamicResource SctRadiusControl}" Padding="12,8">
+                                    <StackPanel Spacing="2">
+                                        <CheckBox x:Name="ChkPxGrid" Classes="workspaceCheck" Content="弱参考网格"
+                                                  IsChecked="True" FontSize="12.5" IsCheckedChanged="OnPxOptionChanged" />
+                                        <CheckBox x:Name="ChkPxRainbow" Classes="workspaceCheck" Content="RGB 彩虹选框"
+                                                  IsChecked="False" FontSize="12.5" IsCheckedChanged="OnPxOptionChanged" />
+                                    </StackPanel>
+                                </controls:ContinuousBorder>
+
+                                <!-- 底部操作 -->
+                                <Button Grid.Row="6" Content="重新开始" Classes="secondary"
+                                        HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                                        MinHeight="34" Click="OnPxRestartClick" />
                             </Grid>
-                        </controls:ContinuousBorder>
+                        </Border>
+
+                        <!-- 右侧工程画布区 -->
+                        <Grid Grid.Column="1" Margin="16" RowDefinitions="*,10,Auto">
+                            <controls:ContinuousBorder Grid.Row="0" Background="{DynamicResource SctInputBgBrush}"
+                                                       BorderBrush="{DynamicResource SctCardBorderBrush}" BorderThickness="1"
+                                                       CornerRadius="{DynamicResource SctRadiusToolButton}" ClipToBounds="True">
+                                <Grid>
+                                    <win:BlindPixelCanvasControl x:Name="PixelCanvas" />
+
+                                    <!-- 5 轮盲猜总评浮层 -->
+                                    <Border x:Name="PnlPxSummary" IsVisible="False" Background="{DynamicResource SctWorkspaceScrimBrush}">
+                                        <controls:ContinuousBorder HorizontalAlignment="Center" VerticalAlignment="Center" Width="400"
+                                                                   Background="{DynamicResource SctCardFillBrush}"
+                                                                   BorderBrush="{DynamicResource SctCardBorderBrush}" BorderThickness="1"
+                                                                   CornerRadius="{DynamicResource SctRadiusCard}" ClipToBounds="True"
+                                                                   BoxShadow="{StaticResource SctShadowOverlay}">
+                                            <Grid>
+                                                <Ellipse Width="320" Height="160" Margin="0,-60,0,0"
+                                                         HorizontalAlignment="Center" VerticalAlignment="Top"
+                                                         Fill="{DynamicResource SctWorkspaceGlowBrush}" IsHitTestVisible="False" />
+                                                <StackPanel Margin="26,26,26,22" Spacing="14">
+                                                    <StackPanel Spacing="6" HorizontalAlignment="Center">
+                                                        <TextBlock Text="5 轮盲猜像素总评" FontSize="12" Foreground="{DynamicResource SctTextMutedBrush}"
+                                                                   HorizontalAlignment="Center" />
+                                                        <TextBlock x:Name="TxtSumScore" Text="92"
+                                                                   FontFamily="Consolas, Microsoft YaHei UI" FontSize="48" FontWeight="Bold"
+                                                                   Foreground="{DynamicResource SctAccentBrush}" HorizontalAlignment="Center" />
+                                                        <Border CornerRadius="10" Padding="10,3" Background="{DynamicResource SctBadgeBgBrush}"
+                                                                HorizontalAlignment="Center">
+                                                            <TextBlock x:Name="TxtSumRank" Text="人类像素眼" FontSize="12.5" FontWeight="SemiBold"
+                                                                       Foreground="{DynamicResource SctBadgeTextBrush}" />
+                                                        </Border>
+                                                    </StackPanel>
+
+                                                    <TextBlock x:Name="TxtSumComment" FontSize="13" LineHeight="20"
+                                                               TextWrapping="Wrap" TextAlignment="Center"
+                                                               Foreground="{DynamicResource SctTextSecondaryBrush}" />
+
+                                                    <!-- 5 枚轮次小卡片 -->
+                                                    <Grid ColumnDefinitions="*,6,*,6,*,6,*,6,*">
+                                                        <Border Grid.Column="0" CornerRadius="10" Padding="4,6"
+                                                                Background="{DynamicResource SctInputBgBrush}"
+                                                                BorderBrush="{DynamicResource SctSoftBorderBrush}" BorderThickness="1">
+                                                            <StackPanel Spacing="1" HorizontalAlignment="Center">
+                                                                <TextBlock Text="R1" FontSize="10.5" Foreground="{DynamicResource SctTextMutedBrush}" HorizontalAlignment="Center" />
+                                                                <TextBlock x:Name="TxtSumR1" Text="—" FontFamily="Consolas, Microsoft YaHei UI" FontSize="12.5" FontWeight="SemiBold" HorizontalAlignment="Center" />
+                                                            </StackPanel>
+                                                        </Border>
+                                                        <Border Grid.Column="2" CornerRadius="10" Padding="4,6"
+                                                                Background="{DynamicResource SctInputBgBrush}"
+                                                                BorderBrush="{DynamicResource SctSoftBorderBrush}" BorderThickness="1">
+                                                            <StackPanel Spacing="1" HorizontalAlignment="Center">
+                                                                <TextBlock Text="R2" FontSize="10.5" Foreground="{DynamicResource SctTextMutedBrush}" HorizontalAlignment="Center" />
+                                                                <TextBlock x:Name="TxtSumR2" Text="—" FontFamily="Consolas, Microsoft YaHei UI" FontSize="12.5" FontWeight="SemiBold" HorizontalAlignment="Center" />
+                                                            </StackPanel>
+                                                        </Border>
+                                                        <Border Grid.Column="4" CornerRadius="10" Padding="4,6"
+                                                                Background="{DynamicResource SctInputBgBrush}"
+                                                                BorderBrush="{DynamicResource SctSoftBorderBrush}" BorderThickness="1">
+                                                            <StackPanel Spacing="1" HorizontalAlignment="Center">
+                                                                <TextBlock Text="R3" FontSize="10.5" Foreground="{DynamicResource SctTextMutedBrush}" HorizontalAlignment="Center" />
+                                                                <TextBlock x:Name="TxtSumR3" Text="—" FontFamily="Consolas, Microsoft YaHei UI" FontSize="12.5" FontWeight="SemiBold" HorizontalAlignment="Center" />
+                                                            </StackPanel>
+                                                        </Border>
+                                                        <Border Grid.Column="6" CornerRadius="10" Padding="4,6"
+                                                                Background="{DynamicResource SctInputBgBrush}"
+                                                                BorderBrush="{DynamicResource SctSoftBorderBrush}" BorderThickness="1">
+                                                            <StackPanel Spacing="1" HorizontalAlignment="Center">
+                                                                <TextBlock Text="R4" FontSize="10.5" Foreground="{DynamicResource SctTextMutedBrush}" HorizontalAlignment="Center" />
+                                                                <TextBlock x:Name="TxtSumR4" Text="—" FontFamily="Consolas, Microsoft YaHei UI" FontSize="12.5" FontWeight="SemiBold" HorizontalAlignment="Center" />
+                                                            </StackPanel>
+                                                        </Border>
+                                                        <Border Grid.Column="8" CornerRadius="10" Padding="4,6"
+                                                                Background="{DynamicResource SctInputBgBrush}"
+                                                                BorderBrush="{DynamicResource SctSoftBorderBrush}" BorderThickness="1">
+                                                            <StackPanel Spacing="1" HorizontalAlignment="Center">
+                                                                <TextBlock Text="R5" FontSize="10.5" Foreground="{DynamicResource SctTextMutedBrush}" HorizontalAlignment="Center" />
+                                                                <TextBlock x:Name="TxtSumR5" Text="—" FontFamily="Consolas, Microsoft YaHei UI" FontSize="12.5" FontWeight="SemiBold" HorizontalAlignment="Center" />
+                                                            </StackPanel>
+                                                        </Border>
+                                                    </Grid>
+
+                                                    <StackPanel Orientation="Horizontal" Spacing="10" HorizontalAlignment="Center" Margin="0,2,0,0">
+                                                        <Button Content="复制战绩" Classes="secondary" MinWidth="96" Click="OnPxCopySummaryClick" />
+                                                        <Button Content="再来一局" Classes="primary" MinWidth="96" Click="OnPxRestartClick" />
+                                                    </StackPanel>
+                                                </StackPanel>
+                                            </Grid>
+                                        </controls:ContinuousBorder>
+                                    </Border>
+                                </Grid>
+                            </controls:ContinuousBorder>
+
+                            <!-- 底部反馈条 -->
+                            <controls:ContinuousBorder Grid.Row="2" Background="{DynamicResource SctCardFillBrush}"
+                                                       BorderBrush="{DynamicResource SctSoftBorderBrush}" BorderThickness="1"
+                                                       CornerRadius="{DynamicResource SctRadiusControl}" Padding="14,9" MinHeight="44">
+                                <Grid ColumnDefinitions="*,Auto,Auto">
+                                    <TextBlock x:Name="TxtPxFeedback" Grid.Column="0" VerticalAlignment="Center"
+                                               TextWrapping="Wrap" Margin="0,0,10,0" FontSize="12.5"
+                                               Foreground="{DynamicResource SctTextSecondaryBrush}"
+                                               Text="在画布上按住左键拖拽选框，松手揭晓真实宽高与绿色虚线目标框。" />
+                                    <Border x:Name="BdgPxLastScore" Grid.Column="1" IsVisible="False"
+                                            CornerRadius="10" Padding="10,3" Margin="0,0,8,0"
+                                            Background="{DynamicResource SctBadgeBgBrush}" VerticalAlignment="Center">
+                                        <TextBlock x:Name="TxtPxLastScore" FontFamily="Consolas, Microsoft YaHei UI"
+                                                   FontSize="12" FontWeight="SemiBold"
+                                                   Foreground="{DynamicResource SctBadgeTextBrush}" />
+                                    </Border>
+                                    <Button x:Name="BtnPxNext" Grid.Column="2" IsVisible="False" Content="下一轮"
+                                            Classes="primary" MinWidth="82" MinHeight="28" Padding="12,4" FontSize="12.5"
+                                            Click="OnPxNextClick" />
+                                </Grid>
+                            </controls:ContinuousBorder>
+                        </Grid>
                     </Grid>
 
-                    <!-- 彩蛋二：yuSnip 生涯纪念卡 -->
-                    <Grid x:Name="PanelCareerCard" IsVisible="False" RowDefinitions="Auto,12,*,12,Auto">
-                        <!-- 顶部工具栏 -->
-                        <Grid Grid.Row="0" ColumnDefinitions="*,Auto">
-                            <TextBlock Grid.Column="0" Text="极客票根 · 本机生涯数据" FontSize="13"
-                                       Foreground="{DynamicResource SctTextSecondaryBrush}" VerticalAlignment="Center" />
+                    <!-- 彩蛋二：生涯纪念卡（方案 B · 极简画廊横版票根） -->
+                    <Grid x:Name="PanelCareerCard" IsVisible="False">
+                        <Ellipse Width="580" Height="360" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                 Fill="{DynamicResource SctWorkspaceGlowBrush}" IsHitTestVisible="False" />
 
-                            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                                <Button Content="换一条灵感签" Classes="secondary" Padding="12,5" Click="OnNextQuoteClick" />
-                                <Button Content="复制文案" Classes="secondary" Padding="12,5" Click="OnCopyCardTextClick" />
-                                <Button Content="钉到桌面" Classes="primary" Padding="14,5" Click="OnPinCareerCardClick" />
-                            </StackPanel>
-                        </Grid>
-
-                        <!-- 中央纪念卡预览区 -->
-                        <controls:ContinuousBorder Grid.Row="2" Background="{DynamicResource SctInputBgBrush}"
-                                                   BorderBrush="{DynamicResource SctSoftBorderBrush}" BorderThickness="1"
-                                                   CornerRadius="{DynamicResource SctRadiusControl}">
-                            <ScrollViewer HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
-                                <Border HorizontalAlignment="Center" VerticalAlignment="Center" Padding="16">
-                                    <Border x:Name="CareerCardRoot" Width="410" CornerRadius="12"
+                        <ScrollViewer HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+                            <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Margin="20,24" Spacing="18">
+                                <!-- 横版展馆票根（外层承载阴影并确保内层 Bounds.Position 恒为 (0,0)，避免贴图快照偏移或自带残影） -->
+                                <Border HorizontalAlignment="Center"
+                                        CornerRadius="{DynamicResource SctRadiusCard}"
+                                        BoxShadow="{StaticResource SctWorkspaceCardShadow}">
+                                    <Border x:Name="CareerCardRoot" Width="700" MinHeight="356"
+                                            CornerRadius="{DynamicResource SctRadiusCard}"
                                             Background="{DynamicResource SctCardFillBrush}"
-                                            BorderBrush="{DynamicResource SctCardBorderBrush}" BorderThickness="1.5"
+                                            BorderBrush="{DynamicResource SctCardBorderBrush}" BorderThickness="1"
                                             ClipToBounds="True">
-                                        <Grid>
-                                            <StackPanel Margin="22,18,22,18" Spacing="13">
-                                                <!-- 头部称号与陪伴天数 -->
-                                                <Grid ColumnDefinitions="*,Auto">
-                                                    <StackPanel Grid.Column="0" Spacing="3">
-                                                        <TextBlock Text="yuSnip · 隐藏纪念卡" FontSize="12"
-                                                                   Foreground="{DynamicResource SctTextMutedBrush}" />
-                                                        <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                                                            <TextBlock x:Name="TxtCardTitle" Text="瞬息捕手" FontSize="20" FontWeight="Bold" />
-                                                            <Border CornerRadius="10" Padding="8,2" VerticalAlignment="Center"
-                                                                    Background="{DynamicResource SctBadgeBgBrush}">
-                                                                <TextBlock x:Name="TxtCardBadge" Text="SSR" FontSize="11.5" FontWeight="SemiBold"
-                                                                           Foreground="{DynamicResource SctBadgeTextBrush}" />
-                                                            </Border>
-                                                        </StackPanel>
-                                                    </StackPanel>
-                                                    <StackPanel Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Center" Spacing="2">
-                                                        <TextBlock Text="已陪伴" FontSize="12" HorizontalAlignment="Right"
-                                                                   Foreground="{DynamicResource SctTextMutedBrush}" />
-                                                        <TextBlock x:Name="TxtCardDays" Text="1 天" FontSize="15" FontWeight="SemiBold"
-                                                                   HorizontalAlignment="Right" />
-                                                    </StackPanel>
-                                                </Grid>
+                                    <Grid>
+                                        <Grid ColumnDefinitions="1.72*,*">
+                                            <!-- 左主票面 -->
+                                            <Grid Grid.Column="0" ClipToBounds="True">
+                                                <Ellipse Width="340" Height="220" Margin="-90,-90,0,0"
+                                                         HorizontalAlignment="Left" VerticalAlignment="Top"
+                                                         Fill="{DynamicResource SctWorkspaceGlowBrush}" IsHitTestVisible="False" />
 
-                                                <Rectangle x:Name="CardDivider" Height="1" Stroke="{DynamicResource SctCardBorderBrush}"
-                                                           StrokeThickness="1" StrokeDashArray="4,3" />
-
-                                                <!-- UsageStatistics 5 项真实数据 + 合计 -->
-                                                <Grid RowDefinitions="Auto,8,Auto" ColumnDefinitions="*,8,*,8,*">
-                                                    <Border Grid.Row="0" Grid.Column="0" CornerRadius="10" Padding="8,9"
-                                                            Background="{DynamicResource SctInputBgBrush}"
-                                                            BorderBrush="{DynamicResource SctSoftBorderBrush}" BorderThickness="1">
-                                                        <StackPanel Spacing="2" HorizontalAlignment="Center">
-                                                            <TextBlock Text="截图" FontSize="12" Foreground="{DynamicResource SctTextMutedBrush}" HorizontalAlignment="Center" />
-                                                            <TextBlock x:Name="TxtStatShot" Text="0" FontSize="17" FontWeight="Bold" HorizontalAlignment="Center" />
-                                                        </StackPanel>
-                                                    </Border>
-                                                    <Border Grid.Row="0" Grid.Column="2" CornerRadius="10" Padding="8,9"
-                                                            Background="{DynamicResource SctInputBgBrush}"
-                                                            BorderBrush="{DynamicResource SctSoftBorderBrush}" BorderThickness="1">
-                                                        <StackPanel Spacing="2" HorizontalAlignment="Center">
-                                                            <TextBlock Text="贴图" FontSize="12" Foreground="{DynamicResource SctTextMutedBrush}" HorizontalAlignment="Center" />
-                                                            <TextBlock x:Name="TxtStatPin" Text="0" FontSize="17" FontWeight="Bold" HorizontalAlignment="Center" />
-                                                        </StackPanel>
-                                                    </Border>
-                                                    <Border Grid.Row="0" Grid.Column="4" CornerRadius="10" Padding="8,9"
-                                                            Background="{DynamicResource SctInputBgBrush}"
-                                                            BorderBrush="{DynamicResource SctSoftBorderBrush}" BorderThickness="1">
-                                                        <StackPanel Spacing="2" HorizontalAlignment="Center">
-                                                            <TextBlock Text="OCR" FontSize="12" Foreground="{DynamicResource SctTextMutedBrush}" HorizontalAlignment="Center" />
-                                                            <TextBlock x:Name="TxtStatOcr" Text="0" FontSize="17" FontWeight="Bold" HorizontalAlignment="Center" />
-                                                        </StackPanel>
-                                                    </Border>
-                                                    <Border Grid.Row="2" Grid.Column="0" CornerRadius="10" Padding="8,9"
-                                                            Background="{DynamicResource SctInputBgBrush}"
-                                                            BorderBrush="{DynamicResource SctSoftBorderBrush}" BorderThickness="1">
-                                                        <StackPanel Spacing="2" HorizontalAlignment="Center">
-                                                            <TextBlock Text="翻译" FontSize="12" Foreground="{DynamicResource SctTextMutedBrush}" HorizontalAlignment="Center" />
-                                                            <TextBlock x:Name="TxtStatTrans" Text="0" FontSize="17" FontWeight="Bold" HorizontalAlignment="Center" />
-                                                        </StackPanel>
-                                                    </Border>
-                                                    <Border Grid.Row="2" Grid.Column="2" CornerRadius="10" Padding="8,9"
-                                                            Background="{DynamicResource SctInputBgBrush}"
-                                                            BorderBrush="{DynamicResource SctSoftBorderBrush}" BorderThickness="1">
-                                                        <StackPanel Spacing="2" HorizontalAlignment="Center">
-                                                            <TextBlock Text="AI 对话" FontSize="12" Foreground="{DynamicResource SctTextMutedBrush}" HorizontalAlignment="Center" />
-                                                            <TextBlock x:Name="TxtStatAi" Text="0" FontSize="17" FontWeight="Bold" HorizontalAlignment="Center" />
-                                                        </StackPanel>
-                                                    </Border>
-                                                    <Border Grid.Row="2" Grid.Column="4" CornerRadius="10" Padding="8,9"
-                                                            Background="{DynamicResource SctBadgeBgBrush}"
-                                                            BorderBrush="{DynamicResource SctAccentBrush}" BorderThickness="1">
-                                                        <StackPanel Spacing="2" HorizontalAlignment="Center">
-                                                            <TextBlock Text="合计" FontSize="12" Foreground="{DynamicResource SctBadgeTextBrush}" HorizontalAlignment="Center" />
-                                                            <TextBlock x:Name="TxtStatTotal" Text="0" FontSize="17" FontWeight="Bold"
-                                                                       Foreground="{DynamicResource SctBadgeTextBrush}" HorizontalAlignment="Center" />
-                                                        </StackPanel>
-                                                    </Border>
-                                                </Grid>
-
-                                                <!-- 极值高光记录：最多的一天 & 最晚的一天 -->
-                                                <Grid ColumnDefinitions="*,8,*">
-                                                    <Border Grid.Column="0" CornerRadius="10" Padding="10,8"
-                                                            Background="{DynamicResource SctInputBgBrush}"
-                                                            BorderBrush="{DynamicResource SctSoftBorderBrush}" BorderThickness="1">
-                                                        <StackPanel Spacing="2" HorizontalAlignment="Center">
-                                                            <TextBlock Text="截图最多的日子" FontSize="11.5"
-                                                                       Foreground="{DynamicResource SctTextMutedBrush}" HorizontalAlignment="Center" />
-                                                            <TextBlock x:Name="TxtPeakDay" Text="暂无记录" FontSize="13.5" FontWeight="SemiBold"
-                                                                       HorizontalAlignment="Center" />
-                                                        </StackPanel>
-                                                    </Border>
-                                                    <Border Grid.Column="2" CornerRadius="10" Padding="10,8"
-                                                            Background="{DynamicResource SctInputBgBrush}"
-                                                            BorderBrush="{DynamicResource SctSoftBorderBrush}" BorderThickness="1">
-                                                        <StackPanel Spacing="2" HorizontalAlignment="Center">
-                                                            <TextBlock Text="截图最晚的日子" FontSize="11.5"
-                                                                       Foreground="{DynamicResource SctTextMutedBrush}" HorizontalAlignment="Center" />
-                                                            <TextBlock x:Name="TxtLatestNight" Text="暂无记录" FontSize="13.5" FontWeight="SemiBold"
-                                                                       HorizontalAlignment="Center" />
-                                                        </StackPanel>
-                                                    </Border>
-                                                </Grid>
-
-                                                <!-- 5 色占比条 -->
-                                                <StackPanel Spacing="6">
+                                                <StackPanel Margin="28,24,28,24" VerticalAlignment="Stretch" Spacing="18">
+                                                    <!-- 头部：称号 + 徽章 + 陪伴天数 -->
                                                     <Grid ColumnDefinitions="*,Auto">
-                                                        <TextBlock x:Name="TxtCardDominant" Grid.Column="0" Text="主力技能：暂无数据" FontSize="12"
-                                                                   Foreground="{DynamicResource SctTextMutedBrush}" />
-                                                        <TextBlock x:Name="TxtCardVersion" Grid.Column="1" Text="v1.0.0" FontSize="12"
-                                                                   Foreground="{DynamicResource SctTextMutedBrush}" />
+                                                        <StackPanel Grid.Column="0" Spacing="5">
+                                                            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                                                <TextBlock Text="yuSnip · 展馆通行票根" FontSize="11.5"
+                                                                           Foreground="{DynamicResource SctTextMutedBrush}" VerticalAlignment="Center" />
+                                                                <Border CornerRadius="10" Padding="8,1.5"
+                                                                        Background="{DynamicResource SctBadgeBgBrush}" VerticalAlignment="Center">
+                                                                    <TextBlock x:Name="TxtCardBadge" Text="SSR" FontSize="11" FontWeight="SemiBold"
+                                                                               Foreground="{DynamicResource SctBadgeTextBrush}" />
+                                                                </Border>
+                                                            </StackPanel>
+                                                            <TextBlock x:Name="TxtCardTitle" Text="瞬息捕手" FontSize="24" FontWeight="Bold" />
+                                                        </StackPanel>
+                                                        <StackPanel Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Top" Spacing="2">
+                                                            <TextBlock Text="已陪伴" FontSize="11" HorizontalAlignment="Right"
+                                                                       Foreground="{DynamicResource SctTextMutedBrush}" />
+                                                            <TextBlock x:Name="TxtCardDays" Text="1 天"
+                                                                       FontFamily="Consolas, Microsoft YaHei UI" FontSize="18" FontWeight="Bold"
+                                                                       HorizontalAlignment="Right" />
+                                                        </StackPanel>
                                                     </Grid>
-                                                    <Border CornerRadius="4" Height="8" ClipToBounds="True"
-                                                            Background="{DynamicResource SctInputBgBrush}">
-                                                        <Grid x:Name="StatRatioGrid" ColumnDefinitions="*,*,*,*,*">
-                                                            <Border Grid.Column="0" Background="{DynamicResource SctChartSeries1Brush}" />
-                                                            <Border Grid.Column="1" Background="{DynamicResource SctChartSeries2Brush}" />
-                                                            <Border Grid.Column="2" Background="{DynamicResource SctChartSeries3Brush}" />
-                                                            <Border Grid.Column="3" Background="{DynamicResource SctChartSeries4Brush}" />
-                                                            <Border Grid.Column="4" Background="{DynamicResource SctChartSeries5Brush}" />
+
+                                                    <!-- 5 项横向占比条 -->
+                                                    <StackPanel Spacing="9">
+                                                        <Grid ColumnDefinitions="54,10,*,10,48">
+                                                            <TextBlock Grid.Column="0" Text="截图" FontSize="12" VerticalAlignment="Center"
+                                                                       Foreground="{DynamicResource SctTextSecondaryBrush}" />
+                                                            <Border Grid.Column="2" Height="8" CornerRadius="4" VerticalAlignment="Center"
+                                                                    Background="{DynamicResource SctInputBgBrush}" ClipToBounds="True">
+                                                                <Grid x:Name="BarGridShot" ColumnDefinitions="*,9*">
+                                                                    <Border Grid.Column="0" CornerRadius="4" Background="{DynamicResource SctChartSeries1Brush}" />
+                                                                </Grid>
+                                                            </Border>
+                                                            <TextBlock Grid.Column="4" x:Name="TxtStatShot" Text="0"
+                                                                       FontFamily="Consolas, Microsoft YaHei UI" FontSize="12" FontWeight="SemiBold"
+                                                                       HorizontalAlignment="Right" VerticalAlignment="Center" />
+                                                        </Grid>
+
+                                                        <Grid ColumnDefinitions="54,10,*,10,48">
+                                                            <TextBlock Grid.Column="0" Text="AI 对话" FontSize="12" VerticalAlignment="Center"
+                                                                       Foreground="{DynamicResource SctTextSecondaryBrush}" />
+                                                            <Border Grid.Column="2" Height="8" CornerRadius="4" VerticalAlignment="Center"
+                                                                    Background="{DynamicResource SctInputBgBrush}" ClipToBounds="True">
+                                                                <Grid x:Name="BarGridAi" ColumnDefinitions="*,9*">
+                                                                    <Border Grid.Column="0" CornerRadius="4" Background="{DynamicResource SctChartSeries2Brush}" />
+                                                                </Grid>
+                                                            </Border>
+                                                            <TextBlock Grid.Column="4" x:Name="TxtStatAi" Text="0"
+                                                                       FontFamily="Consolas, Microsoft YaHei UI" FontSize="12" FontWeight="SemiBold"
+                                                                       HorizontalAlignment="Right" VerticalAlignment="Center" />
+                                                        </Grid>
+
+                                                        <Grid ColumnDefinitions="54,10,*,10,48">
+                                                            <TextBlock Grid.Column="0" Text="OCR" FontSize="12" VerticalAlignment="Center"
+                                                                       Foreground="{DynamicResource SctTextSecondaryBrush}" />
+                                                            <Border Grid.Column="2" Height="8" CornerRadius="4" VerticalAlignment="Center"
+                                                                    Background="{DynamicResource SctInputBgBrush}" ClipToBounds="True">
+                                                                <Grid x:Name="BarGridOcr" ColumnDefinitions="*,9*">
+                                                                    <Border Grid.Column="0" CornerRadius="4" Background="{DynamicResource SctChartSeries3Brush}" />
+                                                                </Grid>
+                                                            </Border>
+                                                            <TextBlock Grid.Column="4" x:Name="TxtStatOcr" Text="0"
+                                                                       FontFamily="Consolas, Microsoft YaHei UI" FontSize="12" FontWeight="SemiBold"
+                                                                       HorizontalAlignment="Right" VerticalAlignment="Center" />
+                                                        </Grid>
+
+                                                        <Grid ColumnDefinitions="54,10,*,10,48">
+                                                            <TextBlock Grid.Column="0" Text="翻译" FontSize="12" VerticalAlignment="Center"
+                                                                       Foreground="{DynamicResource SctTextSecondaryBrush}" />
+                                                            <Border Grid.Column="2" Height="8" CornerRadius="4" VerticalAlignment="Center"
+                                                                    Background="{DynamicResource SctInputBgBrush}" ClipToBounds="True">
+                                                                <Grid x:Name="BarGridTrans" ColumnDefinitions="*,9*">
+                                                                    <Border Grid.Column="0" CornerRadius="4" Background="{DynamicResource SctChartSeries4Brush}" />
+                                                                </Grid>
+                                                            </Border>
+                                                            <TextBlock Grid.Column="4" x:Name="TxtStatTrans" Text="0"
+                                                                       FontFamily="Consolas, Microsoft YaHei UI" FontSize="12" FontWeight="SemiBold"
+                                                                       HorizontalAlignment="Right" VerticalAlignment="Center" />
+                                                        </Grid>
+
+                                                        <Grid ColumnDefinitions="54,10,*,10,48">
+                                                            <TextBlock Grid.Column="0" Text="贴图" FontSize="12" VerticalAlignment="Center"
+                                                                       Foreground="{DynamicResource SctTextSecondaryBrush}" />
+                                                            <Border Grid.Column="2" Height="8" CornerRadius="4" VerticalAlignment="Center"
+                                                                    Background="{DynamicResource SctInputBgBrush}" ClipToBounds="True">
+                                                                <Grid x:Name="BarGridPin" ColumnDefinitions="*,9*">
+                                                                    <Border Grid.Column="0" CornerRadius="4" Background="{DynamicResource SctChartSeries5Brush}" />
+                                                                </Grid>
+                                                            </Border>
+                                                            <TextBlock Grid.Column="4" x:Name="TxtStatPin" Text="0"
+                                                                       FontFamily="Consolas, Microsoft YaHei UI" FontSize="12" FontWeight="SemiBold"
+                                                                       HorizontalAlignment="Right" VerticalAlignment="Center" />
+                                                        </Grid>
+                                                    </StackPanel>
+
+                                                    <!-- 今日灵感签（左侧紫色色带） -->
+                                                    <Border CornerRadius="12" Cursor="Hand" ClipToBounds="True"
+                                                            Background="{DynamicResource SctInputBgBrush}"
+                                                            BorderBrush="{DynamicResource SctSoftBorderBrush}" BorderThickness="1"
+                                                            PointerPressed="OnQuoteCardPointerPressed">
+                                                        <Grid ColumnDefinitions="3,*">
+                                                            <Rectangle Grid.Column="0" Fill="{DynamicResource SctAccentBrush}" />
+                                                            <StackPanel Grid.Column="1" Margin="12,10,14,10" Spacing="4">
+                                                                <Grid ColumnDefinitions="*,Auto">
+                                                                    <TextBlock Text="灵感签 · 点我切换" FontSize="11"
+                                                                               Foreground="{DynamicResource SctTextMutedBrush}" />
+                                                                    <TextBlock x:Name="TxtQuoteIndex" Grid.Column="1" Text="1 / 10"
+                                                                               FontFamily="Consolas, Microsoft YaHei UI" FontSize="11"
+                                                                               Foreground="{DynamicResource SctTextMutedBrush}" />
+                                                                </Grid>
+                                                                <TextBlock x:Name="TxtQuote" FontSize="12.5" LineHeight="19" TextWrapping="Wrap" />
+                                                            </StackPanel>
                                                         </Grid>
                                                     </Border>
                                                 </StackPanel>
 
-                                                <!-- 今日灵感签 -->
-                                                <Border CornerRadius="10" Padding="12,10" Cursor="Hand"
-                                                        Background="{DynamicResource SctInputBgBrush}"
-                                                        BorderBrush="{DynamicResource SctSoftBorderBrush}" BorderThickness="1"
-                                                        PointerPressed="OnQuoteCardPointerPressed">
-                                                    <StackPanel Spacing="4">
-                                                        <Grid ColumnDefinitions="*,Auto">
-                                                            <TextBlock Grid.Column="0" Text="今日灵感签（点我换一条）" FontSize="11.5"
-                                                                       Foreground="{DynamicResource SctTextMutedBrush}" />
-                                                            <TextBlock x:Name="TxtQuoteIndex" Grid.Column="1" Text="1 / 10" FontSize="11.5"
-                                                                       Foreground="{DynamicResource SctTextMutedBrush}" />
-                                                        </Grid>
-                                                        <TextBlock x:Name="TxtQuote" FontSize="13" LineHeight="20" TextWrapping="Wrap" />
+                                                <!-- 票面垂直虚线分割 -->
+                                                <Rectangle Width="1" HorizontalAlignment="Right" VerticalAlignment="Stretch"
+                                                           Stroke="{DynamicResource SctCardBorderBrush}" StrokeThickness="1"
+                                                           StrokeDashArray="4,3" IsHitTestVisible="False" />
+                                            </Grid>
+
+                                            <!-- 右侧副券 -->
+                                            <Border Grid.Column="1" Background="{DynamicResource SctWorkspaceSidebarBrush}" Padding="24,24">
+                                                <Grid RowDefinitions="Auto,*,Auto">
+                                                    <StackPanel Grid.Row="0" Spacing="4">
+                                                        <TextBlock x:Name="TxtCardDominant" Text="主力技能：虚位以待" FontSize="11.5"
+                                                                   Foreground="{DynamicResource SctTextMutedBrush}" TextWrapping="Wrap" />
+                                                        <TextBlock x:Name="TxtStatTotal" Text="0"
+                                                                   FontFamily="Consolas, Microsoft YaHei UI" FontSize="44" FontWeight="Bold"
+                                                                   Foreground="{DynamicResource SctWorkspaceBrandTextBrush}" />
+                                                        <TextBlock Text="次本机累计操作" FontSize="11.5"
+                                                                   Foreground="{DynamicResource SctTextMutedBrush}" />
                                                     </StackPanel>
-                                                </Border>
 
-                                                <!-- 页脚编号 -->
-                                                <Grid ColumnDefinitions="*,Auto">
-                                                    <TextBlock Grid.Column="0" Text="NO. YS-007" FontSize="11.5"
-                                                               Foreground="{DynamicResource SctTextMutedBrush}" />
-                                                    <TextBlock Grid.Column="1" Text="让灵感随手留存" FontSize="11.5"
-                                                               Foreground="{DynamicResource SctTextMutedBrush}" />
+                                                    <Border Grid.Row="1" Margin="0,16" Padding="0,14" VerticalAlignment="Center"
+                                                            BorderBrush="{DynamicResource SctSoftBorderBrush}" BorderThickness="0,1,0,1">
+                                                        <StackPanel Spacing="12">
+                                                            <StackPanel Spacing="2">
+                                                                <TextBlock Text="截图最多的日子" FontSize="11"
+                                                                           Foreground="{DynamicResource SctTextMutedBrush}" />
+                                                                <TextBlock x:Name="TxtPeakDay" Text="暂无记录"
+                                                                           FontFamily="Consolas, Microsoft YaHei UI" FontSize="13" FontWeight="SemiBold" />
+                                                            </StackPanel>
+                                                            <StackPanel Spacing="2">
+                                                                <TextBlock Text="截图最晚的日子" FontSize="11"
+                                                                           Foreground="{DynamicResource SctTextMutedBrush}" />
+                                                                <TextBlock x:Name="TxtLatestNight" Text="暂无记录"
+                                                                           FontFamily="Consolas, Microsoft YaHei UI" FontSize="13" FontWeight="SemiBold" />
+                                                            </StackPanel>
+                                                        </StackPanel>
+                                                    </Border>
+
+                                                    <Grid Grid.Row="2" ColumnDefinitions="*,Auto" VerticalAlignment="Bottom">
+                                                        <StackPanel Grid.Column="0" Spacing="2">
+                                                            <TextBlock Text="NO. YS-007" FontFamily="Consolas, Microsoft YaHei UI"
+                                                                       FontSize="11" Foreground="{DynamicResource SctTextMutedBrush}" />
+                                                            <TextBlock x:Name="TxtCardVersion" Text="v27.0.0"
+                                                                       FontFamily="Consolas, Microsoft YaHei UI" FontSize="11.5" FontWeight="SemiBold"
+                                                                       Foreground="{DynamicResource SctWorkspaceBrandTextBrush}" />
+                                                        </StackPanel>
+                                                        <!-- 装饰条形码 -->
+                                                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="2" Height="22"
+                                                                    VerticalAlignment="Bottom" Opacity="0.38">
+                                                            <Rectangle Width="2" Fill="{DynamicResource SctTextPrimaryBrush}" />
+                                                            <Rectangle Width="1" Fill="{DynamicResource SctTextPrimaryBrush}" />
+                                                            <Rectangle Width="3" Fill="{DynamicResource SctTextPrimaryBrush}" />
+                                                            <Rectangle Width="1" Fill="{DynamicResource SctTextPrimaryBrush}" />
+                                                            <Rectangle Width="2" Fill="{DynamicResource SctTextPrimaryBrush}" />
+                                                            <Rectangle Width="4" Fill="{DynamicResource SctTextPrimaryBrush}" />
+                                                            <Rectangle Width="1" Fill="{DynamicResource SctTextPrimaryBrush}" />
+                                                            <Rectangle Width="2" Fill="{DynamicResource SctTextPrimaryBrush}" />
+                                                            <Rectangle Width="1" Fill="{DynamicResource SctTextPrimaryBrush}" />
+                                                            <Rectangle Width="3" Fill="{DynamicResource SctTextPrimaryBrush}" />
+                                                            <Rectangle Width="1" Fill="{DynamicResource SctTextPrimaryBrush}" />
+                                                            <Rectangle Width="2" Fill="{DynamicResource SctTextPrimaryBrush}" />
+                                                        </StackPanel>
+                                                    </Grid>
                                                 </Grid>
-                                            </StackPanel>
-
-                                            <!-- 极客票根左右两侧半圆缺口 -->
-                                            <Border Width="16" Height="16" CornerRadius="8" Margin="-9,0,0,0"
-                                                    HorizontalAlignment="Left" VerticalAlignment="Center" IsHitTestVisible="False"
-                                                    Background="{DynamicResource SctInputBgBrush}"
-                                                    BorderBrush="{DynamicResource SctCardBorderBrush}" BorderThickness="1.5" />
-                                            <Border Width="16" Height="16" CornerRadius="8" Margin="0,0,-9,0"
-                                                    HorizontalAlignment="Right" VerticalAlignment="Center" IsHitTestVisible="False"
-                                                    Background="{DynamicResource SctInputBgBrush}"
-                                                    BorderBrush="{DynamicResource SctCardBorderBrush}" BorderThickness="1.5" />
+                                            </Border>
                                         </Grid>
+
+                                        <!-- 票根上下打孔半圆缺口（严格对齐两栏分界线） -->
+                                        <Grid ColumnDefinitions="1.72*,*" IsHitTestVisible="False">
+                                            <Border Grid.Column="0" Width="14" Height="14" CornerRadius="7"
+                                                    HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,-8,-7,0"
+                                                    Background="{DynamicResource SctBackgroundBrush}"
+                                                    BorderBrush="{DynamicResource SctCardBorderBrush}" BorderThickness="1" />
+                                            <Border Grid.Column="0" Width="14" Height="14" CornerRadius="7"
+                                                    HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,-7,-8"
+                                                    Background="{DynamicResource SctBackgroundBrush}"
+                                                    BorderBrush="{DynamicResource SctCardBorderBrush}" BorderThickness="1" />
+                                        </Grid>
+                                    </Grid>
                                     </Border>
                                 </Border>
-                            </ScrollViewer>
-                        </controls:ContinuousBorder>
 
-                        <!-- 底部状态提示 -->
-                        <TextBlock x:Name="TxtCardStatus" Grid.Row="4" FontSize="12.5"
-                                   Foreground="{DynamicResource SctTextMutedBrush}"
-                                   Text="数据读取自本机 UsageStatistics 与截图历史，点击「钉到桌面」可生成独立可拖动的贴图纪念卡。" />
+                                <!-- 底部悬浮胶囊操作条 -->
+                                <controls:ContinuousBorder HorizontalAlignment="Center"
+                                                           Background="{DynamicResource SctCardFillBrush}"
+                                                           BorderBrush="{DynamicResource SctCardBorderBrush}" BorderThickness="1"
+                                                           CornerRadius="20" Padding="8,6"
+                                                           BoxShadow="{StaticResource SctWorkspaceCardShadow}">
+                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                        <Button Content="换一条签" Classes="secondary" Padding="14,5" MinHeight="30" FontSize="12.5"
+                                                Click="OnNextQuoteClick" />
+                                        <Button Content="复制文案" Classes="secondary" Padding="14,5" MinHeight="30" FontSize="12.5"
+                                                Click="OnCopyCardTextClick" />
+                                        <Button Content="钉到桌面" Classes="primary" Padding="16,5" MinHeight="30" FontSize="12.5"
+                                                Click="OnPinCareerCardClick" />
+                                    </StackPanel>
+                                </controls:ContinuousBorder>
+
+                                <TextBlock x:Name="TxtCardStatus" FontSize="12" HorizontalAlignment="Center"
+                                           Foreground="{DynamicResource SctTextMutedBrush}"
+                                           Text="数据仅读取自本机 UsageStatistics 与截图历史 · 点击「钉到桌面」生成可拖动缩放的贴图纪念卡" />
+                            </StackPanel>
+                        </ScrollViewer>
                     </Grid>
                 </Grid>
             </Grid>
